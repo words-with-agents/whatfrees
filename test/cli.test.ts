@@ -39,14 +39,14 @@ describe("exit codes", () => {
     expect(stdout).toMatch(/failed/);
   });
 
-  it("is 1 from check while it can't tell a path is safe", () => {
+  it("is 1 from check on a path that changed in the last day", () => {
     const { status, stdout } = run("check", home, "--json");
     expect(status).toBe(1);
     const result = JSON.parse(stdout) as CheckResult;
     expect(result).toMatchObject({
       schema: "whatfrees/check@1",
       path: home,
-      verdict: "unchecked",
+      verdict: "live",
       deletable: false,
     });
   });

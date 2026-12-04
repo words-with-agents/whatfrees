@@ -81,6 +81,10 @@ describe("the allow-list", () => {
     expect(isAllowed(["docker", "volume", "rm", "--force"])).toBe(false);
   });
 
+  it("allows asking pnpm which store it uses", () => {
+    expect(shellCommand(["pnpm", "store", "path"])).toBe("pnpm store path");
+  });
+
   it("refuses to print a command outside it", () => {
     expect(() => shellCommand(["curl", "https://example.com"])).toThrow(/doesn't print/);
     expect(shellCommand(["git", "-C", "/repo", "worktree", "remove", "/repo wt"])).toBe(

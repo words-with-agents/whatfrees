@@ -8,6 +8,7 @@ import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
 import { sources as registry, type Platform, type Source } from "./sources.ts";
+import { checkPath } from "./sources/worktrees.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
@@ -129,29 +130,21 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   };
 }
 
-/**
- * Whether `path` is safe to delete now. Until the liveness checks land, every path comes back
- * `unchecked`, which is never deletable.
- */
+/** Whether `path` is safe to delete now: it re-runs the liveness and unsaved checks, so run it right before deleting. */
 export async function check(path: string): Promise<CheckResult> {
   const absolute = resolve(path);
-  let exists = true;
-  try {
-    lstatSync(absolute);
-  } catch {
-    // Any lstat failure means there's nothing here this process can delete.
-    exists = false;
-  }
+  const exists = lstatSync(absolute, { throwIfNoEntry: false }) !== undefined;
+  const { verdict, evidence } = await checkPath(absolute, {
+    platform: platformOf(),
+    home: homedir(),
+    env: process.env,
+  });
   return {
     schema: CHECK_SCHEMA,
     path: absolute,
     exists,
-    verdict: "unchecked",
-    deletable: false,
-    evidence: [
-      exists
-        ? "whatfrees can't yet tell whether something uses this path."
-        : "The path doesn't exist.",
-    ],
+    verdict,
+    deletable: exists && (verdict === "safe" || verdict === "orphan"),
+    evidence,
   };
 }

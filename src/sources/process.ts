@@ -1,0 +1,113 @@
+// Subprocesses with a timeout and a cap on how many run at once, and the working directories of
+// every running process, read once per run.
+import { execFile, spawn } from "node:child_process";
+import { readdirSync, readlinkSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { dirname } from "node:path";
+import type { Platform } from "../source.ts";
+
+export interface RunOptions {
+  /** Milliseconds before the process is killed. */
+  timeoutMs: number;
+  signal?: AbortSignal;
+  /** Written to stdin, then stdin closes. */
+  input?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** Runs a command and resolves with its stdout; rejects when it exits non-zero, times out or is aborted. */
+export function run(
+  command: string,
+  args: readonly string[],
+  options: RunOptions,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      timeout: options.timeoutMs,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.env === undefined ? {} : { env: options.env }),
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
+      else {
+        const why = signal ? `killed by ${signal}` : `exit ${code}`;
+        const message = Buffer.concat(err).toString("utf8").trim().split("\n")[0];
+        reject(new Error(`${command} ${args.join(" ")}: ${message || why}`));
+      }
+    });
+    if (options.input !== undefined) child.stdin!.end(options.input);
+  });
+}
+
+/** Runs at most `size` of the functions it's given at once. */
+export function limiter(size = Math.min(16, availableParallelism())) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (active >= size) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      return await work();
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
+
+/** Every directory that is, or holds, a running process's working directory, except this process's. */
+export async function busyDirs(platform: Platform, signal?: AbortSignal): Promise<Set<string>> {
+  const cwds = platform === "linux" ? linuxCwds() : await macCwds(signal);
+  const busy = new Set<string>();
+  for (let dir of cwds) {
+    while (!busy.has(dir)) {
+      busy.add(dir);
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return busy;
+}
+
+function linuxCwds(): string[] {
+  const own = String(process.pid);
+  const cwds: string[] = [];
+  for (const pid of readdirSync("/proc")) {
+    if (pid === own || !/^\d+$/.test(pid)) continue;
+    try {
+      cwds.push(readlinkSync(`/proc/${pid}/cwd`));
+    } catch {
+      // Another user's process, or one that exited since readdir: neither is ours to keep alive.
+    }
+  }
+  return cwds;
+}
+
+function macCwds(signal?: AbortSignal): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "lsof",
+      ["-a", "-d", "cwd", "-u", String(process.getuid?.() ?? ""), "-Fpn"],
+      { timeout: 3000, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) },
+      (error, stdout) => {
+        // lsof exits 1 when one process can't be read, yet prints the rest; use what it printed.
+        if (error && !stdout)
+          return reject(new Error(`lsof could not list working directories: ${error.message}`));
+        const cwds: string[] = [];
+        let pid = "";
+        for (const line of String(stdout ?? "").split("\n")) {
+          if (line.startsWith("p")) pid = line.slice(1);
+          else if (line.startsWith("n") && pid !== String(process.pid)) cwds.push(line.slice(1));
+        }
+        resolve(cwds);
+      },
+    );
+  });
+}
