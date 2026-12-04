@@ -1,9 +1,5 @@
-// pnpm's content-addressable store. Projects hard-link its files into their node_modules, so a
-// file there with one link left is one no project uses: what `pnpm store prune` frees.
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { measure } from "../measure.ts";
-import type { Bytes } from "../schema.ts";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 
 function isDir(path: string): boolean {
@@ -29,7 +25,7 @@ function configuredStore({ platform, home, env }: SourceContext): string | undef
   return undefined;
 }
 
-/** Folders that hold `v<n>` stores, in the order pnpm picks them. */
+/** Candidate roots, not an attempt to reproduce pnpm's configuration resolution. */
 function storeRoots(ctx: SourceContext): string[] {
   const { platform, home, env } = ctx;
   const roots = [
@@ -43,74 +39,42 @@ function storeRoots(ctx: SourceContext): string[] {
   return [...new Set(roots.filter((root): root is string => Boolean(root)).map((r) => resolve(r)))];
 }
 
-/** Every `v<n>` store under the first root that has one, newest first: pnpm uses the newest. */
-function stores(ctx: SourceContext): { path: string; version: number }[] {
+function stores(ctx: SourceContext): Map<string, string> {
+  const stores = new Map<string, string>();
   for (const root of storeRoots(ctx)) {
-    const own = /\/v(\d+)$/.exec(root);
-    if (own && isDir(join(root, "files"))) return [{ path: root, version: Number(own[1]) }];
+    const own = /\/(v[1-9]\d*)$/.exec(root)?.[1];
+    if (own && isDir(join(root, "files"))) stores.set(root, own);
     let names: string[];
     try {
       names = readdirSync(root);
     } catch {
-      // No store here; pnpm looks in the next place.
+      // Missing or unreadable roots tell us nothing about the active store.
       continue;
     }
-    const found = names
-      .map((name) => ({ path: join(root, name), version: Number(/^v(\d+)$/.exec(name)?.[1]) }))
-      .filter((store) => store.version > 0 && isDir(join(store.path, "files")))
-      .sort((a, b) => b.version - a.version);
-    if (found.length > 0) return found;
+    for (const name of names.sort()) {
+      const path = join(root, name);
+      if (/^v[1-9]\d*$/.test(name) && isDir(join(path, "files"))) stores.set(path, name);
+    }
   }
-  return [];
+  return stores;
 }
 
 export const pnpmStore = defineSource({
   id: "pnpm-store",
-  description: "pnpm's content-addressable store: the files no project links to any more.",
+  description: "Versioned pnpm content-addressable stores.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => storeRoots(ctx).some(isDir),
-  async entries(ctx): Promise<Found[]> {
-    const [current, ...older] = stores(ctx);
-    if (current === undefined) return [];
-
-    // Only `files/` is walked: a file there with one link is one no node_modules uses.
-    const left = (ctx.deadline ?? Infinity) - performance.now();
-    const [files] = await measure([join(current.path, "files")], {
-      // Walkers get 200 ms to stop after the deadline; the rest is margin before the runner aborts.
-      deadlineMs: Math.max(0, left - 400),
-      signal: ctx.signal,
-    });
-    const bytes: Bytes = {
-      frees: files!.frees,
-      apparent: files!.apparent,
-      shared: files!.shared,
-      precision: files!.precision,
-    };
-    const evidence = ["Counts the store's files that no project hard-links to any more."];
-    if (isDir(join(current.path, "links")) && bytes.precision === "exact") {
-      // Unused packages in the global virtual store (`links/`) go too, and the files only they
-      // link to, which a count of single links can't see.
-      bytes.precision = "lower-bound";
-      evidence.push("Prune also drops unused packages from links/, which this count leaves out.");
-    }
-    return [
-      {
-        what: "pnpm store",
-        path: current.path,
-        bytes,
-        verdict: "safe",
-        evidence,
-        command: ["pnpm", "store", "prune"],
-      },
-      ...older.map((store): Found => ({
-        what: `pnpm v${store.version} store, older than the v${current.version} one pnpm uses`,
-        path: store.path,
-        verdict: "ask",
-        evidence: [
-          "Projects last installed by an older pnpm may still link into it; deleting it keeps their hard-linked files.",
-        ],
-        command: ["rm", "-rf", "--", store.path],
-      })),
-    ];
+  entries(ctx): Found[] {
+    return Array.from(stores(ctx), ([path, version]) => ({
+      what: `pnpm ${version} store`,
+      path,
+      bytes: { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" },
+      verdict: "ask",
+      evidence: [
+        "Run pnpm store path in your project to identify the store that pnpm would use there.",
+        "Link counts don't tell us what pnpm would keep, so prune savings are unmeasured.",
+      ],
+      command: ["pnpm", "store", "path"],
+    }));
   },
 });

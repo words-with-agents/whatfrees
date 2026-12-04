@@ -1,18 +1,20 @@
 // Real repositories, worktrees and leftovers in a temporary home, one per verdict.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
-  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { check } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
@@ -22,6 +24,7 @@ const home = join(base, "home");
 const root = join(home, ".t3", "worktrees");
 const repo = join(base, "repo");
 const origin = join(base, "origin.git");
+const database = join(home, ".t3", "userdata", "statev2.sqlite");
 const env = {
   PATH: process.env.PATH,
   HOME: home,
@@ -33,9 +36,10 @@ const env = {
 };
 const DAY = 24 * 60 * 60;
 const now = Date.now() / 1000;
+const exec = promisify(execFile);
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
+async function git(cwd: string, ...args: string[]): Promise<string> {
+  return (await exec("git", ["-C", cwd, ...args], { env, encoding: "utf8" })).stdout;
 }
 
 /** Sets every mtime under `path` that whatfrees reads `days` back, the checkout's gitdir included. */
@@ -50,63 +54,70 @@ function age(path: string, days: number, gitdir?: string): void {
 const path = (name: string) => join(root, "project", name);
 const gitdir = (name: string) => join(repo, ".git", "worktrees", name);
 
-function worktree(name: string): string {
-  git(repo, "worktree", "add", "-q", "-b", name, path(name), "origin/main");
-  return path(name);
+async function worktree(name: string): Promise<void> {
+  await git(repo, "worktree", "add", "-q", "-b", name, path(name), "origin/main");
 }
 
 let child: ChildProcess;
 
-beforeAll(() => {
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env });
-  execFileSync("git", ["init", "-q", "-b", "main", repo], { env });
+beforeAll(async () => {
+  await git(base, "init", "-q", "--bare", "-b", "main", origin);
+  await git(base, "init", "-q", "-b", "main", repo);
   writeFileSync(join(repo, "file.txt"), "one\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "one");
-  git(repo, "remote", "add", "origin", origin);
-  git(repo, "push", "-q", "origin", "main");
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-q", "-m", "one");
+  await git(repo, "remote", "add", "origin", origin);
+  await git(repo, "push", "-q", "origin", "main");
   mkdirSync(join(root, "project"), { recursive: true });
 
-  for (const name of ["clean", "open-thread", "deleted-thread", "dirty", "untracked"])
-    worktree(name);
+  for (const name of ["clean", "open-thread", "deleted-thread", "dirty", "untracked", "ignored"])
+    await worktree(name);
+  await git(repo, "config", "status.showUntrackedFiles", "no");
+  writeFileSync(join(repo, ".git", "info", "exclude"), ".env\n");
+  writeFileSync(join(path("ignored"), ".env"), "keep this locally\n");
   writeFileSync(join(path("dirty"), "file.txt"), "changed\n");
   writeFileSync(join(path("untracked"), "notes.md"), "new\n");
 
-  worktree("unpushed");
+  await worktree("unpushed");
   writeFileSync(join(path("unpushed"), "file.txt"), "two\n");
-  git(path("unpushed"), "commit", "-q", "-am", "two");
+  await git(path("unpushed"), "commit", "-q", "-am", "two");
 
   // `git stash create` and `store` leave the worktree as it was, so reset it after.
-  worktree("stashed");
+  await worktree("stashed");
   writeFileSync(join(path("stashed"), "file.txt"), "stashed\n");
-  const stash = git(path("stashed"), "stash", "create").trim();
-  git(path("stashed"), "stash", "store", "-m", "On stashed: keep this", stash);
-  git(path("stashed"), "checkout", "--", ".");
+  const stash = (await git(path("stashed"), "stash", "create")).trim();
+  await git(path("stashed"), "stash", "store", "-m", "On stashed: keep this", stash);
+  await git(path("stashed"), "checkout", "--", ".");
 
-  worktree("gone");
-  rmSync(gitdir("gone"), { recursive: true });
+  for (const name of ["gone", "gone-open"]) {
+    await worktree(name);
+    rmSync(gitdir(name), { recursive: true });
+  }
 
-  worktree("busy");
+  await worktree("busy");
   for (const name of readdirSync(join(root, "project")))
-    age(path(name), 3, name === "gone" ? undefined : gitdir(name));
+    age(path(name), 3, name.startsWith("gone") ? undefined : gitdir(name));
 
-  worktree("recent");
+  await worktree("recent");
 
   mkdirSync(join(root, "old-logs"));
   writeFileSync(join(root, "old-logs", "build.log"), "x".repeat(4096));
   age(join(root, "old-logs"), 40);
+  writeFileSync(join(root, "old.log"), "log\n");
+  utimesSync(join(root, "old.log"), now - 40 * DAY, now - 40 * DAY);
   mkdirSync(join(root, "new-repro"));
   writeFileSync(join(root, "new-repro", "repro.ts"), "x");
   age(join(root, "new-repro"), 3);
 
   mkdirSync(join(home, ".t3", "userdata"));
-  const db = new DatabaseSync(join(home, ".t3", "userdata", "statev2.sqlite"));
+  const db = new DatabaseSync(database);
   db.exec(
-    "create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)",
+    "pragma journal_mode = wal; create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)",
   );
   const insert = db.prepare("insert into projection_threads values (?, ?, ?, ?, ?)");
   insert.run("a", "Open work", path("open-thread"), null, null);
   insert.run("b", "Done work", path("deleted-thread"), "2026-11-01T00:00:00Z", null);
+  insert.run("c", "Open orphan", path("gone-open"), null, null);
   db.close();
 
   child = spawn("sleep", ["60"], { cwd: join(path("busy")), stdio: "ignore" });
@@ -145,24 +156,28 @@ describe("worktrees", () => {
       "project/open-thread": "ask",
       "project/dirty": "unsaved",
       "project/untracked": "unsaved",
+      "project/ignored": "ask",
       "project/unpushed": "unsaved",
       "project/stashed": "unsaved",
       "project/gone": "orphan",
+      "project/gone-open": "ask",
       "project/busy": "live",
       "project/recent": "live",
-      "old-logs": "orphan",
+      "old-logs": "ask",
+      "old.log": "orphan",
       "new-repro": "ask",
     });
     const evidence = (name: string) => byPath.get(join(root, name))!.evidence?.join(" ");
     expect(evidence("project/dirty")).toMatch(/git status lists 1 .*file\.txt/);
     expect(evidence("project/untracked")).toMatch(/notes\.md/);
+    expect(evidence("project/ignored")).toMatch(/ignored.*\.env/);
     expect(evidence("project/unpushed")).toMatch(/on no remote branch/);
     expect(evidence("project/stashed")).toMatch(/1 stash entry .* stashed/);
     expect(evidence("project/gone")).toMatch(/is gone/);
     expect(evidence("project/busy")).toMatch(/running process/);
     expect(evidence("project/deleted-thread")).toMatch(/"Done work" was deleted/);
     expect(evidence("project/open-thread")).toMatch(/"Open work" is still open/);
-    expect(evidence("old-logs")).toMatch(/isn't a git checkout.*40 days/);
+    expect(evidence("project/gone-open")).toMatch(/"Open orphan" is still open/);
   });
 
   it("hands git's own remove for a safe worktree, rm for orphans and leftovers, and check for the rest", async () => {
@@ -176,10 +191,15 @@ describe("worktrees", () => {
       path("clean"),
     ]);
     expect(byPath.get(path("gone"))!.command).toEqual(["rm", "-rf", "--", path("gone")]);
-    expect(byPath.get(join(root, "old-logs"))!.command).toEqual([
+    expect(byPath.get(join(root, "old.log"))!.command).toEqual([
       "rm",
       "-rf",
       "--",
+      join(root, "old.log"),
+    ]);
+    expect(byPath.get(join(root, "old-logs"))!.command).toEqual([
+      "whatfrees",
+      "check",
       join(root, "old-logs"),
     ]);
     expect(byPath.get(path("dirty"))!.command).toEqual(["whatfrees", "check", path("dirty")]);
@@ -200,6 +220,53 @@ describe("worktrees", () => {
 });
 
 describe("check", () => {
+  it("does not mark unrelated paths or deep checkout containers deletable based on age", async () => {
+    const extra = join(base, "extra");
+    const documents = join(extra, "documents");
+    const nested = join(documents, "projects", "client", "repo");
+    mkdirSync(nested, { recursive: true });
+    await git(nested, "init", "-q");
+    writeFileSync(join(nested, "notes.txt"), "untracked work\n");
+    age(documents, 40);
+    expect(await check(documents)).toMatchObject({ verdict: "ask", deletable: false });
+    const report = await worktrees.entries(ctx({ roots: [extra] }));
+    expect(report.find((item) => item.path === documents)).toMatchObject({
+      verdict: "ask",
+      command: ["whatfrees", "check", documents],
+    });
+  });
+
+  it("uses the physical location through a symlinked ancestor, but not a final symlink", async () => {
+    const alias = join(base, "alias");
+    symlinkSync(join(root, "project"), alias);
+    expect((await checkPath(join(alias, "busy"), ctx())).verdict).toBe("live");
+    expect((await checkPath(join(alias, "open-thread"), ctx())).verdict).toBe("ask");
+    expect((await checkPath(alias, ctx())).evidence.join(" ")).not.toMatch(/running process/);
+  });
+
+  it("reads a checkpointed WAL database without creating sidecars", async () => {
+    expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
+    expect((await checkPath(path("open-thread"), ctx())).verdict).toBe("ask");
+    expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
+  });
+
+  it("treats a database with live WAL sidecars as unknown, even for an orphan", async () => {
+    const writer = new DatabaseSync(database);
+    try {
+      writer.exec(
+        "insert into projection_threads values ('d', 'Only in WAL', 'other', null, null)",
+      );
+      expect(readdirSync(join(database, ".."))).toContain("statev2.sqlite-wal");
+      for (const name of ["clean", "gone"]) {
+        const result = await checkPath(path(name), ctx());
+        expect(result.verdict).toBe("ask");
+        expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
+      }
+    } finally {
+      writer.close();
+    }
+  });
+
   it("re-runs the checks on one path", async () => {
     const c = { platform: ctx().platform, home, env };
     expect((await checkPath(path("clean"), c)).verdict).toBe("safe");
@@ -216,31 +283,35 @@ describe("check", () => {
 });
 
 describe("pnpm store", () => {
-  it("counts the files no project links to as what prune frees", async () => {
+  it("lists candidate stores without designating one as active or estimating prune savings", async () => {
     const data = join(base, "data");
-    const store = join(data, "pnpm", "store", "v10");
-    mkdirSync(join(store, "files", "00"), { recursive: true });
-    mkdirSync(join(data, "pnpm", "store", "v3", "files"), { recursive: true });
-    mkdirSync(join(base, "project", "node_modules"), { recursive: true });
-    writeFileSync(join(store, "files", "00", "unused"), "u".repeat(64 * 1024));
-    writeFileSync(join(store, "files", "00", "used"), "s".repeat(256 * 1024));
-    linkSync(join(store, "files", "00", "used"), join(base, "project", "node_modules", "used"));
-
-    const list = await pnpmStore.entries(ctx({ env: { ...env, XDG_DATA_HOME: data } }));
-    expect(list.map((item) => [item.path, item.verdict, item.command.join(" ")])).toEqual([
-      [store, "safe", "pnpm store prune"],
-      [join(data, "pnpm", "store", "v3"), "ask", `rm -rf -- ${join(data, "pnpm", "store", "v3")}`],
-    ]);
-    const bytes = list[0]!.bytes!;
-    expect(bytes.precision).toBe("exact");
-    expect(bytes.frees).toBeGreaterThanOrEqual(64 * 1024);
-    expect(bytes.frees).toBeLessThan(256 * 1024);
-    expect(bytes.shared).toBeGreaterThanOrEqual(256 * 1024);
+    const configured = join(base, "configured-store");
+    const defaultRoot =
+      ctx().platform === "darwin"
+        ? join(home, "Library", "pnpm", "store")
+        : join(data, "pnpm", "store");
+    const paths = [join(configured, "v11"), join(defaultRoot, "v11"), join(defaultRoot, "v12")];
+    for (const store of paths) {
+      mkdirSync(join(store, "files"), { recursive: true });
+      writeFileSync(join(store, "files", "single-link-blob"), "u".repeat(64 * 1024));
+    }
+    const list = await pnpmStore.entries(
+      ctx({ env: { ...env, XDG_DATA_HOME: data, npm_config_store_dir: configured } }),
+    );
+    expect(list.map((item) => item.path)).toEqual(paths);
+    for (const item of list)
+      expect(item).toMatchObject({
+        verdict: "ask",
+        command: ["pnpm", "store", "path"],
+        bytes: { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" },
+      });
   });
 
   it("detects nothing without a store", async () => {
     expect(
-      await pnpmStore.detect(ctx({ env: { ...env, XDG_DATA_HOME: join(base, "none") } })),
+      await pnpmStore.detect(
+        ctx({ home: join(base, "none"), env: { ...env, XDG_DATA_HOME: join(base, "none") } }),
+      ),
     ).toBe(false);
   });
 });

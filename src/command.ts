@@ -24,6 +24,7 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "git -C <path> worktree remove --force <path>",
   "git -C <path> worktree prune",
   "pnpm store prune",
+  "pnpm store path",
   "npm cache clean --force",
   "yarn cache clean",
   "bun pm cache rm",

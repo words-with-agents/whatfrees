@@ -1,9 +1,9 @@
 // Agent worktrees and what agents leave next to them. Git and the agents' own records answer
 // first: a checkout is `live` when a process works in it or it changed in the last day, `unsaved`
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
-// Anything in an agent's folder that isn't a checkout is a leftover.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
 import { defineSource, type Found, type Platform, type SourceContext } from "../source.ts";
@@ -12,7 +12,7 @@ import { busyDirs, limiter, run } from "./process.ts";
 const DAY = 24 * 60 * 60 * 1000;
 /** A checkout changed more recently than this is `live`: an agent may come back to it. */
 const LIVE_MS = DAY;
-/** A leftover untouched for longer than this is `orphan`; a newer one is `ask`. */
+/** Only regular files in recognized agent roots can be orphaned by age. */
 const STALE_MS = 30 * DAY;
 const GIT_TIMEOUT_MS = 5000;
 /** Children of a leftover whose mtimes count as its last use; a bigger folder's own mtime covers the rest. */
@@ -28,6 +28,7 @@ interface Place {
   agent: string;
   /** A linked worktree (`.git` is a file), a standalone clone (`.git` is a folder), or neither. */
   kind: "worktree" | "clone" | "leftover";
+  agentFile?: boolean;
 }
 
 interface Git {
@@ -48,6 +49,11 @@ interface Thread {
   archivedAt: string | null;
 }
 
+interface GitIssue {
+  reason: string;
+  missingGitdir?: boolean;
+}
+
 interface Context {
   platform: Platform;
   home: string;
@@ -58,8 +64,7 @@ interface Context {
 interface State {
   place: Place;
   git?: Git;
-  /** Why git can't answer for it, when its repository is gone. */
-  gone?: string;
+  gitIssue?: GitIssue;
   touched: number;
   evidence: string[];
   verdict?: Verdict;
@@ -75,6 +80,15 @@ export interface Assessment {
 
 function lstat(path: string) {
   return lstatSync(path, { throwIfNoEntry: false });
+}
+
+function physicalPath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    // Missing or unreadable paths cannot supply positive evidence.
+    return undefined;
+  }
 }
 
 function readText(path: string): string | undefined {
@@ -109,7 +123,10 @@ function agentRoots(ctx: Context, extra: readonly string[]): Root[] {
     })),
     ...extra.map((dir) => ({ dir: resolve(dir), agent: "--root" })),
   ];
-  return roots.filter((root) => lstat(root.dir)?.isDirectory());
+  return roots.flatMap((root) => {
+    const dir = physicalPath(root.dir);
+    return dir !== undefined && lstat(dir)?.isDirectory() ? [{ ...root, dir }] : [];
+  });
 }
 
 /** The projects Claude Code has opened, from `~/.claude.json`; `claude --worktree` puts worktrees in `<project>/.claude/worktrees`. */
@@ -151,7 +168,12 @@ function listRoot(root: Root, dir = root.dir, depth = 0): Place[] {
         continue;
       }
     }
-    places.push({ path, agent: root.agent, kind: "leftover" });
+    places.push({
+      path,
+      agent: root.agent,
+      kind: "leftover",
+      agentFile: st.isFile() && root.agent !== "--root",
+    });
   }
   return places;
 }
@@ -160,16 +182,24 @@ function groupsCheckouts(dir: string): boolean {
   return list(dir).some((name) => hasGit(join(dir, name)));
 }
 
-/** Reads a checkout's git metadata from disk, no subprocess. A string says why it has none. */
-function readGit(path: string, kind: "worktree" | "clone"): Git | string {
+/** Reads a checkout's git metadata from disk, no subprocess. */
+function readGit(path: string, kind: "worktree" | "clone"): Git | GitIssue {
   const dotgit = join(path, ".git");
   let gitdir = dotgit;
   if (kind === "worktree") {
-    const pointer = /^gitdir: (.+)$/m.exec(readText(dotgit) ?? "")?.[1]?.trim();
-    if (pointer === undefined) return "Its .git file doesn't point at a repository.";
+    const text = lstat(dotgit)?.isFile() ? readText(dotgit) : undefined;
+    const pointer = /^gitdir: ([^\r\n]+)$/.exec(text?.trimEnd() ?? "")?.[1]?.trim();
+    if (!pointer) return { reason: "Its .git file doesn't point at a readable repository." };
     gitdir = resolve(path, pointer);
-    if (!existsSync(gitdir))
-      return `Its repository no longer knows it: ${gitdir} is gone, so git can't tell what it holds.`;
+    try {
+      if (lstat(gitdir) === undefined)
+        return {
+          missingGitdir: true,
+          reason: `Its repository no longer knows it: ${gitdir} is gone, so git can't tell what it holds.`,
+        };
+    } catch {
+      return { reason: "Its gitdir couldn't be checked." };
+    }
   }
   const commondir = readText(join(gitdir, "commondir"))?.trim();
   const common = commondir === undefined ? gitdir : resolve(gitdir, commondir);
@@ -228,7 +258,9 @@ function checkoutTouched(path: string, git: Git | undefined): number {
 
 /** A leftover's last change: itself or anything directly in it. */
 function leftoverTouched(path: string): number {
-  let latest = mtime(path);
+  const stat = lstat(path);
+  let latest = stat?.mtimeMs ?? 0;
+  if (!stat?.isDirectory()) return latest;
   for (const name of list(path).slice(0, LEFTOVER_CHILDREN))
     latest = Math.max(latest, mtime(join(path, name)));
   return latest;
@@ -357,26 +389,41 @@ async function markUnpushed(group: State[], ctx: Context, gate: Gate): Promise<v
   }
 }
 
-/** Marks a checkout `unsaved` when git status lists changed or untracked files. */
 async function markChanged(s: State, ctx: Context, gate: Gate, until: number): Promise<void> {
   try {
     const out = await git(
       s.place.path,
-      ["status", "--porcelain", "-z", "--no-renames"],
+      [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=normal",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+      ],
       ctx,
       gate,
       until,
     );
-    const changed = out
-      .split("\0")
-      .filter((line) => /^.. /.test(line))
-      .map((line) => line.slice(3));
-    if (changed.length === 0) return;
-    s.verdict = "unsaved";
-    const shown = changed.slice(0, 3).join(", ");
-    s.evidence.push(
-      `git status lists ${changed.length} changed or untracked: ${shown}${changed.length > 3 ? ", …" : ""}.`,
-    );
+    const records = out.split("\0").filter((line) => /^.. /.test(line));
+    const ignored = records.filter((line) => line.startsWith("!! "));
+    const changed = records.filter((line) => !line.startsWith("!! "));
+    if (changed.length > 0) s.verdict = "unsaved";
+    else if (ignored.length > 0) s.verdict = "ask";
+    for (const [label, items] of [
+      ["changed or untracked", changed],
+      ["ignored", ignored],
+    ] as const) {
+      if (items.length === 0) continue;
+      const shown = items
+        .slice(0, 3)
+        .map((line) => line.slice(3))
+        .join(", ");
+      s.evidence.push(
+        `git status lists ${items.length} ${label}: ${shown}${items.length > 3 ? ", …" : ""}.`,
+      );
+    }
   } catch (error) {
     s.verdict = "unchecked";
     s.evidence.push(
@@ -387,34 +434,58 @@ async function markChanged(s: State, ctx: Context, gate: Gate, until: number): P
   }
 }
 
-/** T3 Code's threads by worktree path, from its database, opened read-only. */
-async function t3Threads(home: string): Promise<Map<string, Thread>> {
-  const file = join(home, ".t3", "userdata", "statev2.sqlite");
-  const threads = new Map<string, Thread>();
-  if (!existsSync(file)) return threads;
+function journalFreeStamp(file: string): string | undefined {
+  if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix) !== undefined))
+    return undefined;
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+}
+
+function isOpen(thread: Thread): boolean {
+  return thread.deletedAt === null && thread.archivedAt === null;
+}
+
+/** Undefined means the live database could not supply a stable, journal-free snapshot. */
+async function t3Threads(home: string): Promise<Map<string, Thread> | undefined> {
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(file, { readOnly: true });
+    const file = realpathSync(join(home, ".t3", "userdata", "statev2.sqlite"));
+    const stamp = journalFreeStamp(file);
+    if (stamp === undefined) return undefined;
+    // SQLite's ordinary read-only mode can still create WAL sidecars. Immutable mode
+    // cannot; only trust the result if there were no journals and the file stayed put.
+    const uri = pathToFileURL(file);
+    uri.searchParams.set("immutable", "1");
+    const db = new DatabaseSync(uri.href, { readOnly: true });
+    const threads = new Map<string, Thread>();
     try {
       const rows = db
         .prepare(
           "select worktree_path as path, title, deleted_at as deletedAt, archived_at as archivedAt from projection_threads where worktree_path is not null",
         )
         .all() as unknown as ({ path: string } & Thread)[];
-      for (const { path, ...thread } of rows) threads.set(resolve(path), thread);
+      for (const { path, ...thread } of rows) {
+        const key = physicalPath(path) ?? resolve(path);
+        const previous = threads.get(key);
+        if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
+      }
     } finally {
       db.close();
     }
+    return journalFreeStamp(file) === stamp ? threads : undefined;
   } catch {
-    // A locked database or one from another T3 Code version only takes away evidence; git still decides.
+    // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
+    return undefined;
   }
-  return threads;
 }
 
 function describe(place: Place, git: Git | undefined): string {
   if (place.kind === "leftover") {
     const what = lstat(place.path)?.isDirectory() ? "folder" : "file";
-    return `${what} left in ${place.agent}'s worktrees`;
+    return place.agent === "--root"
+      ? `${what} under --root`
+      : `${what} in ${place.agent}'s worktrees`;
   }
   const repo = git === undefined ? "a repository that is gone" : basename(git.main);
   return `${place.agent} ${place.kind} of ${repo}${git?.branch ? ` on ${git.branch}` : ""}`;
@@ -422,14 +493,9 @@ function describe(place: Place, git: Git | undefined): string {
 
 function commandFor(place: Place, git: Git | undefined, verdict: Verdict): Argv {
   if (verdict === "safe" && place.kind === "worktree" && git !== undefined)
-    // No --force: if anything changed since the report, git refuses instead of losing it.
+    // No --force; re-check first since Git can still remove newly ignored files.
     return ["git", "-C", git.main, "worktree", "remove", place.path];
-  if (
-    verdict === "safe" ||
-    verdict === "orphan" ||
-    (verdict === "ask" && place.kind === "leftover")
-  )
-    return ["rm", "-rf", "--", place.path];
+  if (verdict === "safe" || verdict === "orphan") return ["rm", "-rf", "--", place.path];
   return ["whatfrees", "check", place.path];
 }
 
@@ -449,20 +515,20 @@ async function assess(
 ): Promise<Assessment[]> {
   const now = Date.now();
   const gate = limiter();
+  const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
+  const isT3 = (place: Place) => t3Root !== undefined && place.path.startsWith(t3Root + sep);
   const [busy, threads] = await Promise.all([
     busyDirs(ctx.platform, ctx.signal),
-    places.some((place) => place.path.startsWith(join(ctx.home, ".t3", "")))
-      ? t3Threads(ctx.home)
-      : new Map<string, Thread>(),
+    places.some(isT3) ? t3Threads(ctx.home) : undefined,
   ]);
 
   const states: State[] = places.map((place) => {
     const read = place.kind === "leftover" ? undefined : readGit(place.path, place.kind);
-    const info = typeof read === "string" ? undefined : read;
+    const info = read !== undefined && "head" in read ? read : undefined;
     const state: State = {
       place,
       ...(info === undefined ? {} : { git: info }),
-      ...(typeof read === "string" ? { gone: read } : {}),
+      ...(read !== undefined && "reason" in read ? { gitIssue: read } : {}),
       touched:
         place.kind === "leftover" ? leftoverTouched(place.path) : checkoutTouched(place.path, info),
       evidence: [],
@@ -499,23 +565,33 @@ async function assess(
     }),
   );
 
-  return states.map(({ place, git, gone, touched, evidence, verdict }) => {
-    const thread = threads.get(place.path);
+  return states.map(({ place, git, gitIssue, touched, evidence, verdict }) => {
+    const thread = threads?.get(place.path);
     if (place.kind === "leftover") {
       evidence.unshift("It isn't a git checkout.");
       if (verdict === undefined) {
-        verdict = now - touched > STALE_MS ? "orphan" : "ask";
-        evidence.push(`Nothing in it changed for ${age(touched, now)}.`);
+        verdict =
+          place.agentFile && lstat(place.path)?.isFile() && now - touched > STALE_MS
+            ? "orphan"
+            : "ask";
+        evidence.push(
+          verdict === "orphan"
+            ? `This file in an agent root hasn't changed for ${age(touched, now)}.`
+            : "There isn't enough evidence to remove this path.",
+        );
       }
-    } else if (gone !== undefined) {
-      verdict ??= "orphan";
-      evidence.push(gone);
+    } else if (gitIssue !== undefined) {
+      verdict ??= gitIssue.missingGitdir ? "orphan" : "ask";
+      evidence.push(gitIssue.reason);
     }
     if (thread?.deletedAt) evidence.push(`Its T3 Code thread "${thread.title}" was deleted.`);
     else if (thread?.archivedAt) evidence.push(`Its T3 Code thread "${thread.title}" is archived.`);
     else if (thread !== undefined) {
       evidence.push(`Its T3 Code thread "${thread.title}" is still open.`);
-      if (verdict === undefined) verdict = "ask";
+      if (verdict === undefined || verdict === "orphan") verdict = "ask";
+    } else if (isT3(place) && threads === undefined) {
+      evidence.push("Its T3 Code thread state couldn't be verified.");
+      if (verdict === undefined || verdict === "orphan") verdict = "ask";
     }
     if (verdict === undefined && git?.locked) {
       verdict = "ask";
@@ -540,12 +616,7 @@ function findPlaces(ctx: Context, extra: readonly string[]): Place[] {
   const seen = new Set<string>();
   const places: Place[] = [];
   const add = (root: Root) => {
-    let dir = root.dir;
-    try {
-      dir = realpathSync(dir);
-    } catch {
-      // Gone since agentRoots saw it; listRoot finds it empty.
-    }
+    const dir = physicalPath(root.dir) ?? root.dir;
     if (seen.has(dir)) return;
     seen.add(dir);
     for (const place of listRoot({ ...root, dir }))
@@ -560,7 +631,7 @@ function findPlaces(ctx: Context, extra: readonly string[]): Place[] {
   for (const place of places)
     if (place.kind !== "leftover") {
       const read = readGit(place.path, place.kind);
-      if (typeof read !== "string") repos.add(read.main);
+      if ("main" in read) repos.add(read.main);
     }
   for (const repo of repos) {
     const dir = join(repo, ".claude", "worktrees");
@@ -612,6 +683,10 @@ export async function checkPath(
 ): Promise<{ verdict: Verdict; evidence: string[] }> {
   const st = lstat(path);
   if (st === undefined) return { verdict: "unchecked", evidence: ["The path doesn't exist."] };
+  const physical = st.isSymbolicLink() ? physicalPath(dirname(path)) : physicalPath(path);
+  if (physical === undefined)
+    return { verdict: "unchecked", evidence: ["The physical path couldn't be verified."] };
+  path = st.isSymbolicLink() ? join(physical, basename(path)) : physical;
   const dotgit = st.isDirectory() ? lstat(join(path, ".git")) : undefined;
   const kind = dotgit === undefined ? "leftover" : dotgit.isDirectory() ? "clone" : "worktree";
   if (kind === "leftover" && st.isDirectory() && groupsCheckouts(path)) {
@@ -620,6 +695,12 @@ export async function checkPath(
       ? { verdict: "live", evidence: ["A running process works inside it."] }
       : { verdict: "ask", evidence: ["It holds git checkouts; check each one instead."] };
   }
-  const [a] = await assess([{ path, agent: "whatfrees check", kind }], ctx);
+  const parent = dirname(path);
+  const agentFile =
+    st.isFile() &&
+    agentRoots(ctx, []).some(
+      ({ dir }) => dir === parent || (dir === dirname(parent) && groupsCheckouts(parent)),
+    );
+  const [a] = await assess([{ path, agent: "whatfrees check", kind, agentFile }], ctx);
   return { verdict: a!.verdict, evidence: a!.evidence };
 }
