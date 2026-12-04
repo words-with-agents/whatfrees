@@ -37,8 +37,8 @@ function slow<T>(ms: number, value: T): Promise<T> {
 async function cliReport(report: Report): Promise<string> {
   const scanMock = vi.spyOn(scanModule, "scan").mockResolvedValueOnce(report);
   let output = "";
-  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: string) => {
-    output += chunk;
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    output += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     return true;
   });
   let status: number;
