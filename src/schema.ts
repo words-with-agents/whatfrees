@@ -83,7 +83,7 @@ export interface Report {
   /** Bytes every `safe`, `orphan` and `ask` entry frees, counted before `--min` hides any. */
   totals: { safe: number; orphan: number; ask: number };
   skipped: Skipped[];
-  /** True when a source or a walk didn't finish in the budget: some bytes are lower bounds. */
+  /** True when a source timed out or some measurements are incomplete or missing. */
   partial: boolean;
   /** Budget and time spent, in milliseconds. */
   budget: { ms: number | null; spent: number };

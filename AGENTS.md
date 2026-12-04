@@ -10,7 +10,7 @@ whatfrees gives a coding agent the context to decide what to delete to free disk
 - `whatfrees/schema` (`src/schema.ts`): the shape of the output.
 - `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`. It answers `--version` itself and imports `src/main.ts` for everything else, so `--version` stays under 80 ms; keep its imports lazy.
 
-`src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps exact sizes by path and mtime.
+`src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps non-directory sizes by path and mtime. The source runner checks hits against current block and link counts. Directory trees are always measured afresh, and `--exact` bypasses the cache.
 
 A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.config.ts`; `test/package.test.ts` loads every export from the build.
 

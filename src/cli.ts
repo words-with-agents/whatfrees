@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 
-if (argv.includes("--version")) {
+if (argv.length === 1 && argv[0] === "--version") {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
     version: string;
   };

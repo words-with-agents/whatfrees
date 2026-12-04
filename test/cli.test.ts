@@ -50,6 +50,15 @@ describe("exit codes", () => {
       deletable: false,
     });
   });
+
+  it("treats --version after -- as the path to check", () => {
+    const { status, stdout } = run("--json", "check", "--", "--version");
+    expect(status).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({
+      schema: "whatfrees/check@1",
+      path: join(process.cwd(), "--version"),
+    });
+  });
 });
 
 describe("output", () => {

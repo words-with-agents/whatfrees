@@ -1,4 +1,4 @@
-// Exact sizes from earlier runs, keyed by path and the path's mtime, so a warm run walks only what changed.
+// Earlier leaf sizes, keyed by path and mtime; the source runner verifies them against current metadata.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Bytes } from "./schema.ts";

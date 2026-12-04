@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { scan } from "../src/index.ts";
+import { reportText } from "../src/main.ts";
 import { defineSource, type Found } from "../src/sources.ts";
 import { exampleSource, makeDisk } from "./fixture.ts";
 
@@ -149,10 +150,55 @@ describe("running sources", () => {
       "unmeasured",
     ]);
     expect(report.partial).toBe(true);
+    expect(report.next[0]!.command).toBe("whatfrees --budget 10");
   });
 
-  it("reads exact sizes from the cache while the path's mtime holds, and not with cache off", async () => {
-    const sources = [exampleSource(disk.leftovers)];
+  it("does not start entries after detection times out", async () => {
+    const detection = Promise.withResolvers<boolean>();
+    let startedEntries = false;
+    const source = exampleSource(disk.leftovers, {
+      detect: () => detection.promise,
+      entries: () => {
+        startedEntries = true;
+        return [];
+      },
+    });
+    const report = await scan({ sources: [source], budget: 0 });
+    expect(report.skipped).toEqual([{ source: source.id, reason: "budget" }]);
+    detection.resolve(true);
+    await detection.promise;
+    expect(startedEntries).toBe(false);
+  });
+
+  it("keeps incomplete measurements partial without blaming the budget", async () => {
+    const { bytes: _bytes, ...unknownSize } = owned();
+    const source = exampleSource(disk.leftovers, { entries: () => [unknownSize] });
+    const report = await scan({ sources: [source] });
+    expect(report.partial).toBe(true);
+    expect(report.entries[0]!.bytes.precision).toBe("unmeasured");
+    expect(report.next).toEqual([]);
+    expect(reportText(report)).toContain("Partial: some sizes are lower bounds or missing.");
+  });
+
+  it("uses JSON for multiline commands instead of rendering a shell fragment", async () => {
+    const path = join(base, "multiline\nfilename");
+    const source = exampleSource(disk.leftovers, {
+      entries: () => [owned({ path, what: "awkward\nname", command: ["rm", "-rf", "--", path] })],
+    });
+    const report = await scan({ sources: [source] });
+    expect(report.entries[0]!.command).toContain(path);
+    const lines = reportText(report).trimEnd().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("awkward name");
+    expect(lines[1]).toContain("See --json for the multiline command.");
+    expect(lines[1]).not.toContain("rm -rf");
+  });
+
+  it("reuses only valid leaf sizes and bypasses the cache with exact or cache off", async () => {
+    const parent = mkdtempSync(join(base, "leaf-"));
+    const leaf = join(parent, "file");
+    writeFileSync(leaf, Buffer.alloc(4096, 1));
+    const sources = [exampleSource(parent)];
     const first = await scan({ sources });
     expect(first.entries.some((e) => e.cached)).toBe(false);
     const second = await scan({ sources });
@@ -160,6 +206,33 @@ describe("running sources", () => {
     expect(second.entries.map((e) => e.bytes)).toEqual(first.entries.map((e) => e.bytes));
     const uncached = await scan({ sources, cache: false });
     expect(uncached.entries.some((e) => e.cached)).toBe(false);
+    const exact = await scan({ sources, exact: true });
+    expect(exact.entries.some((e) => e.cached)).toBe(false);
+
+    const mtime = lstatSync(leaf).mtimeMs;
+    linkSync(leaf, join(base, "outside-leaf-link"));
+    expect(lstatSync(leaf).mtimeMs).toBe(mtime);
+    const linked = await scan({ sources });
+    expect(linked.entries[0]!.cached).toBeUndefined();
+    expect(linked.entries[0]!.bytes).toMatchObject({ precision: "exact", frees: 0 });
+  });
+
+  it.each([false, true])("remeasures nested changes with exact: %s", async (exact) => {
+    const parent = mkdtempSync(join(base, "nested-"));
+    const root = join(parent, "tree");
+    mkdirSync(join(root, "sub"), { recursive: true });
+    const sources = [exampleSource(parent)];
+    const before = await scan({ sources });
+    const mtime = lstatSync(root).mtimeMs;
+    writeFileSync(join(root, "sub", "new"), Buffer.alloc(1024 * 1024, 1));
+    expect(lstatSync(root).mtimeMs).toBe(mtime);
+
+    const after = await scan({ sources, exact });
+    expect(after.entries[0]!.cached).toBeUndefined();
+    expect(after.entries[0]!.bytes.precision).toBe("exact");
+    expect(after.entries[0]!.bytes.frees - before.entries[0]!.bytes.frees).toBeGreaterThanOrEqual(
+      1024 * 1024,
+    );
   });
 
   it("hides live entries and those under --min unless asked for all, and counts them in the totals", async () => {

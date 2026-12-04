@@ -6,7 +6,12 @@ import { quote } from "./command.ts";
 import { diskUsage } from "./measure.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report } from "./schema.ts";
-import { runSources, sources as registry, type Platform, type Source } from "./sources.ts";
+import {
+  runSourcesWithOutcome,
+  sources as registry,
+  type Platform,
+  type Source,
+} from "./sources.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
@@ -70,9 +75,10 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
   const budgetMs = options.exact ? Infinity : (options.budget ?? DEFAULT_BUDGET) * 1000;
-  const cache = options.cache === false ? undefined : openCache(cacheDir(env, platform, home));
+  const cache =
+    options.cache === false || options.exact ? undefined : openCache(cacheDir(env, platform, home));
 
-  const run = await runSources(pick(options.sources ?? registry, options.only), {
+  const run = await runSourcesWithOutcome(pick(options.sources ?? registry, options.only), {
     budgetMs,
     platform,
     home,
@@ -92,7 +98,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     : run.entries.filter((entry) => entry.verdict !== "live" && entry.bytes.frees >= min);
 
   const next: Next[] = [];
-  if (run.partial && !options.exact) {
+  if (run.timedOut) {
     const longer = Math.max(10, (options.budget ?? DEFAULT_BUDGET) * 2);
     next.push({
       command: `whatfrees --budget ${longer}`,

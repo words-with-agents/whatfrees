@@ -79,6 +79,8 @@ function stop(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
+const lineBreak = /[\r\n]/;
+
 /** One line per entry: what it frees and is, why, and the command, so a budget cut keeps whole entries. */
 function entryLine(entry: Entry): string {
   const where =
@@ -88,12 +90,15 @@ function entryLine(entry: Entry): string {
     facts.push(
       `du counts ${formatBytes(entry.bytes.apparent)}; ${formatBytes(entry.bytes.shared)} stays, hard-linked from outside`,
     );
-  const said = facts.map(stop).join(" ");
+  const description = `${entry.what}${where}.${facts.length ? ` ${facts.map(stop).join(" ")}` : ""}`;
   const then = entry.then === undefined ? "" : `  then: ${entry.then}`;
-  return `${sizeText(entry.bytes)} ${entry.verdict} ${entry.what}${where}.${said ? ` ${said}` : ""} run: ${entry.command}${then}`;
+  const action = lineBreak.test(entry.command + then)
+    ? "See --json for the multiline command."
+    : `run: ${entry.command}${then}`;
+  return `${sizeText(entry.bytes)} ${entry.verdict} ${description.replace(/[\r\n]/g, " ")} ${action}`;
 }
 
-function reportText(report: Report): string {
+export function reportText(report: Report): string {
   const { safe, orphan, ask } = report.totals;
   const lines = [
     `Frees ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
@@ -101,8 +106,7 @@ function reportText(report: Report): string {
         .map((d) => ` ${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}.`)
         .join(""),
   ];
-  if (report.partial)
-    lines.push("Partial: the budget ran out, so some sizes are lower bounds or missing.");
+  if (report.partial) lines.push("Partial: some sizes are lower bounds or missing.");
   for (const s of report.skipped)
     lines.push(
       `skipped: ${s.source} (${s.reason === "budget" ? "no answer within the budget" : (s.message ?? "failed")})`,
@@ -194,7 +198,8 @@ export async function main(argv: readonly string[]): Promise<number> {
       const report = await scan(scanOptions(parsed.values));
       out.set(report);
       out.write(reportText(report));
-      for (const step of report.next) out.next(step.command, step.reason);
+      for (const step of report.next)
+        if (!lineBreak.test(step.command)) out.next(step.command, step.reason);
       const n = report.entries.length;
       return out.end({
         summary: `in ${n} ${n === 1 ? "entry" : "entries"} (${(report.budget.spent / 1000).toFixed(1)} s)`,

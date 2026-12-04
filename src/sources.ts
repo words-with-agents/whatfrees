@@ -1,7 +1,7 @@
 // The places that hold reclaimable space. Each source asks its owner first (git, Docker, a package
 // manager) and hands back what it found; whatfrees walks only the paths no owner sized.
-import { lstatSync } from "node:fs";
-import { measure } from "./measure.ts";
+import { lstatSync, type Stats } from "node:fs";
+import { measureWithOutcome } from "./measure/index.ts";
 import { shellCommand, type Argv } from "./command.ts";
 import type { Cache } from "./cache.ts";
 import type { Bytes, Entry, Skipped, Verdict } from "./schema.ts";
@@ -118,36 +118,48 @@ function toEntry(source: Source, found: Found, bytes: Bytes, cached: boolean): E
   };
 }
 
-function mtimeOf(path: string): number | undefined {
+function statLeaf(path: string): Stats | undefined {
   try {
-    return lstatSync(path).mtimeMs;
+    const stat = lstatSync(path);
+    return stat.isDirectory() ? undefined : stat;
   } catch {
     // Gone since the source listed it; the walk below reports that.
     return undefined;
   }
 }
 
-/** Sizes what the source left unsized: from the cache when the path's mtime matches, else by walking until `deadline`. */
+/** A leaf's current blocks and link count validate bytes; a directory's stat says nothing about its descendants. */
+function matchesLeaf(bytes: Bytes, stat: Stats): boolean {
+  const apparent = stat.blocks * 512;
+  const shared = stat.nlink > 1 ? apparent : 0;
+  return (
+    bytes.precision === "exact" &&
+    bytes.apparent === apparent &&
+    bytes.shared === shared &&
+    bytes.frees === apparent - shared
+  );
+}
+
 async function sized(
   source: Source,
   found: readonly Found[],
   deadline: number,
   options: RunOptions,
-): Promise<Entry[]> {
+): Promise<{ entries: Entry[]; timedOut: boolean }> {
   const entries: Entry[] = [];
   const walk: { found: Found; path: string; mtimeMs: number | undefined }[] = [];
   for (const item of found) {
     if (item.bytes !== undefined) entries.push(toEntry(source, item, item.bytes, false));
     else if (item.path === undefined) entries.push(toEntry(source, item, unmeasured, false));
     else {
-      const mtimeMs = mtimeOf(item.path);
-      const hit = mtimeMs === undefined ? undefined : options.cache?.get(item.path, mtimeMs);
-      if (hit) entries.push(toEntry(source, item, hit, true));
-      else walk.push({ found: item, path: item.path, mtimeMs });
+      const stat = options.cache === undefined ? undefined : statLeaf(item.path);
+      const hit = stat === undefined ? undefined : options.cache?.get(item.path, stat.mtimeMs);
+      if (hit && stat && matchesLeaf(hit, stat)) entries.push(toEntry(source, item, hit, true));
+      else walk.push({ found: item, path: item.path, mtimeMs: stat?.mtimeMs });
     }
   }
-  if (walk.length === 0) return entries;
-  const measured = await measure(
+  if (walk.length === 0) return { entries, timedOut: false };
+  const { measured, timedOut } = await measureWithOutcome(
     walk.map((item) => item.path),
     {
       deadlineMs: Math.max(0, deadline - performance.now()),
@@ -174,7 +186,7 @@ async function sized(
       toEntry(source, { ...item, ...(evidence === undefined ? {} : { evidence }) }, bytes, false),
     );
   }
-  return entries;
+  return { entries, timedOut };
 }
 
 /**
@@ -182,6 +194,15 @@ async function sized(
  * out is skipped; a walk still going comes back as a lower bound.
  */
 export async function runSources(list: readonly Source[], options: RunOptions): Promise<RunResult> {
+  const { entries, skipped, partial } = await runSourcesWithOutcome(list, options);
+  return { entries, skipped, partial };
+}
+
+/** @internal */
+export async function runSourcesWithOutcome(
+  list: readonly Source[],
+  options: RunOptions,
+): Promise<RunResult & { timedOut: boolean }> {
   const start = performance.now();
   const deadline = start + options.budgetMs;
   const controller = new AbortController();
@@ -204,7 +225,10 @@ export async function runSources(list: readonly Source[], options: RunOptions): 
       .map(async (source) => {
         try {
           const found = await untilAborted(
-            (async () => ((await source.detect(ctx)) ? await source.entries(ctx) : []))(),
+            (async () => {
+              if (!(await source.detect(ctx)) || ctx.signal.aborted) return [];
+              return await source.entries(ctx);
+            })(),
             controller.signal,
           );
           return await sized(source, found, deadline, options);
@@ -218,16 +242,19 @@ export async function runSources(list: readonly Source[], options: RunOptions): 
                   message: error instanceof Error ? error.message : String(error),
                 },
           );
-          return [];
+          return { entries: [], timedOut: error instanceof BudgetSpent };
         }
       }),
   );
   clearTimeout(timer);
 
-  const entries = results.flat().sort((a, b) => b.bytes.frees - a.bytes.frees);
+  const entries = results
+    .flatMap((result) => result.entries)
+    .sort((a, b) => b.bytes.frees - a.bytes.frees);
+  const timedOut = results.some((result) => result.timedOut);
   const partial =
-    skipped.some((s) => s.reason === "budget") ||
+    timedOut ||
     entries.some((e) => e.bytes.precision === "lower-bound" || e.bytes.precision === "unmeasured");
   skipped.sort((a, b) => a.source.localeCompare(b.source));
-  return { entries, skipped, partial };
+  return { entries, skipped, partial, timedOut };
 }
