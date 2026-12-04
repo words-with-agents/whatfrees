@@ -131,6 +131,7 @@ export async function runSourcesWithOutcome(
     env: options.env,
     roots: options.roots ?? [],
     signal: controller.signal,
+    deadline: start + ownerMs,
   };
 
   const skipped: Skipped[] = [];
