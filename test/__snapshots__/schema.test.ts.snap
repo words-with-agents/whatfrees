@@ -71,10 +71,6 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
   ],
   "next": [
     {
-      "command": "whatfrees --budget 10",
-      "reason": "the budget ran out, so some sizes are lower bounds or missing",
-    },
-    {
       "command": "whatfrees --all",
       "reason": "1 entry hidden: in use or under the minimum",
     },

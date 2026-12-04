@@ -98,7 +98,7 @@ function entryLine(entry: Entry): string {
   return `${sizeText(entry.bytes)} ${entry.verdict} ${description.replace(/[\r\n]/g, " ")} ${action}`;
 }
 
-export function reportText(report: Report): string {
+function reportText(report: Report): string {
   const { safe, orphan, ask } = report.totals;
   const lines = [
     `Frees ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +

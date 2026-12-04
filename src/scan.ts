@@ -6,12 +6,8 @@ import { quote } from "./command.ts";
 import { diskUsage } from "./measure.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report } from "./schema.ts";
-import {
-  runSourcesWithOutcome,
-  sources as registry,
-  type Platform,
-  type Source,
-} from "./sources.ts";
+import { runSourcesWithOutcome } from "./source-runner.ts";
+import { sources as registry, type Platform, type Source } from "./sources.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;

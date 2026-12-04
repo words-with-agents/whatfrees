@@ -1,9 +1,11 @@
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { scan } from "../src/index.ts";
-import { reportText } from "../src/main.ts";
+import { main } from "../src/main.ts";
+import * as scanModule from "../src/scan.ts";
+import type { Report } from "../src/schema.ts";
 import { defineSource, type Found } from "../src/sources.ts";
 import { exampleSource, makeDisk } from "./fixture.ts";
 
@@ -30,6 +32,24 @@ const owned = (found: Partial<Found> = {}): Found => ({
 
 function slow<T>(ms: number, value: T): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms));
+}
+
+async function cliReport(report: Report): Promise<string> {
+  const scanMock = vi.spyOn(scanModule, "scan").mockResolvedValueOnce(report);
+  let output = "";
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: string) => {
+    output += chunk;
+    return true;
+  });
+  let status: number;
+  try {
+    status = await main(["--format", "agent"]);
+  } finally {
+    stdout.mockRestore();
+    scanMock.mockRestore();
+  }
+  expect(status).toBe(0);
+  return output;
 }
 
 describe("defineSource", () => {
@@ -177,7 +197,7 @@ describe("running sources", () => {
     expect(report.partial).toBe(true);
     expect(report.entries[0]!.bytes.precision).toBe("unmeasured");
     expect(report.next).toEqual([]);
-    expect(reportText(report)).toContain("Partial: some sizes are lower bounds or missing.");
+    expect(await cliReport(report)).toContain("Partial: some sizes are lower bounds or missing.");
   });
 
   it("uses JSON for multiline commands instead of rendering a shell fragment", async () => {
@@ -187,11 +207,9 @@ describe("running sources", () => {
     });
     const report = await scan({ sources: [source] });
     expect(report.entries[0]!.command).toContain(path);
-    const lines = reportText(report).trimEnd().split("\n");
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain("awkward name");
-    expect(lines[1]).toContain("See --json for the multiline command.");
-    expect(lines[1]).not.toContain("rm -rf");
+    const output = await cliReport(report);
+    expect(output).toMatch(/awkward name[^\r\n]*See --json for the multiline command\./);
+    expect(output).not.toContain("rm -rf");
   });
 
   it("reuses only valid leaf sizes and bypasses the cache with exact or cache off", async () => {

@@ -33,6 +33,7 @@ describe("the packed package", () => {
     });
     const [tarball] = readdirSync(unpacked).filter((name) => name.endsWith(".tgz"));
     execFileSync("tar", ["-xzf", join(unpacked, tarball!), "-C", unpacked]);
+    symlinkSync(join(root, "node_modules"), join(unpacked, "package/node_modules"));
     // npm pack alone takes over 10 s on a loaded machine.
   }, 60_000);
   afterAll(() => rmSync(unpacked, { recursive: true, force: true }));
@@ -43,8 +44,6 @@ describe("the packed package", () => {
   });
 
   it("deletes, moves and writes nothing it reports on", async () => {
-    // The packed bin finds readerly where an install would put it.
-    symlinkSync(join(root, "node_modules"), join(unpacked, "package/node_modules"));
     const base = mkdtempSync(join(tmpdir(), "whatfrees-untouched-"));
     try {
       const disk = makeDisk(base);
@@ -63,17 +62,28 @@ describe("the packed package", () => {
         expect(status === 0 || args[0] === "check", stderr).toBe(true);
       }
 
-      // The library walks the same tree through a source, twice, so the cache is written and read.
       const lib = (await import(
         pathToFileURL(join(unpacked, "package/dist/index.mjs")).href
       )) as typeof import("../src/index.ts");
+      const cacheFile = join(cache, "whatfrees/measure.json");
       const previous = process.env.XDG_CACHE_HOME;
       process.env.XDG_CACHE_HOME = cache;
       try {
-        for (let i = 0; i < 2; i++) {
-          const report = await lib.scan({ sources: [exampleSource(disk.leftovers)], exact: true });
-          expect(report.entries).toHaveLength(3);
-        }
+        const directories = await lib.scan({
+          sources: [exampleSource(disk.leftovers)],
+          exact: true,
+        });
+        expect(directories.entries).toHaveLength(3);
+        const leaves = [exampleSource(join(disk.home, ".cache/tool"))];
+        const exact = await lib.scan({ sources: leaves, exact: true });
+        expect(exact.entries).toHaveLength(1);
+        expect(existsSync(cacheFile)).toBe(false);
+
+        const cold = await lib.scan({ sources: leaves });
+        expect(cold.entries[0]).toEqual(exact.entries[0]);
+        expect(existsSync(cacheFile)).toBe(true);
+        const warm = await lib.scan({ sources: leaves });
+        expect(warm.entries[0]).toEqual({ ...cold.entries[0], cached: true });
         await lib.check(join(disk.leftovers, "live-repo"));
       } finally {
         if (previous === undefined) delete process.env.XDG_CACHE_HOME;
@@ -82,7 +92,6 @@ describe("the packed package", () => {
 
       expect(fingerprint(disk.home)).toEqual(before);
       expect(fingerprint(disk.outside)).toEqual(outside);
-      expect(existsSync(join(cache, "whatfrees/measure.json"))).toBe(true);
       expect(existsSync("pwned")).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -121,6 +130,12 @@ it("loads every export by self-reference", () => {
   // Node does the loading: Vite may not resolve a package's reference to itself.
   const code = `for (const s of ${JSON.stringify(specifiers)}) await import(s);`;
   execFileSync("node", ["--input-type=module", "-e", code], { cwd: root, stdio: "pipe" });
+});
+
+it("keeps the source runner outcome off the public subpath", async () => {
+  const sources: unknown = await import("whatfrees/sources");
+  expect(sources).toHaveProperty("runSources");
+  expect(sources).not.toHaveProperty("runSourcesWithOutcome");
 });
 
 it("resolves the types of every export", () => {
