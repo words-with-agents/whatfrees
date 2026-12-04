@@ -390,6 +390,7 @@ async function markUnpushed(group: State[], ctx: Context, gate: Gate): Promise<v
 }
 
 async function markChanged(s: State, ctx: Context, gate: Gate, until: number): Promise<void> {
+  let operation = "git status";
   try {
     const out = await git(
       s.place.path,
@@ -424,12 +425,20 @@ async function markChanged(s: State, ctx: Context, gate: Gate, until: number): P
         `git status lists ${items.length} ${label}: ${shown}${items.length > 3 ? ", …" : ""}.`,
       );
     }
+    if (s.verdict === undefined && s.place.kind === "clone") {
+      operation = "git ls-files";
+      const index = await git(s.place.path, ["ls-files", "--stage", "-z"], ctx, gate, until);
+      if (/(?:^|\0)160000 /.test(index)) {
+        s.verdict = "ask";
+        s.evidence.push("Its submodules may contain local files that git status didn't inspect.");
+      }
+    }
   } catch (error) {
     s.verdict = "unchecked";
     s.evidence.push(
       performance.now() >= until
-        ? "The budget ran out before git status answered."
-        : `git status failed (${(error as Error).message}).`,
+        ? `The budget ran out before ${operation} answered.`
+        : `${operation} failed (${(error as Error).message}).`,
     );
   }
 }
@@ -698,6 +707,7 @@ export async function checkPath(
   const parent = dirname(path);
   const agentFile =
     st.isFile() &&
+    lstat(join(parent, ".git")) === undefined &&
     agentRoots(ctx, []).some(
       ({ dir }) => dir === parent || (dir === dirname(parent) && groupsCheckouts(parent)),
     );

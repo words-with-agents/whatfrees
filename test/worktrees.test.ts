@@ -213,6 +213,33 @@ describe("worktrees", () => {
     expect(list.find((item) => item.path === path("unpushed"))!.verdict).toBe("unsaved");
   });
 
+  it("does not offer recursive removal of a clone with unchecked submodules", async () => {
+    const extra = join(base, "submodule-root");
+    const clone = join(extra, "clone");
+    const module = join(clone, "module");
+    mkdirSync(clone, { recursive: true });
+    await git(clone, "init", "-q", "-b", "submodule-fixture");
+    writeFileSync(join(clone, "file.txt"), "tracked\n");
+    await git(clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", repo, "module");
+    await git(clone, "add", ".");
+    await git(clone, "commit", "-q", "-m", "Add submodule");
+    await git(clone, "remote", "add", "origin", origin);
+    await git(clone, "push", "-q", "origin", "submodule-fixture");
+    const exclude = join(extra, "exclude");
+    writeFileSync(exclude, ".env\n");
+    await git(module, "config", "core.excludesFile", exclude);
+    writeFileSync(join(module, ".env"), "local settings\n");
+    age(clone, 3, join(clone, ".git"));
+
+    const report = await worktrees.entries(ctx({ roots: [extra] }));
+    const result = await check(clone);
+    expect({ entry: report.find((item) => item.path === clone), result }).toMatchObject({
+      entry: { verdict: "ask", command: ["whatfrees", "check", clone] },
+      result: { verdict: "ask", deletable: false },
+    });
+    expect(result.evidence.join(" ")).toMatch(/submodules/);
+  });
+
   it("finds nothing on a machine with no agent folders", async () => {
     const bare = { ...ctx(), home: join(base, "nobody") };
     expect(await worktrees.detect(bare)).toBe(false);
@@ -220,6 +247,19 @@ describe("worktrees", () => {
 });
 
 describe("check", () => {
+  it("does not treat a checkout's own files as stale agent leftovers", async () => {
+    const codexHome = join(base, "codex");
+    const checkout = join(codexHome, "worktrees", "linked");
+    mkdirSync(join(codexHome, "worktrees"), { recursive: true });
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+    await git(checkout, "init", "-q", "nested");
+    age(checkout, 40);
+    const context = ctx({ env: { ...env, CODEX_HOME: codexHome } });
+    for (const name of [".git", "file.txt"])
+      expect((await checkPath(join(checkout, name), context)).verdict).toBe("ask");
+    expect((await checkPath(join(root, "old.log"), context)).verdict).toBe("orphan");
+  });
+
   it("does not mark unrelated paths or deep checkout containers deletable based on age", async () => {
     const extra = join(base, "extra");
     const documents = join(extra, "documents");
