@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      // The package entries come from tsdown.config.ts. Added here: the tests, which load the built package too.
+      // A `!` marks what `knip --production` uses.
+      "entry": ["test/**/*.test.ts"],
+      "project": ["src/**/*.ts!", "test/**/*.ts"],
+      // The scaffold holds no product code yet; the output layer imports readerly later.
+      "ignoreDependencies": ["readerly"],
+    },
+  },
+}

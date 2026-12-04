@@ -1,0 +1,37 @@
+# whatfrees
+
+whatfrees gives a coding agent the context to decide what to delete to free disk space on a Linux or macOS machine: agent worktrees and their leftovers, package-manager caches with the bytes deleting really frees, Docker images, volumes and build cache, and other dev caches. It reads and prints; it deletes nothing.
+
+## Entries
+
+- `whatfrees` (`src/index.ts`): the library API.
+- `whatfrees/measure` (`src/measure.ts`, `src/measure/`): sizes on disk and the bytes deleting really frees.
+- `whatfrees/sources` (`src/sources.ts`): the places that hold reclaimable space.
+- `whatfrees/schema` (`src/schema.ts`): the shape of the output.
+- `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`.
+
+A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.config.ts`; `test/package.test.ts` loads every export from the build.
+
+## Rules
+
+- whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run.
+- No runtime dependency besides `readerly`; `test/package.test.ts` fails on any other `dependencies` field.
+- Exported names and signatures stay stable; a change to one is a breaking change.
+
+## Quick checks
+
+| Change                        | Command                                            |
+| ----------------------------- | -------------------------------------------------- |
+| One module                    | `pnpm test run test/<module>.test.ts`              |
+| Lint and format changed files | `vp check --fix <files>`                           |
+| Lint, format, types and words | `pnpm check`                                       |
+| Unused files and exports      | `pnpm knip`                                        |
+| Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts` |
+| Everything before a PR        | `pnpm ready`                                       |
+
+## Conventions
+
+- Comments say why, never what.
+- A `catch` that swallows an error says why in one line.
+- A fallback needs a caller that produces that input.
+- If a change contradicts a statement in a doc, fix that statement in the same commit. Docs describe the current state.
