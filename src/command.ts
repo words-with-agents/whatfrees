@@ -1,0 +1,69 @@
+// Every command whatfrees prints is built here from an argv, quoted for a POSIX shell and checked
+// against a list of known verbs, so a path with spaces, quotes or `$(...)` can't become a second command.
+import { isAbsolute, normalize } from "node:path";
+
+/** A command as its words, verb first. */
+export type Argv = readonly [string, ...string[]];
+
+const bare = /^[\w@%+=:,./-]+$/;
+
+/** Quotes one word for a POSIX shell: bare when it is plain, otherwise in single quotes. */
+export function quote(word: string): string {
+  return bare.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+const prunable = ["builder", "image", "container", "volume"] as const;
+
+/**
+ * The commands whatfrees may print. `<path>` is an absolute, normalized path other than `/`;
+ * `<name>` is one word that isn't an option.
+ */
+export const ALLOWED_COMMANDS: readonly string[] = [
+  "rm -rf -- <path>",
+  "git -C <path> worktree remove <path>",
+  "git -C <path> worktree remove --force <path>",
+  "git -C <path> worktree prune",
+  "pnpm store prune",
+  "npm cache clean --force",
+  "yarn cache clean",
+  "bun pm cache rm",
+  "uv cache prune",
+  "uv cache clean",
+  "pip cache purge",
+  "go clean -cache",
+  "go clean -modcache",
+  "brew cleanup --prune=all",
+  "npx playwright uninstall --all",
+  ...["docker", "podman"].flatMap((tool) => [
+    ...prunable.flatMap((what) => [`${tool} ${what} prune -f`, `${tool} ${what} prune -a -f`]),
+    `${tool} image rm <name>`,
+    `${tool} volume rm <name>`,
+  ]),
+  "xcrun simctl delete unavailable",
+  "sdkmanager --uninstall <name>",
+  "ollama rm <name>",
+  "whatfrees check <path>",
+];
+
+const patterns = ALLOWED_COMMANDS.map((pattern) => pattern.split(" "));
+
+function fits(token: string, word: string): boolean {
+  if (token === "<path>")
+    return isAbsolute(word) && normalize(word) === word && word !== "/" && !word.endsWith("/");
+  if (token === "<name>") return word !== "" && !word.startsWith("-");
+  return token === word;
+}
+
+/** Whether `argv` matches one of `ALLOWED_COMMANDS`. */
+export function isAllowed(argv: readonly string[]): boolean {
+  return patterns.some(
+    (pattern) =>
+      pattern.length === argv.length && pattern.every((token, i) => fits(token, argv[i]!)),
+  );
+}
+
+/** The shell line for `argv`; throws when the command isn't in `ALLOWED_COMMANDS`. */
+export function shellCommand(argv: Argv): string {
+  if (!isAllowed(argv)) throw new Error(`whatfrees doesn't print this command: ${argv.join(" ")}`);
+  return argv.map(quote).join(" ");
+}

@@ -40,6 +40,7 @@ interface Root {
   pending: number;
   started: boolean;
   short: boolean;
+  cut: boolean;
   error?: string;
 }
 
@@ -51,6 +52,13 @@ export async function measure(
   paths: readonly string[],
   options: MeasureOptions = {},
 ): Promise<Measured[]> {
+  return (await measureWithOutcome(paths, options)).measured;
+}
+
+export async function measureWithOutcome(
+  paths: readonly string[],
+  options: MeasureOptions,
+): Promise<{ measured: Measured[]; timedOut: boolean }> {
   const { deadlineMs = Infinity, workers = 4, signal } = options;
   signal?.throwIfAborted();
   const roots: Root[] = [];
@@ -65,7 +73,10 @@ export async function measure(
     if (workers > 0) await walkInPool(roots, queue, workers, deadlineMs, signal);
     else walkHere(roots, queue, deadlineMs, signal);
   }
-  return roots.map(result);
+  return {
+    measured: roots.map(result),
+    timedOut: roots.some((root) => root.cut || root.pending > 0),
+  };
 }
 
 /** Free and total bytes of the file system holding `path`. `free` is what an unprivileged process may still write. */
@@ -84,6 +95,7 @@ function openRoot(path: string): Root {
     pending: 0,
     started: false,
     short: false,
+    cut: false,
   };
   let st;
   try {
@@ -111,7 +123,8 @@ function collect(roots: Root[], walked: WalkResult): void {
   root.pending--;
   root.owned += walked.owned;
   root.files += walked.files;
-  if (walked.errors > 0 || walked.cut || walked.rest.length > 0) root.short = true;
+  if (walked.cut || walked.rest.length > 0) root.cut = true;
+  if (walked.errors > 0) root.short = true;
   const links = walked.links;
   for (let i = 0; i < links.length; i += 4) {
     const known = root.linked.get(links[i]!);
@@ -124,7 +137,7 @@ function collect(roots: Root[], walked: WalkResult): void {
 function result(root: Root): Measured {
   const precision: Precision = !root.started
     ? "unmeasured"
-    : root.short || root.pending > 0
+    : root.short || root.cut || root.pending > 0
       ? "lower-bound"
       : "exact";
   const base = { path: root.path, ...(root.error === undefined ? {} : { error: root.error }) };

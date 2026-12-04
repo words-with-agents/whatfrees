@@ -6,8 +6,6 @@
       // A `!` marks what `knip --production` uses.
       "entry": ["test/**/*.test.ts"],
       "project": ["src/**/*.ts!", "test/**/*.ts"],
-      // The scaffold holds no product code yet; the output layer imports readerly later.
-      "ignoreDependencies": ["readerly"],
     },
   },
 }

@@ -1,0 +1,91 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`keeps the shape of whatfrees/report@1 1`] = `
+{
+  "budget": {
+    "ms": 5000,
+    "spent": 0,
+  },
+  "disk": [
+    {
+      "free": 0,
+      "path": "<path>",
+      "total": 0,
+    },
+  ],
+  "entries": [
+    {
+      "bytes": {
+        "apparent": 1258291200,
+        "frees": 943718400,
+        "precision": "owner",
+        "shared": 314572800,
+      },
+      "command": "pnpm store prune",
+      "evidence": [
+        "pnpm prunes only packages no project links to.",
+      ],
+      "id": "owners:pnpm-store",
+      "lastUsed": "2026-12-01T10:00:00.000Z",
+      "path": "/home/me/.local/share/pnpm/store",
+      "source": "owners",
+      "verdict": "safe",
+      "what": "pnpm store",
+    },
+    {
+      "bytes": {
+        "apparent": 419430400,
+        "frees": 419430400,
+        "precision": "lower-bound",
+        "shared": 0,
+      },
+      "command": "rm -rf -- '/home/me/.t3/worktrees/old repro'",
+      "evidence": [
+        "No worktree or thread points to it.",
+      ],
+      "id": "owners:old-repro",
+      "lastUsed": null,
+      "path": "/home/me/.t3/worktrees/old repro",
+      "source": "owners",
+      "then": "pnpm store prune",
+      "verdict": "orphan",
+      "what": "leftover folder",
+    },
+    {
+      "bytes": {
+        "apparent": 209715200,
+        "frees": 209715200,
+        "precision": "owner",
+        "shared": 0,
+      },
+      "command": "docker volume rm pg-data",
+      "evidence": [
+        "No container uses it.",
+      ],
+      "id": "owners:pg-data",
+      "lastUsed": null,
+      "source": "owners",
+      "verdict": "ask",
+      "what": "Docker volume pg-data",
+    },
+  ],
+  "next": [
+    {
+      "command": "whatfrees --all",
+      "reason": "1 entry hidden: in use or under the minimum",
+    },
+    {
+      "command": "whatfrees check /home/me/.local/share/pnpm/store",
+      "reason": "re-checks a path right before you delete it",
+    },
+  ],
+  "partial": true,
+  "schema": "whatfrees/report@1",
+  "skipped": [],
+  "totals": {
+    "ask": 209715200,
+    "orphan": 419430400,
+    "safe": 944766976,
+  },
+}
+`;
