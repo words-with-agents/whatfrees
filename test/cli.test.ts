@@ -1,0 +1,83 @@
+// Needs `pnpm build` first: it runs the built bin as an agent would.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+import type { CheckResult, Report } from "../src/schema.ts";
+
+const cli = join(import.meta.dirname, "../dist/cli.mjs");
+const home = mkdtempSync(join(tmpdir(), "whatfrees-cli-"));
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync("node", [cli, ...args], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: home, XDG_CACHE_HOME: join(home, "cache") },
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe("exit codes", () => {
+  it("is 0 when it prints a report", () => {
+    expect(run("--format", "agent").status).toBe(0);
+    expect(run("sources").status).toBe(0);
+  });
+
+  it.each([
+    ["an unknown option", ["--bogus"]],
+    ["a budget that isn't seconds", ["--budget", "soon"]],
+    ["a negative budget", ["--budget", "-1"]],
+    ["a size that isn't one", ["--min", "lots"]],
+    ["an unknown source", ["--only", "nope"]],
+    ["an unknown command", ["clean"]],
+    ["check without a path", ["check"]],
+    ["a bad reader flag", ["--max-chars", "lots"]],
+  ])("is 2 for %s", (_, args) => {
+    const { status, stdout } = run(...args, "--format", "agent");
+    expect(status, stdout).toBe(2);
+    expect(stdout).toMatch(/failed/);
+  });
+
+  it("is 1 from check while it can't tell a path is safe", () => {
+    const { status, stdout } = run("check", home, "--json");
+    expect(status).toBe(1);
+    const result = JSON.parse(stdout) as CheckResult;
+    expect(result).toMatchObject({
+      schema: "whatfrees/check@1",
+      path: home,
+      verdict: "unchecked",
+      deletable: false,
+    });
+  });
+});
+
+describe("output", () => {
+  it("prints the report document with --json", () => {
+    const report = JSON.parse(run("--json").stdout) as Report;
+    expect(report.schema).toBe("whatfrees/report@1");
+    expect(report.budget.ms).toBe(5000);
+  });
+
+  it("leads an agent's view with the verdict, then the totals", () => {
+    const lines = run("--format", "agent").stdout.split("\n");
+    expect(lines[0]).toMatch(/^whatfrees: ok\./);
+    expect(lines[1]).toMatch(/^Frees 0 B safe, 0 B orphan, 0 B ask\./);
+  });
+
+  it("prints a usage failure as JSON with --json", () => {
+    const { status, stdout } = run("--budget", "soon", "--json");
+    expect(status).toBe(2);
+    expect(JSON.parse(stdout)).toMatchObject({
+      schema: "whatfrees/report@1",
+      status: "failed",
+      error: { message: "--budget soon is not a number of seconds." },
+    });
+  });
+
+  it("prints usage with --help", () => {
+    const { status, stdout } = run("--help");
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/^whatfrees: /);
+  });
+});

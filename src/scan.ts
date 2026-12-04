@@ -1,0 +1,155 @@
+import { lstatSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { cacheDir, openCache } from "./cache.ts";
+import { quote } from "./command.ts";
+import { diskUsage } from "./measure.ts";
+import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
+import type { CheckResult, Disk, Next, Report } from "./schema.ts";
+import { runSources, sources as registry, type Platform, type Source } from "./sources.ts";
+
+/** Seconds a scan takes when the caller sets no budget. */
+export const DEFAULT_BUDGET = 5;
+
+export interface ScanOptions {
+  /** Source ids to run; all of them when left out. */
+  only?: readonly string[];
+  /** Extra directories to look in, such as an agent's worktree root. */
+  roots?: readonly string[];
+  /** Seconds for the whole scan, 5 by default. With 0, owners still answer and nothing is walked. */
+  budget?: number;
+  /** Walk every tree to the end, however long it takes. */
+  exact?: boolean;
+  /** Read and write the size cache; true by default. */
+  cache?: boolean;
+  /** Leave out entries that free fewer bytes than this. The totals still count them. */
+  min?: number;
+  /** Keep the entries `min` and the `live` verdict would leave out. */
+  all?: boolean;
+  /** Sources to choose from instead of the built-in ones. */
+  sources?: readonly Source[];
+}
+
+function platformOf(): Platform {
+  if (process.platform === "linux" || process.platform === "darwin") return process.platform;
+  throw new Error(`whatfrees runs on Linux and macOS, not ${process.platform}.`);
+}
+
+/** One `Disk` per file system among `paths`. */
+function disks(paths: readonly string[]): Disk[] {
+  const seen = new Set<number>();
+  const out: Disk[] = [];
+  for (const path of paths) {
+    let dev: number;
+    try {
+      dev = statSync(path).dev;
+    } catch {
+      // A --root that doesn't exist has no file system to report.
+      continue;
+    }
+    if (seen.has(dev)) continue;
+    seen.add(dev);
+    out.push({ path, ...diskUsage(path) });
+  }
+  return out;
+}
+
+/** Picks the sources `only` names; throws on an id no source has. */
+function pick(list: readonly Source[], only: readonly string[] | undefined): Source[] {
+  if (only === undefined) return [...list];
+  const unknown = only.filter((id) => !list.some((source) => source.id === id));
+  if (unknown.length > 0) throw new Error(`No source named ${unknown.join(", ")}.`);
+  return list.filter((source) => only.includes(source.id));
+}
+
+/** Reports what deleting each thing would free, whether it's safe, and the command for it. Reads only. */
+export async function scan(options: ScanOptions = {}): Promise<Report> {
+  const start = performance.now();
+  const platform = platformOf();
+  const home = homedir();
+  const env = process.env;
+  const roots = (options.roots ?? []).map((root) => resolve(root));
+  const budgetMs = options.exact ? Infinity : (options.budget ?? DEFAULT_BUDGET) * 1000;
+  const cache = options.cache === false ? undefined : openCache(cacheDir(env, platform, home));
+
+  const run = await runSources(pick(options.sources ?? registry, options.only), {
+    budgetMs,
+    platform,
+    home,
+    env,
+    roots,
+    ...(cache === undefined ? {} : { cache }),
+  });
+  cache?.save();
+
+  const totals = { safe: 0, orphan: 0, ask: 0 };
+  for (const entry of run.entries)
+    if (entry.verdict in totals) totals[entry.verdict as keyof typeof totals] += entry.bytes.frees;
+
+  const min = options.min ?? 0;
+  const shown = options.all
+    ? run.entries
+    : run.entries.filter((entry) => entry.verdict !== "live" && entry.bytes.frees >= min);
+
+  const next: Next[] = [];
+  if (run.partial && !options.exact) {
+    const longer = Math.max(10, (options.budget ?? DEFAULT_BUDGET) * 2);
+    next.push({
+      command: `whatfrees --budget ${longer}`,
+      reason: "the budget ran out, so some sizes are lower bounds or missing",
+    });
+  }
+  const hidden = run.entries.length - shown.length;
+  if (hidden > 0)
+    next.push({
+      command: "whatfrees --all",
+      reason: `${hidden} ${hidden === 1 ? "entry" : "entries"} hidden: in use or under the minimum`,
+    });
+  const first = shown.find((entry) => entry.path !== undefined);
+  if (first?.path !== undefined)
+    next.push({
+      command: `whatfrees check ${quote(first.path)}`,
+      reason: "re-checks a path right before you delete it",
+    });
+
+  return {
+    schema: REPORT_SCHEMA,
+    disk: disks(["/", home, ...roots]),
+    totals,
+    skipped: run.skipped,
+    partial: run.partial,
+    budget: {
+      ms: Number.isFinite(budgetMs) ? budgetMs : null,
+      spent: Math.round(performance.now() - start),
+    },
+    next,
+    entries: shown,
+  };
+}
+
+/**
+ * Whether `path` is safe to delete now. Until the liveness checks land, every path comes back
+ * `unchecked`, which is never deletable.
+ */
+export async function check(path: string): Promise<CheckResult> {
+  const absolute = resolve(path);
+  let exists = true;
+  try {
+    lstatSync(absolute);
+  } catch {
+    // Any lstat failure means there's nothing here this process can delete.
+    exists = false;
+  }
+  return {
+    schema: CHECK_SCHEMA,
+    path: absolute,
+    exists,
+    verdict: "unchecked",
+    deletable: false,
+    evidence: [
+      exists
+        ? "whatfrees can't yet tell whether something uses this path."
+        : "The path doesn't exist.",
+    ],
+  };
+}

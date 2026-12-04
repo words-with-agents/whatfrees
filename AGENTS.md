@@ -8,13 +8,16 @@ whatfrees gives a coding agent the context to decide what to delete to free disk
 - `whatfrees/measure` (`src/measure.ts`, `src/measure/`): sizes on disk and the bytes deleting really frees.
 - `whatfrees/sources` (`src/sources.ts`): the places that hold reclaimable space.
 - `whatfrees/schema` (`src/schema.ts`): the shape of the output.
-- `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`.
+- `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`. It answers `--version` itself and imports `src/main.ts` for everything else, so `--version` stays under 80 ms; keep its imports lazy.
+
+`src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps exact sizes by path and mtime.
 
 A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.config.ts`; `test/package.test.ts` loads every export from the build.
 
 ## Rules
 
-- whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run.
+- whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run. The one file it writes is its own size cache. `test/package.test.ts` runs the packed bin on a fixture and fails if anything in it changes.
+- A source returns each command as words; whatfrees quotes them. A new verb goes in `ALLOWED_COMMANDS` and in `test/command.test.ts` in the same change.
 - No runtime dependency besides `readerly`; `test/package.test.ts` fails on any other `dependencies` field.
 - Exported names and signatures stay stable; a change to one is a breaking change.
 

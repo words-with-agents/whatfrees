@@ -1,0 +1,90 @@
+import { execFileSync } from "node:child_process";
+import { describe, expect, it } from "vite-plus/test";
+import { ALLOWED_COMMANDS, isAllowed, quote } from "../src/sources.ts";
+import { shellCommand } from "../src/command.ts";
+
+const awkward = [
+  "plain",
+  "with space",
+  "it's",
+  "$(touch pwned)",
+  "`id`",
+  "a;b&&c|d",
+  "~/home",
+  "*",
+  "new\nline",
+  "-rf",
+  "",
+  "'''",
+  "back\\slash",
+];
+
+describe("quote", () => {
+  it("gives a POSIX shell back every word exactly", () => {
+    const line = awkward.map(quote).join(" ");
+    const out = execFileSync("sh", ["-c", `printf '%s\\0' ${line}`], { encoding: "utf8" });
+    expect(out.split("\0").slice(0, -1)).toEqual(awkward);
+  });
+
+  it("leaves plain words bare", () => {
+    expect(quote("/home/me/.cache/pnpm")).toBe("/home/me/.cache/pnpm");
+    expect(quote("--force")).toBe("--force");
+  });
+});
+
+describe("the allow-list", () => {
+  // A new verb is a choice someone makes on purpose: update this list in the same change.
+  it("holds only known verbs", () => {
+    const verbs = new Set(ALLOWED_COMMANDS.map((c) => c.split(" ").slice(0, 2).join(" ")));
+    expect([...verbs].sort()).toEqual([
+      "brew cleanup",
+      "bun pm",
+      "docker builder",
+      "docker container",
+      "docker image",
+      "docker volume",
+      "git -C",
+      "go clean",
+      "npm cache",
+      "npx playwright",
+      "ollama rm",
+      "pip cache",
+      "pnpm store",
+      "podman builder",
+      "podman container",
+      "podman image",
+      "podman volume",
+      "rm -rf",
+      "sdkmanager --uninstall",
+      "uv cache",
+      "whatfrees check",
+      "xcrun simctl",
+      "yarn cache",
+    ]);
+  });
+
+  it("allows rm -rf only on one absolute, normalized path after --", () => {
+    expect(isAllowed(["rm", "-rf", "--", "/home/me/.t3/worktrees/old"])).toBe(true);
+    for (const argv of [
+      ["rm", "-rf", "--", "/"],
+      ["rm", "-rf", "--", "relative/dir"],
+      ["rm", "-rf", "--", "/home/me/../../etc"],
+      ["rm", "-rf", "--", "/home/me/"],
+      ["rm", "-rf", "/home/me/x"],
+      ["rm", "-rf", "--", "/a", "/b"],
+    ])
+      expect(isAllowed(argv), argv.join(" ")).toBe(false);
+  });
+
+  it("allows a name, never an option, where a pattern takes one", () => {
+    expect(isAllowed(["docker", "volume", "rm", "pg-data"])).toBe(true);
+    expect(isAllowed(["docker", "volume", "rm", "--force"])).toBe(false);
+  });
+
+  it("refuses to print a command outside it", () => {
+    expect(() => shellCommand(["curl", "https://example.com"])).toThrow(/doesn't print/);
+    expect(shellCommand(["git", "-C", "/repo", "worktree", "remove", "/repo wt"])).toBe(
+      "git -C /repo worktree remove '/repo wt'",
+    );
+  });
+});
