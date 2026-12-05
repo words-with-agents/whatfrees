@@ -14,7 +14,7 @@ whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS. It has f
 | `whatfrees/sources` | `sources`, `defineSource`, `runSources`, `quote`, `isAllowed`, `ALLOWED_COMMANDS` and the source types |
 | `whatfrees/schema` | `REPORT_SCHEMA`, `CHECK_SCHEMA` and the report types |
 
-Nothing here deletes, moves or changes a file. `scan` writes only the size cache.
+Nothing here deletes, moves or changes a file. `scan` writes only its own cache.
 
 ## scan
 
@@ -31,9 +31,10 @@ console.log(report.totals, report.partial);
 | --- | --- | --- | --- |
 | `only` | `string[]` | all sources | Source ids to run. An unknown id throws |
 | `roots` | `string[]` | none | Extra folders for the `worktrees` source |
-| `budget` | number | `5` | Seconds for the whole scan. With `0`, owners answer and nothing is walked |
-| `exact` | boolean | `false` | Walk every tree to the end, with no cache |
-| `cache` | boolean | `true` | Read and write the size cache |
+| `budget` | number | `5`, or `2` with records | Seconds for the whole scan. Once a run has left records, the default is `2`. With `0`, owners answer and nothing is walked |
+| `startedAt` | number | now | The `performance.now()` time the budget counts from. The CLI passes `0`, the start of the process |
+| `exact` | boolean | `false` | Walk every tree to the end and check every place again, reading nothing from the cache |
+| `cache` | boolean | `true` | Read and write the cache |
 | `min` | number | `0` | Leave out entries that free fewer bytes. The totals still count them. The command line passes 50 MB |
 | `all` | boolean | `false` | Keep the entries `min` and `live` would leave out |
 | `sources` | `Source[]` | the built-in ones | Sources to run instead |

@@ -1,7 +1,8 @@
 // What sits in the agents' worktree roots, read from disk without running git: each place's kind,
 // git metadata, last change and the stamps that tell whether an earlier run's facts still hold,
 // plus T3 Code's thread records. `discover` reads it all in worker threads, so a slow disk stalls
-// them instead of the event loop, and the caller can cut them off at its deadline.
+// them instead of the event loop, and the caller can cut them off at its deadline: one thread
+// lists the roots and hands what it finds to the others, which read each place.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { availableParallelism } from "node:os";
@@ -74,7 +75,16 @@ export interface Discovery {
   database?: string;
   /** False when the deadline cut discovery short. */
   complete: boolean;
+  /** The earlier probes still valid and the new ones, to keep for the next run. */
+  probes: Probes;
 }
+
+/**
+ * Whether a folder with no `.git` groups checkouts, by its path, with the mtime it had when its
+ * children were probed. Adding or removing a child changes that mtime; a child that gains or loses
+ * a `.git` later doesn't, and `whatfrees check` probes again before a delete.
+ */
+export type Probes = Record<string, [mtimeMs: number, groups: boolean]>;
 
 export interface DiscoveryInput {
   home: string;
@@ -83,13 +93,20 @@ export interface DiscoveryInput {
   roots: readonly string[];
   /** Whether to read T3 Code's thread records. */
   threads: boolean;
+  /** Probes from earlier runs. */
+  probes?: Probes;
 }
 
 type Message =
-  | { type: "places"; places: Place[] }
+  | { type: "places"; places: Place[]; probes?: Probes }
   | { type: "seen"; seen: Seen[] }
   | { type: "threads"; threads: [string, Thread][] | null; database?: string }
+  /** A reading thread finished what it was sent and wants more. */
+  | { type: "idle" }
   | { type: "done" };
+
+/** What the parent sends a reading thread: places to read, then the end of them. */
+type Order = { type: "read"; places: Place[] } | { type: "end" };
 
 export function lstat(path: string) {
   return lstatSync(path, { throwIfNoEntry: false });
@@ -169,12 +186,27 @@ export function groupsCheckouts(dir: string): boolean {
   return list(dir).some((name) => hasGit(join(dir, name)));
 }
 
+/** Earlier probes to reuse, and the ones that hold this run, reused or new. */
+interface ProbeLog {
+  earlier: Probes;
+  made: Probes;
+}
+
+/** `groupsCheckouts`, unless an earlier probe of the folder at the same mtime answered it. */
+function probed(path: string, mtimeMs: number, log: ProbeLog | undefined): boolean {
+  const known = log?.earlier[path];
+  const probe: [number, boolean] =
+    known !== undefined && known[0] === mtimeMs ? known : [mtimeMs, groupsCheckouts(path)];
+  if (log !== undefined) log.made[path] = probe;
+  return probe[1];
+}
+
 /**
  * What a root holds. A folder with no `.git` whose children have one groups checkouts, as T3
  * Code's `<project>/<worktree>`, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
  * do, so its children are listed instead.
  */
-function* listRoot(root: Root, dir = root.dir, depth = 0): Generator<Place> {
+function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Generator<Place> {
   for (const name of list(dir)) {
     const path = join(dir, name);
     const st = lstat(path);
@@ -185,8 +217,8 @@ function* listRoot(root: Root, dir = root.dir, depth = 0): Generator<Place> {
         yield { path, agent: root.agent, kind: dotgit.isDirectory() ? "clone" : "worktree" };
         continue;
       }
-      if (depth === 0 && groupsCheckouts(path)) {
-        yield* listRoot(root, path, depth + 1);
+      if (depth === 0 && probed(path, st.mtimeMs, probes)) {
+        yield* listRoot(root, path, depth + 1, probes);
         continue;
       }
     }
@@ -313,8 +345,12 @@ export function see(place: Place): Seen {
   };
 }
 
-/** Every place in the agents' roots, each path once, handed to `found` root by root. */
-function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Place[] {
+/** Every place in the agents' roots, each path once, handed to `found` in batches. */
+function findPlaces(
+  input: DiscoveryInput,
+  probes: ProbeLog,
+  found: (places: Place[]) => void,
+): Place[] {
   const seen = new Set<string>();
   const all: Place[] = [];
   const add = (root: Root) => {
@@ -322,7 +358,7 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
     if (seen.has(dir)) return;
     seen.add(dir);
     let batch: Place[] = [];
-    for (const place of listRoot({ ...root, dir })) {
+    for (const place of listRoot({ ...root, dir }, dir, 0, probes)) {
       if (seen.has(place.path)) continue;
       seen.add(place.path);
       all.push(place);
@@ -432,22 +468,21 @@ export async function t3Threads(file: string): Promise<Map<string, Thread> | und
 }
 
 /** Threads that read places at once: a cold disk answers many small reads in parallel far sooner. */
-const THREADS = Math.min(8, availableParallelism());
+const THREADS = Math.max(1, Math.min(8, availableParallelism()) - 1);
 
-interface Job {
-  input: DiscoveryInput;
-  /** This thread reads the places whose position modulo `shares` is `share`. */
-  share: number;
-  shares: number;
-}
+type Job = { role: "list"; input: DiscoveryInput } | { role: "read" };
 
-/** The discovery itself, as each worker runs it; `send` gets places as soon as they are read. */
-async function run({ input, share, shares }: Job, send: (message: Message) => void): Promise<void> {
-  // Every thread lists the roots, which is cheap next to reading the places; the first reports them.
-  const places = findPlaces(input, (found) => {
-    if (share === 0) send({ type: "places", places: found });
+/**
+ * Lists the roots once, sending places in batches as it finds them with the probes made since the
+ * last batch, so a listing the deadline cuts still leaves its probes for the next run.
+ */
+async function listing(input: DiscoveryInput, send: (message: Message) => void): Promise<void> {
+  const log: ProbeLog = { earlier: input.probes ?? {}, made: {} };
+  findPlaces(input, log, (places) => {
+    send({ type: "places", places, probes: log.made });
+    log.made = {};
   });
-  if (input.threads && share === 0) {
+  if (input.threads) {
     const database = t3Database(input.home);
     const threads = database === undefined ? undefined : await t3Threads(database);
     send({
@@ -456,6 +491,11 @@ async function run({ input, share, shares }: Job, send: (message: Message) => vo
       ...(database === undefined ? {} : { database }),
     });
   }
+  send({ type: "done" });
+}
+
+/** Reads the places it's sent, checkouts first in each batch, then Claude Code's worktrees in the repositories it met. */
+function reading(send: (message: Message) => void): (order: Order) => void {
   const repos = new Set<string>();
   const read = (batch: readonly Place[]) => {
     for (let i = 0; i < batch.length; i += BATCH) {
@@ -464,44 +504,76 @@ async function run({ input, share, shares }: Job, send: (message: Message) => vo
       send({ type: "seen", seen });
     }
   };
-  const mine = places.filter((_, i) => i % shares === share);
-  // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
-  read(mine.filter((p) => p.kind !== "leftover"));
-  read(mine.filter((p) => p.kind === "leftover"));
-  // Claude Code keeps worktrees inside the repository, so look in each repository this thread
-  // found; two threads that found the same one both report it, and the caller keeps one.
-  const known = new Set(places.map((place) => place.path));
-  for (const repo of repos) {
-    const dir = physicalPath(join(repo, ".claude", "worktrees"));
-    if (dir === undefined || !lstat(dir)?.isDirectory()) continue;
-    const more = [...listRoot({ dir, agent: "Claude Code" })].filter(
-      (place) => !known.has(place.path),
-    );
-    for (const place of more) known.add(place.path);
-    if (more.length === 0) continue;
-    send({ type: "places", places: more });
-    read(more);
-  }
-  send({ type: "done" });
+  return (order) => {
+    if (order.type === "read") {
+      // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
+      read(order.places.filter((p) => p.kind !== "leftover"));
+      read(order.places.filter((p) => p.kind === "leftover"));
+      send({ type: "idle" });
+      return;
+    }
+    // Claude Code keeps worktrees inside the repository. Two threads that met the same one both
+    // list it, and the parent keeps each place once.
+    for (const repo of repos) {
+      const dir = physicalPath(join(repo, ".claude", "worktrees"));
+      if (dir === undefined || !lstat(dir)?.isDirectory()) continue;
+      const more = [...listRoot({ dir, agent: "Claude Code" })];
+      if (more.length === 0) continue;
+      send({ type: "places", places: more });
+      read(more);
+    }
+    send({ type: "done" });
+  };
 }
+
+/** Places a reading thread is handed at a time: small, so the most wanted are read first. */
+const CHUNK = 8;
 
 /**
  * Reads the agents' roots in worker threads until `deadline` (a `performance.now()` time). What
- * they haven't read by then is left out of `seen`, and `complete` is false.
+ * they haven't read by then is left out of `seen`, and `complete` is false. Places are read in
+ * the order of `rank`, lowest first, among those listed so far.
  */
-export function discover(input: DiscoveryInput, deadline: number): Promise<Discovery> {
-  const result: Discovery = { places: [], seen: new Map(), threads: undefined, complete: false };
+export function discover(
+  input: DiscoveryInput,
+  deadline: number,
+  rank: (path: string) => number = () => 0,
+): Promise<Discovery> {
+  const result: Discovery = {
+    places: [],
+    seen: new Map(),
+    threads: undefined,
+    complete: false,
+    probes: {},
+  };
   if (performance.now() >= deadline) return Promise.resolve(result);
   return new Promise((done, fail) => {
     const listed = new Set<string>();
-    const workers = Array.from(
-      { length: THREADS },
-      (_, share) =>
-        new Worker(new URL(import.meta.url), {
-          workerData: { whatfreesDiscovery: { input, share, shares: THREADS } satisfies Job },
-        }),
-    );
+    const spawn = (job: Job) =>
+      new Worker(new URL(import.meta.url), { workerData: { whatfreesDiscovery: job } });
+    const lister = spawn({ role: "list", input });
+    const readers = Array.from({ length: THREADS }, () => spawn({ role: "read" }));
+    const workers = [lister, ...readers];
     let running = workers.length;
+    let listing = true;
+    // Places listed but not yet handed out, the most wanted last so `pop` takes it.
+    const queue: { place: Place; rank: number }[] = [];
+    const idle = new Set(readers);
+    const feed = () => {
+      for (const reader of idle) {
+        if (queue.length === 0) {
+          if (listing) return;
+          reader.postMessage({ type: "end" } satisfies Order);
+        } else {
+          const places = queue
+            .splice(-CHUNK)
+            .reverse()
+            .map((item) => item.place);
+          reader.postMessage({ type: "read", places } satisfies Order);
+        }
+        idle.delete(reader);
+      }
+    };
     const finish = (error?: unknown) => {
       clearTimeout(timer);
       for (const worker of workers) {
@@ -523,11 +595,21 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
       });
       worker.on("message", (message: Message) => {
         if (message.type === "places") {
-          for (const place of message.places)
-            if (!listed.has(place.path)) {
-              listed.add(place.path);
-              result.places.push(place);
-            }
+          Object.assign(result.probes, message.probes);
+          const fresh = message.places.filter((place) => !listed.has(place.path));
+          for (const place of fresh) {
+            listed.add(place.path);
+            result.places.push(place);
+          }
+          // The lister's places wait for an idle reader; a reader reads the ones it found itself.
+          if (worker === lister) {
+            for (const place of fresh) queue.push({ place, rank: rank(place.path) });
+            queue.sort((a, b) => b.rank - a.rank);
+            feed();
+          }
+        } else if (message.type === "idle") {
+          idle.add(worker);
+          feed();
         } else if (message.type === "seen")
           for (const s of message.seen) result.seen.set(s.place.path, s);
         else if (message.type === "threads") {
@@ -535,6 +617,10 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
           if (message.database !== undefined) result.database = message.database;
         } else {
           finished = true;
+          if (worker === lister) {
+            listing = false;
+            feed();
+          }
           if (--running > 0) return;
           result.complete = true;
           finish();
@@ -549,4 +635,6 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
 const job = isMainThread
   ? undefined
   : (workerData as { whatfreesDiscovery?: Job } | null)?.whatfreesDiscovery;
-if (job !== undefined) await run(job, (message) => parentPort!.postMessage(message));
+const send = (message: Message) => parentPort!.postMessage(message);
+if (job?.role === "list") await listing(job.input, send);
+else if (job?.role === "read") parentPort!.on("message", reading(send));

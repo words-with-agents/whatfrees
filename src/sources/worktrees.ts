@@ -4,7 +4,15 @@
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
-import { defineSource, type Found, type Platform, type SourceContext } from "../source.ts";
+import {
+  ago,
+  defineSource,
+  type Facts,
+  type Found,
+  type Platform,
+  type Recorded,
+  type SourceContext,
+} from "../source.ts";
 import {
   agentRoots,
   discover,
@@ -19,6 +27,7 @@ import {
   t3Threads,
   type Git,
   type Place,
+  type Probes,
   type Seen,
   type Thread,
 } from "./agent-roots.ts";
@@ -49,10 +58,14 @@ interface State {
   verdict?: Verdict;
   /** Waits for fresh git checks because liveness didn't decide it. */
   asksGit?: boolean;
+  /** The budget ran out before git answered for it. */
+  outOfTime?: boolean;
 }
 
 export interface Assessment {
   verdict: Verdict;
+  /** `unchecked` because the budget ran out before git answered. */
+  outOfTime: boolean;
   evidence: string[];
   command: Argv;
   what: string;
@@ -113,6 +126,8 @@ function git(
     }
   });
 }
+
+const ranOut = (error: unknown) => error instanceof GitBudgetSpent;
 
 /** Why a checkout's unpushed commits are unknown: the budget, or what git said. */
 function unlisted(error: unknown): string {
@@ -229,6 +244,7 @@ async function markUnpushed(
       for (const id of listed.split("\n")) unpushed.add(id);
     } catch (error) {
       failed = unlisted(error);
+      if (ranOut(error)) for (const s of group) s.outOfTime = true;
     }
   }
   for (const s of group) {
@@ -265,6 +281,7 @@ async function markUnpushed(
       } catch (error) {
         s.verdict = "unchecked";
         s.evidence.push(unlisted(error));
+        if (ranOut(error)) s.outOfTime = true;
       }
       const linked = list(join(common, "worktrees")).length;
       if (linked > 0) {
@@ -279,7 +296,18 @@ async function markUnpushed(
 interface Status {
   verdict?: Verdict;
   evidence: string[];
+  outOfTime?: boolean;
 }
+
+/** A `git status` answer kept for the next runs, valid while the checkout's stamp holds. */
+interface KeptStatus {
+  verdict?: Verdict;
+  evidence: string[];
+  /** `Date.now()` when git answered. */
+  at: number;
+}
+
+const statusKey = (path: string) => `worktrees:status:${path}`;
 
 async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Promise<Status> {
   const path = seen.place.path;
@@ -331,6 +359,7 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
     }
   } catch (error) {
     result.verdict = "unchecked";
+    result.outOfTime = ranOut(error);
     result.evidence.push(
       error instanceof GitBudgetSpent
         ? `The budget ran out before ${operation} answered.`
@@ -382,9 +411,20 @@ interface AssessOptions {
   threads: ReadonlyMap<string, Thread> | undefined;
   /** `performance.now()` by which every git call must be done; checkouts left are `unchecked`. */
   gitDeadline?: number;
+  /** What git said in earlier runs; left out, git answers for every checkout. */
+  facts?: Facts;
+  /** Bytes a place freed when last measured, so git checks the biggest first. */
+  sizeOf?: (path: string) => number;
 }
 
-/** Verdicts for many places at once, based on fresh liveness, Git status and reachability. */
+const PROBES = "worktrees:probes";
+
+/**
+ * Verdicts for many places at once. Liveness and reachability are always fresh. With `facts`,
+ * `git status` is reused while the checkout's folder, index and HEAD hold. That stamp misses a
+ * tracked file edited in place, so `whatfrees check`, which passes no facts, runs git status again
+ * right before a delete.
+ */
 async function assess(
   seen: readonly Seen[],
   ctx: Context,
@@ -392,7 +432,7 @@ async function assess(
 ): Promise<Assessment[]> {
   const now = Date.now();
   const gate = limiter();
-  const { busy, threads } = options;
+  const { busy, threads, facts } = options;
   const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
   const isT3 = (place: Place) => t3Root !== undefined && place.path.startsWith(t3Root + sep);
 
@@ -409,10 +449,40 @@ async function assess(
   });
 
   const deadline = options.gitDeadline ?? Infinity;
-  const pending = states.filter((s) => s.asksGit);
+  // The biggest places first: git's gate is first come, first served, so when the budget runs out
+  // what's left is what frees least.
+  const sizeOf = options.sizeOf ?? (() => 0);
+  const size = new Map(states.map((s) => [s, sizeOf(s.seen.place.path)]));
+  const pending = states.filter((s) => s.asksGit).sort((a, b) => size.get(b)! - size.get(a)!);
   const statuses = new Map<State, Promise<Status>>();
   const startStatus = (state: State) => {
-    if (!statuses.has(state)) statuses.set(state, status(state.seen, ctx, gate, deadline));
+    if (statuses.has(state)) return;
+    const { seen: s } = state;
+    // SAFETY: this function is the only writer of facts under this key.
+    const hit = facts?.fact(statusKey(s.place.path), s.sizeStamp) as KeptStatus | undefined;
+    if (hit !== undefined) {
+      statuses.set(
+        state,
+        Promise.resolve({
+          ...(hit.verdict === undefined ? {} : { verdict: hit.verdict }),
+          evidence: [
+            ...hit.evidence,
+            `git status ${hit.verdict === undefined ? "was clean" : "said so"} ${ago(hit.at, now)}; its folder, index and HEAD haven't changed since.`,
+          ],
+        }),
+      );
+      return;
+    }
+    const asked = status(s, ctx, gate, deadline).then((answer) => {
+      if (answer.verdict !== "unchecked")
+        facts?.setFact(statusKey(s.place.path), s.sizeStamp, {
+          ...(answer.verdict === undefined ? {} : { verdict: answer.verdict }),
+          evidence: answer.evidence,
+          at: Date.now(),
+        } satisfies KeptStatus);
+      return answer;
+    });
+    statuses.set(state, asked);
   };
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
@@ -432,9 +502,10 @@ async function assess(
   )) {
     if (s.verdict !== undefined) continue;
     if (answer.verdict !== undefined) s.verdict = answer.verdict;
+    if (answer.outOfTime) s.outOfTime = true;
     s.evidence.push(...answer.evidence);
   }
-  return states.map(({ seen: s, evidence, verdict }) => {
+  return states.map(({ seen: s, evidence, verdict, outOfTime }) => {
     const { place, git, gitIssue, touched } = s;
     const thread = threads?.get(place.path);
     if (place.kind === "leftover") {
@@ -471,6 +542,7 @@ async function assess(
     }
     return {
       verdict,
+      outOfTime: verdict === "unchecked" && outOfTime === true,
       evidence,
       command: commandFor(place, git, verdict),
       what: describe(s),
@@ -500,36 +572,76 @@ export const worktrees = defineSource({
     const end = ctx.deadline ?? Infinity;
     const t3 = physicalPath(join(ctx.home, ".t3", "worktrees")) !== undefined;
     const env = { CODEX_HOME: ctx.env.CODEX_HOME, CLAUDE_CONFIG_DIR: ctx.env.CLAUDE_CONFIG_DIR };
+    // SAFETY: this source is the only writer of facts under this key.
+    const probes = ctx.facts?.lastFact(PROBES) as Probes | undefined;
+    // Places no run has read go first, then the ones read longest ago, so each run reads others.
+    const rank = (path: string) => ctx.records?.last(path)?.checkedAt.getTime() ?? 0;
     const [found, busy] = await Promise.all([
       discover(
-        { home: ctx.home, env, roots: ctx.roots, threads: t3 },
+        { home: ctx.home, env, roots: ctx.roots, threads: t3, ...(probes ? { probes } : {}) },
         start + (end - start) * DISCOVERY_SHARE,
+        rank,
       ),
       busyDirs(ctx.platform, ctx.signal),
     ]);
+    // A listing cut short keeps the earlier probes of the folders it didn't reach.
+    ctx.facts?.setFact(PROBES, "1", found.complete ? found.probes : { ...probes, ...found.probes });
     if (!found.complete) ctx.reportTimeout?.();
     const unread = found.places.filter((place) => !found.seen.has(place.path));
     const now = performance.now();
+    // What an earlier run said about a place, for one the budget doesn't reach this time.
+    const recorded = (path: string): Recorded | undefined => {
+      const record = ctx.records?.last(path);
+      return record?.entry.verdict === "unchecked" ? undefined : record;
+    };
+    // The runner dates a record's entry and makes `safe` `ask`; its command follows suit.
+    const fromRecord = (
+      place: Place,
+      git: Git | undefined,
+      { entry, checkedAt }: Recorded,
+    ): Found => ({
+      what: entry.what,
+      path: place.path,
+      verdict: entry.verdict,
+      evidence: entry.evidence,
+      command: commandFor(place, git, entry.verdict === "safe" ? "ask" : entry.verdict),
+      lastUsed: entry.lastUsed === null ? null : new Date(entry.lastUsed),
+      checkedAt,
+    });
     // git gets half of what's left; the walker sizes entries in the rest.
     const assessed = await assess([...found.seen.values()], ctx, {
       busy,
       threads: found.threads,
       gitDeadline: now + (end - now) / 2,
+      ...(ctx.facts === undefined ? {} : { facts: ctx.facts }),
+      sizeOf: (path) => recorded(path)?.entry.bytes.frees ?? 0,
     });
     const entries = [...found.seen.values()]
       .map((s, i) => ({ s, a: assessed[i]! }))
       .sort((x, y) => walkOrder[x.a.verdict] - walkOrder[y.a.verdict])
-      .map(({ s, a }): Found => ({
-        what: a.what,
-        path: s.place.path,
-        verdict: a.verdict,
-        evidence: a.evidence,
-        command: a.command,
-        lastUsed: a.lastUsed,
-        stamp: s.sizeStamp,
-      }));
+      .map(({ s, a }): Found => {
+        const record = a.outOfTime ? recorded(s.place.path) : undefined;
+        if (record !== undefined)
+          return { ...fromRecord(s.place, s.git, record), stamp: s.sizeStamp };
+        return {
+          what: a.what,
+          path: s.place.path,
+          verdict: a.verdict,
+          evidence: a.evidence,
+          command: a.command,
+          lastUsed: a.lastUsed,
+          stamp: s.sizeStamp,
+        };
+      });
     for (const place of unread) {
       const live = busy.has(place.path);
+      const record = live ? undefined : recorded(place.path);
+      // Matches no earlier run, so the walker measures it again or reports its last size as old.
+      const stamp = `unread:${performance.timeOrigin}`;
+      if (record !== undefined) {
+        entries.push({ ...fromRecord(place, undefined, record), stamp });
+        continue;
+      }
       entries.push({
         what: `${place.kind === "leftover" ? "path" : place.kind} in ${place.agent}'s worktrees`,
         path: place.path,
@@ -541,9 +653,40 @@ export const worktrees = defineSource({
         ],
         command: ["whatfrees", "check", place.path],
         lastUsed: null,
-        // Matches no earlier run, so the walker measures it again or reports its last size as old.
-        stamp: `unread:${performance.timeOrigin}`,
+        stamp,
       });
+    }
+    // A listing cut short leaves out places it never reached; their records stand in for them.
+    if (!found.complete) {
+      const listed = new Set(found.places.map((place) => place.path));
+      for (const record of ctx.records?.all() ?? []) {
+        const path = record.entry.path;
+        if (path === undefined || listed.has(path) || record.entry.id.endsWith(":t3-database"))
+          continue;
+        if (record.entry.verdict === "unchecked") continue;
+        entries.push(
+          busy.has(path)
+            ? {
+                what: record.entry.what,
+                path,
+                verdict: "live",
+                evidence: ["A running process works inside it."],
+                command: ["whatfrees", "check", path],
+                lastUsed: null,
+                stamp: `unread:${performance.timeOrigin}`,
+              }
+            : {
+                what: record.entry.what,
+                path,
+                verdict: record.entry.verdict,
+                evidence: record.entry.evidence,
+                command: ["whatfrees", "check", path],
+                lastUsed: record.entry.lastUsed === null ? null : new Date(record.entry.lastUsed),
+                checkedAt: record.checkedAt,
+                stamp: `unread:${performance.timeOrigin}`,
+              },
+        );
+      }
     }
     if (found.database !== undefined)
       entries.push({

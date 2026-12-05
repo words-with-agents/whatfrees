@@ -58,7 +58,7 @@ whatfrees found a reason for a person to decide:
 
 ## unchecked
 
-whatfrees couldn't decide. The evidence says why: git couldn't resolve `HEAD`, `git status` failed, or the budget ran out before it answered. In `whatfrees check`, a path that doesn't exist is also `unchecked`.
+whatfrees couldn't decide. The evidence says why: git couldn't resolve `HEAD`, `git status` failed, or the budget ran out before it answered and no earlier run had checked the place. When an earlier run had, the report shows that run's verdict with `checkedAt`, dated in the evidence, and `ask` in place of `safe`. In `whatfrees check`, a path that doesn't exist is also `unchecked`.
 
 ## safe
 

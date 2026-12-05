@@ -95,7 +95,7 @@ describe("the packed package", () => {
       const lib = (await import(
         pathToFileURL(join(unpacked, "package/dist/index.mjs")).href
       )) as typeof import("../src/index.ts");
-      const cacheFile = join(cache, "whatfrees/measure.json");
+      const cacheFile = join(cache, "whatfrees/records-v3.json");
       const previous = process.env.XDG_CACHE_HOME;
       process.env.XDG_CACHE_HOME = cache;
       try {

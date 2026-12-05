@@ -19,6 +19,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
+import { main } from "../src/main.ts";
 import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
@@ -185,7 +186,7 @@ describe("worktrees", () => {
     );
   });
 
-  it("reports a Git budget timeout even when the worktree size is cached", async () => {
+  it("shows the last record, dated, for a checkout git didn't answer for in time, and unchecked without one", async () => {
     const scanRoot = join(base, "status-root");
     const checkout = join(scanRoot, "slow-status");
     mkdirSync(scanRoot);
@@ -229,19 +230,36 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     const retry = expect.objectContaining({ command: "whatfrees --budget 10" });
     vi.stubEnv("XDG_CACHE_HOME", join(base, "status-cache"));
     try {
-      const cold = await scan({ ...options("ok"), exact: true });
-      expect(cold.entries).toMatchObject([{ path: checkout, verdict: "safe" }]);
-
-      const timedOut = await scan({ ...options("timeout"), budget: 2 });
-      expect(timedOut.entries).toMatchObject([
+      const unrecorded = await scan({ ...options("timeout"), budget: 2, cache: false });
+      expect(unrecorded.entries).toMatchObject([
         {
           path: checkout,
           verdict: "unchecked",
           evidence: expect.arrayContaining(["The budget ran out before git status answered."]),
+        },
+      ]);
+
+      const cold = await scan({ ...options("ok"), exact: true });
+      expect(cold.entries).toMatchObject([{ path: checkout, verdict: "safe" }]);
+      // Its folder moves, so git status has to run again; it stays out of `live`.
+      age(checkout, 4, gitdir("slow-status"));
+
+      const started = performance.now();
+      const timedOut = await scan({ ...options("timeout"), budget: 2 });
+      expect(performance.now() - started).toBeLessThan(3000);
+      expect(timedOut.entries).toMatchObject([
+        {
+          path: checkout,
+          verdict: "ask",
+          checkedAt: expect.any(String),
+          command: `whatfrees check ${checkout}`,
           cached: true,
           bytes: { frees: cold.entries[0]!.bytes.frees, precision: WHOLE_TREE },
         },
       ]);
+      expect(timedOut.entries[0]!.evidence.join(" ")).toMatch(
+        /Clean, pushed .* Checked less than a minute ago; the budget ran out before whatfrees checked again\. It was safe then/,
+      );
       expect(timedOut.partial).toBe(true);
       expect(timedOut.next).toContainEqual(retry);
 
@@ -654,15 +672,45 @@ describe("earlier runs", () => {
     age(sized, 3, gitdir("sized"));
   });
 
-  it("notices a tracked file edited in place on a warm scan", async () => {
+  it("reuses git status while the folder, index and HEAD hold, and check still catches an in-place edit", async () => {
     expect((await entry()).verdict).toBe("safe");
+    const checkSafe = async () => {
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        return await main(["check", "--require=safe", sized]);
+      } finally {
+        stdout.mockRestore();
+      }
+    };
+    expect(await checkSafe()).toBe(0);
     const tracked = join(sized, "big.bin");
     const original = readFileSync(tracked);
     try {
+      // Rewriting a tracked file in place moves none of the checkout's stamps.
       writeFileSync(tracked, Buffer.alloc(original.length + 1, 2));
-      expect((await entry()).verdict).toBe("unsaved");
+      const warm = await entry();
+      expect(warm.verdict).toBe("safe");
+      expect(warm.evidence.join(" ")).toMatch(
+        /git status was clean less than a minute ago; its folder, index and HEAD haven't changed since/,
+      );
+      expect(await checkSafe()).toBe(1);
+      expect((await check(sized)).verdict).toBe("unsaved");
     } finally {
       writeFileSync(tracked, original);
+    }
+    expect(await checkSafe()).toBe(0);
+  });
+
+  it("asks git status again once the checkout's folder moves", async () => {
+    expect((await entry()).verdict).toBe("safe");
+    writeFileSync(join(sized, "notes.md"), "new\n");
+    // A day off the others, so the folder's stamp moves.
+    age(sized, 4, gitdir("sized"));
+    try {
+      expect((await entry()).verdict).toBe("unsaved");
+    } finally {
+      rmSync(join(sized, "notes.md"));
+      age(sized, 3, gitdir("sized"));
     }
   });
 

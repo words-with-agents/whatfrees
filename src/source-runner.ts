@@ -3,9 +3,14 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { shellCommand } from "./command.ts";
 import type { Sized } from "./cache.ts";
-import { completePrecision, createWalkPool, type WalkPool } from "./measure/index.ts";
+import {
+  completePrecision,
+  createWalkPool,
+  type Measured,
+  type WalkPool,
+} from "./measure/index.ts";
 import type { Bytes, Entry, Skipped } from "./schema.ts";
-import { SkipSource } from "./source.ts";
+import { ago, SkipSource, type Facts, type Recorded } from "./source.ts";
 import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sources.ts";
 
 /**
@@ -14,6 +19,13 @@ import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sour
  * with many images, is skipped: `--budget 0` has to return in 300 ms, process start included.
  */
 const OWNER_FLOOR_MS = 150;
+
+/**
+ * How long after the owners' deadline a source may still be sizing what it found. Past it, the
+ * source reports what it found with the sizes it had, or its last records, so a run ends within
+ * its budget and a second.
+ */
+const HARD_GRACE_MS = 400;
 
 class BudgetSpent extends Error {}
 
@@ -35,6 +47,58 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 const unmeasured: Bytes = { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" };
+
+/**
+ * An earlier run's entry shown as it stands now: dated in its evidence and `checkedAt`. One that
+ * was `safe` becomes `ask`, since what made it safe may have changed since.
+ */
+function dated(entry: Entry, checkedAt: Date, now: number): Entry {
+  const evidence = [
+    ...entry.evidence,
+    `Checked ${ago(checkedAt.getTime(), now)}; the budget ran out before whatfrees checked again.`,
+  ];
+  if (entry.verdict === "safe")
+    evidence.push("It was safe then; whatfrees check tells whether it still is.");
+  return {
+    ...entry,
+    verdict: entry.verdict === "safe" ? "ask" : entry.verdict,
+    evidence,
+    checkedAt: checkedAt.toISOString(),
+  };
+}
+
+/** A recorded entry's size as it was measured, dated. */
+function recordedBytes(bytes: Bytes, checkedAt: Date): Bytes {
+  if (bytes.precision === "unmeasured") return bytes;
+  return {
+    ...bytes,
+    measuredAt: bytes.measuredAt ?? checkedAt.toISOString(),
+  };
+}
+
+/** What a source reported last time, for a run in which it didn't answer in time. */
+function fromRecords(records: readonly Recorded[], now: number): Entry[] {
+  return records.map(({ entry, checkedAt }) =>
+    dated(
+      {
+        ...entry,
+        bytes: recordedBytes(entry.bytes, checkedAt),
+        ...(entry.bytes.precision === "unmeasured" ? {} : { cached: true as const }),
+      },
+      checkedAt,
+      now,
+    ),
+  );
+}
+
+/** Facts that are written but never read, for `--exact`: it asks everything again and keeps the answers. */
+function writeOnly(facts: Facts): Facts {
+  return {
+    fact: () => undefined,
+    lastFact: () => undefined,
+    setFact: (key, stamp, value) => facts.setFact(key, stamp, value),
+  };
+}
 
 function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
   const key = found.key ?? found.path;
@@ -59,12 +123,18 @@ function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
       completePrecision() === "upper-bound"
         ? ["APFS clones share blocks, so deleting it may free less than this."]
         : []),
+      ...(bytes.precision === "estimate" && found.sample !== undefined
+        ? [
+            `Its size is estimated from ${found.sample.paths.length} of its ${Math.round(found.sample.paths.length * found.sample.scale)} folders; --exact reads them all.`,
+          ]
+        : []),
     ],
     command: shellCommand(found.command),
     // The schema names it `then`; a string is never awaited as a thenable.
     // oxlint-disable-next-line unicorn/no-thenable
     ...(found.then === undefined ? {} : { then: shellCommand(found.then) }),
     lastUsed: found.lastUsed ? found.lastUsed.toISOString() : null,
+    ...(found.checkedAt === undefined ? {} : { checkedAt: found.checkedAt.toISOString() }),
   };
 }
 
@@ -142,8 +212,48 @@ function byValue(a: ToWalk, b: ToWalk): number {
   return (a.found.lastUsed?.getTime() ?? 0) - (b.found.lastUsed?.getTime() ?? 0);
 }
 
-/** Entries that can't go as they are: their size is context, measured only with time to spare. */
-const canWait = (item: Found) => item.verdict === "live" || item.verdict === "unchecked";
+/**
+ * Entries that can't go as they are, and earlier runs' records: their size is context, measured
+ * only with time to spare.
+ */
+const canWait = (item: Found) =>
+  item.verdict === "live" || item.verdict === "unchecked" || item.checkedAt !== undefined;
+
+/** Resolves with `fallback` at `deadline` (a `performance.now()` time) unless `work` settles first. */
+function by<T>(work: Promise<T>, deadline: number, fallback: T): Promise<T> {
+  if (!Number.isFinite(deadline)) return work;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(fallback), Math.max(0, deadline - performance.now()));
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+const LATE = Symbol("late");
+
+type Walked = Omit<Measured, "precision"> & { precision: Measured["precision"] | "estimate" };
+
+/**
+ * A sample's walks summed and scaled up to the whole: an `estimate` when every folder in it was
+ * read to the end, else what was read, unscaled, as a lower bound.
+ */
+function sampled(parts: readonly Measured[], scale: number): Walked {
+  const sum = (key: "frees" | "apparent" | "shared" | "files") =>
+    parts.reduce((total, part) => total + part[key], 0);
+  const whole = parts.every((part) => part.precision === "exact" || part.error === "ENOENT");
+  const factor = whole ? scale : 1;
+  return {
+    path: parts[0]?.path ?? "",
+    frees: Math.round(sum("frees") * factor),
+    apparent: Math.round(sum("apparent") * factor),
+    shared: Math.round(sum("shared") * factor),
+    files: Math.round(sum("files") * factor),
+    precision: whole
+      ? "estimate"
+      : parts.some((part) => part.precision !== "unmeasured")
+        ? "lower-bound"
+        : "unmeasured",
+  };
+}
 
 /**
  * Sizes a source's entries: reused while their stamps hold, walked otherwise. `walked` is called
@@ -155,21 +265,29 @@ async function sized(
   pool: WalkPool,
   options: RunOptions,
   walked: () => void,
+  deadline: number,
 ): Promise<{ entries: Entry[]; timedOut: boolean }> {
   const entries: Entry[] = [];
   const cache = options.cache;
   const walk: ToWalk[] = [];
   const now = Date.now();
+  let late = false;
+  // A folder whose stamp the disk didn't give in time keeps its last size, as one cut short would.
   const stamps = await Promise.all(
     found.map(async (item) =>
       cache === undefined || item.cache === false || item.bytes !== undefined || !item.path
         ? undefined
-        : (item.stamp ?? shallowStamp(item.path)),
+        : (item.stamp ??
+          by<string | undefined | typeof LATE>(shallowStamp(item.path), deadline, LATE)),
     ),
   );
   for (const [i, item] of found.entries()) {
     const stamp = stamps[i];
-    if (item.bytes !== undefined) entries.push(toEntry(source, item, item.bytes));
+    if (stamp === LATE) {
+      late = true;
+      const last = cache!.last(item.path!);
+      entries.push(toEntry(source, item, last === undefined ? unmeasured : reused(last)));
+    } else if (item.bytes !== undefined) entries.push(toEntry(source, item, item.bytes));
     else if (item.path === undefined) entries.push(toEntry(source, item, unmeasured));
     else if (cache === undefined || item.cache === false)
       walk.push({ found: item, path: item.path, stamp: undefined, last: undefined });
@@ -197,26 +315,31 @@ async function sized(
   if (cache !== undefined) walk.sort(byValue);
   const needed = walk.filter((item) => !canWait(item.found));
   const spare = walk.filter((item) => canWait(item.found));
-  const rest = pool.measure(
-    spare.map((item) => item.path),
-    { later: true },
-  );
-  const first = await pool.measure(needed.map((item) => item.path));
+  // A sampled entry is walked as its sample, the folders it names, summed and scaled up; `--exact`
+  // walks it whole.
+  const sampleOf = (item: Found) => (Number.isFinite(options.budgetMs) ? item.sample : undefined);
+  const paths = (list: ToWalk[]) =>
+    list.flatMap((item) => sampleOf(item.found)?.paths ?? [item.path]);
+  const rest = pool.measure(paths(spare), { later: true });
+  const first = await pool.measure(paths(needed));
   walked();
   const second = await rest;
-  const timedOut = first.timedOut || second.timedOut;
-  const measured = [...first.measured, ...second.measured];
+  const timedOut = late || first.timedOut || second.timedOut;
+  const all = [...first.measured, ...second.measured];
+  let next = 0;
+  const measured = [...needed, ...spare].map(({ found: item }) => {
+    const sample = sampleOf(item);
+    if (sample === undefined) return all[next++]!;
+    const parts = all.slice(next, (next += sample.paths.length));
+    return sampled(parts, sample.scale);
+  });
   for (const [i, { found: item, stamp, last }] of [...needed, ...spare].entries()) {
     const m = measured[i]!;
     // The path went away between the source listing it and the walk: nothing left to free.
     if (m.error === "ENOENT") continue;
     // A walk the deadline cut short says less than a whole earlier one; that one is kept, dated.
-    if (
-      m.precision !== "exact" &&
-      m.precision !== "upper-bound" &&
-      last !== undefined &&
-      last.bytes.frees >= m.frees
-    ) {
+    const cut = m.precision === "lower-bound" || m.precision === "unmeasured";
+    if (cut && last !== undefined && last.bytes.frees >= m.frees) {
       const evidence = [
         ...(item.evidence ?? []),
         "It may have changed since that size was measured; whatfrees could not finish measuring it again.",
@@ -233,13 +356,11 @@ async function sized(
     // A cut walk is kept too: until the stamp moves, its lower bound beats walking the tree again
     // for one more cut, and `--exact` replaces it with the whole size.
     if (m.precision !== "unmeasured" && stamp !== undefined) cache?.set(item.path!, stamp, bytes);
-    const evidence =
-      m.error === undefined
-        ? item.evidence
-        : [...(item.evidence ?? []), `whatfrees could not read it (${m.error}).`];
-    entries.push(
-      toEntry(source, { ...item, ...(evidence === undefined ? {} : { evidence }) }, bytes),
-    );
+    const evidence = [
+      ...(item.evidence ?? []),
+      ...(m.error === undefined ? [] : [`whatfrees could not read it (${m.error}).`]),
+    ];
+    entries.push(toEntry(source, { ...item, evidence }, bytes));
   }
   return { entries, timedOut };
 }
@@ -248,21 +369,23 @@ export async function runSourcesWithOutcome(
   list: readonly Source[],
   options: RunOptions,
 ): Promise<RunResult & { timedOut: boolean }> {
-  const start = performance.now();
+  const start = options.start ?? performance.now();
   const deadline = start + options.budgetMs;
   const controller = new AbortController();
   const ownerMs = Math.max(options.budgetMs, OWNER_FLOOR_MS);
+  const ownerEnd = start + ownerMs;
   const timer = Number.isFinite(ownerMs)
-    ? setTimeout(() => controller.abort(), ownerMs)
+    ? setTimeout(() => controller.abort(), Math.max(0, ownerEnd - performance.now()))
     : undefined;
+  const { cache, refresh } = options;
   const ctx: SourceContext = {
     platform: options.platform,
     home: options.home,
     env: options.env,
     roots: options.roots ?? [],
     signal: controller.signal,
-    deadline: start + ownerMs,
-    ...(options.cache === undefined || options.refresh ? {} : { facts: options.cache }),
+    deadline: ownerEnd,
+    ...(cache === undefined ? {} : { facts: refresh ? writeOnly(cache) : cache }),
   };
   // One set of walker threads for every source, so they share the machine instead of competing.
   const pool = createWalkPool({
@@ -278,6 +401,7 @@ export async function runSourcesWithOutcome(
   const arrived = () => {
     if (--waiting === 0 && Number.isFinite(options.budgetMs)) pool.stop();
   };
+  const now = Date.now();
   const results = await Promise.all(
     running.map(async (source) => {
       let walked = false;
@@ -286,25 +410,59 @@ export async function runSourcesWithOutcome(
         walked = true;
         arrived();
       };
+      const records = (): Recorded[] => (cache && !refresh ? cache.records(source.id) : []);
       try {
         let sourceTimedOut = false;
+        let found: readonly Found[] | undefined;
         const sourceCtx: SourceContext = {
           ...ctx,
           reportTimeout: () => {
             sourceTimedOut = true;
           },
+          ...(cache && !refresh
+            ? {
+                records: {
+                  last: (key) => cache.record(`${source.id}:${key}`),
+                  all: () => cache.records(source.id),
+                },
+              }
+            : {}),
         };
-        const found = await untilAborted(
-          (async () => {
-            if (!(await source.detect(sourceCtx))) return [];
-            if (sourceCtx.signal.aborted) throw new BudgetSpent();
-            return await source.entries(sourceCtx);
-          })(),
-          controller.signal,
-        );
-        const result = await sized(source, found, pool, options, walk);
-        return { entries: result.entries, timedOut: sourceTimedOut || result.timedOut };
+        const work = (async () => {
+          found = await untilAborted(
+            (async () => {
+              if (!(await source.detect(sourceCtx))) return [];
+              if (sourceCtx.signal.aborted) throw new BudgetSpent();
+              return await source.entries(sourceCtx);
+            })(),
+            controller.signal,
+          );
+          return sized(source, found, pool, options, walk, ownerEnd);
+        })();
+        // Sizing that outlives the deadline, on a disk too slow to answer, is let go: what the
+        // source found goes out with the sizes it had.
+        const result = await by(work, ownerEnd + HARD_GRACE_MS, undefined);
+        if (result === undefined) {
+          if (found === undefined) throw new BudgetSpent();
+          return {
+            entries: found.map((item) => {
+              const last = item.path === undefined ? undefined : cache?.last(item.path);
+              return toEntry(source, item, item.bytes ?? (last ? reused(last) : unmeasured));
+            }),
+            timedOut: true,
+            complete: false,
+          };
+        }
+        return {
+          entries: result.entries,
+          timedOut: sourceTimedOut || result.timedOut,
+          complete: !sourceTimedOut,
+        };
       } catch (error) {
+        const earlier = error instanceof BudgetSpent ? records() : [];
+        // A source that didn't answer in time shows what it reported last, dated.
+        if (earlier.length > 0)
+          return { entries: fromRecords(earlier, now), timedOut: true, complete: false, old: true };
         skipped.push(
           error instanceof BudgetSpent
             ? { source: source.id, reason: "budget" }
@@ -316,7 +474,7 @@ export async function runSourcesWithOutcome(
                   message: error instanceof Error ? error.message : String(error),
                 },
         );
-        return { entries: [], timedOut: error instanceof BudgetSpent };
+        return { entries: [], timedOut: error instanceof BudgetSpent, complete: false };
       } finally {
         walk();
       }
@@ -325,9 +483,28 @@ export async function runSourcesWithOutcome(
   clearTimeout(timer);
   pool.close();
 
-  const entries = results
-    .flatMap((result) => result.entries)
-    .sort((a, b) => b.bytes.frees - a.bytes.frees);
+  const entries: Entry[] = [];
+  for (const [i, result] of results.entries()) {
+    if ("old" in result) {
+      entries.push(...result.entries);
+      continue;
+    }
+    const kept: Recorded[] = [];
+    for (const entry of result.entries) {
+      const { checkedAt, ...base } = entry;
+      const at = checkedAt === undefined ? undefined : new Date(checkedAt);
+      entries.push(at === undefined ? entry : dated(base, at, now));
+      // An entry whatfrees couldn't decide says nothing worth showing later.
+      if (entry.verdict === "unchecked") continue;
+      const before = base.bytes.precision === "unmeasured" ? cache?.record(entry.id) : undefined;
+      kept.push({
+        entry: before === undefined ? base : { ...base, bytes: before.entry.bytes },
+        checkedAt: at ?? new Date(now),
+      });
+    }
+    cache?.setRecords(running[i]!.id, kept, result.complete);
+  }
+  entries.sort((a, b) => b.bytes.frees - a.bytes.frees);
   const timedOut = results.some((result) => result.timedOut);
   const partial =
     timedOut ||

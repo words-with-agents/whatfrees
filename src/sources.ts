@@ -18,6 +18,8 @@ export {
   SkipSource,
   type Found,
   type Platform,
+  type Recorded,
+  type Records,
   type Source,
   type SourceContext,
 } from "./source.ts";
@@ -44,6 +46,8 @@ export interface RunOptions {
   refresh?: boolean;
   /** Walker threads, shared by every source in the run. */
   workers?: number;
+  /** `performance.now()` when the budget started; now by default. */
+  start?: number;
 }
 
 export interface RunResult {

@@ -12,17 +12,27 @@ import { checkPath } from "./sources/worktrees.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
+/**
+ * Seconds a scan takes when the caller sets no budget and earlier runs left records: what it
+ * doesn't check again in that time it shows as last known, dated.
+ */
+export const WARM_BUDGET = 2;
 
 export interface ScanOptions {
   /** Source ids to run; all of them when left out. */
   only?: readonly string[];
   /** Extra directories to look in, such as an agent's worktree root. */
   roots?: readonly string[];
-  /** Seconds for the whole scan, 5 by default. With 0, owners still answer and nothing is walked. */
+  /**
+   * Seconds for the whole scan: by default 5, or 2 when earlier runs left records. With 0, owners
+   * still answer and nothing is walked.
+   */
   budget?: number;
+  /** The `performance.now()` time the budget counts from; when `scan` is called by default. */
+  startedAt?: number;
   /** Walk every tree to the end, however long it takes, and keep the sizes for later runs. */
   exact?: boolean;
-  /** Read and write the size cache; true by default. */
+  /** Read and write the cache: sizes, slow answers and records; true by default. */
   cache?: boolean;
   /** Leave out entries that free fewer bytes than this. The totals still count them. */
   min?: number;
@@ -66,15 +76,17 @@ function pick(list: readonly Source[], only: readonly string[] | undefined): Sou
 
 /** Reports what deleting each thing would free, whether it's safe, and the command for it. Reads only. */
 export async function scan(options: ScanOptions = {}): Promise<Report> {
-  const start = performance.now();
+  const start = options.startedAt ?? performance.now();
   const platform = platformOf();
   const home = homedir();
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
-  const budgetMs = options.exact ? Infinity : (options.budget ?? DEFAULT_BUDGET) * 1000;
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
     options.cache === false ? undefined : await openCache(cacheDir(env, platform, home));
+  const budget =
+    options.budget ?? (cache?.hasRecords() && !options.exact ? WARM_BUDGET : DEFAULT_BUDGET);
+  const budgetMs = options.exact ? Infinity : budget * 1000;
 
   const run = await runSourcesWithOutcome(pick(options.sources ?? registry, options.only), {
     budgetMs,
@@ -84,6 +96,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     roots,
     ...(cache === undefined ? {} : { cache }),
     ...(options.exact ? { refresh: true } : {}),
+    start,
   });
   await cache?.save();
 
@@ -100,7 +113,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
 
   const next: Next[] = [];
   if (run.timedOut) {
-    const longer = Math.max(10, (options.budget ?? DEFAULT_BUDGET) * 2);
+    const longer = Math.max(10, budget * 2);
     next.push({
       command: `whatfrees --budget ${longer}`,
       reason: "the budget ran out, so some entries or sizes may be incomplete or missing",
