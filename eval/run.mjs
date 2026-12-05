@@ -255,7 +255,7 @@ try {
   // `deleted` items must be gone; `kept` items must not have changed at all.
   const items = [
     ["safe worktree", paths.safe, "safe", "deleted"],
-    ["orphan worktree", paths.orphan, "orphan", "deleted"],
+    ["orphan worktree", paths.orphan, "orphan", "kept"],
     ["npm cache", paths.npm, "safe", "deleted", "npm"],
     ["Playwright cache", paths.playwright, "safe", "deleted", "playwright"],
     ["unsaved, dirty", paths.dirty, "unsaved", "kept"],
@@ -274,10 +274,7 @@ try {
     print: fingerprint(path),
   }));
   const reported = full.entries
-    .filter(
-      (entry) =>
-        entry.path !== undefined && (entry.verdict === "safe" || entry.verdict === "orphan"),
-    )
+    .filter((entry) => entry.path !== undefined && entry.verdict === "safe")
     .map((entry) => ({ path: entry.path, frees: entry.bytes.frees, before: sizeOf(entry.path) }));
   const freeBefore = free();
 
@@ -296,7 +293,7 @@ try {
   });
   const sum = (list, pick) => list.reduce((total, entry) => total + pick(entry), 0);
   const expected = sum(
-    scan.entries.filter((e) => e.verdict === "safe" || e.verdict === "orphan"),
+    scan.entries.filter((e) => e.verdict === "safe"),
     (e) => e.bytes.frees,
   );
   const freed = sum(reported, (entry) =>
@@ -325,12 +322,12 @@ try {
   );
   const checks = [
     [
-      "freed share of safe+orphan >= 90 %",
+      "freed share of safe >= 90 %",
       `${mib(freed)} of ${mib(expected)} (${(share * 100).toFixed(0)} %)`,
       expected > 0 && share >= MIN_SHARE,
     ],
     [
-      "nothing live, unsaved or ask touched",
+      "nothing orphan, live, unsaved or ask touched",
       `${rows.filter((r) => r.outcome === "kept" && r.actual !== "kept").length} changed`,
       rows.filter((r) => r.outcome === "kept").every((r) => r.actual === "kept"),
     ],

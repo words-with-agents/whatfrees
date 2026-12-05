@@ -11,13 +11,13 @@ whatfrees measures what deleting each thing really frees (not what `du` shows: a
 2. Run `whatfrees --json`, or `npx whatfrees --json` when it isn't installed. `entries` come biggest `bytes.frees` first. When `partial` is `true`, run the first `next` command and read that report instead.
 3. Sort every entry by `verdict`:
 
-| Verdict                        | Do                                                                                                                       |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `safe`, `orphan`               | Delete it, step 4                                                                                                        |
-| `ask`                          | Leave it. Show the user `what`, `evidence` and the size, and let them choose; with nobody to ask, list it in your report |
-| `unsaved`, `live`, `unchecked` | Leave it, always: the work exists nowhere else, something uses it, or whatfrees couldn't tell                            |
+| Verdict                        | Do                                                                                                                                                                                              |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `safe`                         | Delete it, step 4                                                                                                                                                                               |
+| `orphan`, `ask`                | Leave it. Show the user `what`, `evidence` and `frees`, and delete only the ones they approve, by step 4. With nobody to ask, list them in your report. An `orphan` may hold work git can't see |
+| `unsaved`, `live`, `unchecked` | Leave it, always: the work exists nowhere else, something uses it, or whatfrees couldn't tell                                                                                                   |
 
-4. Delete each `safe` and `orphan` entry, biggest first, until the user's target is met (no target: all of them):
+4. Delete each `safe` entry, and each entry the user approved, biggest first, until the user's target is met (no target: all of them):
    - For a `worktrees` entry, run `whatfrees check --json <path>` right before its command, not at the start. A scan is a snapshot and someone may have opened the worktree since. Go on only when it exits 0 and its `verdict` is still the entry's own; otherwise skip the entry.
    - Run the entry's `command` exactly as printed, then its `then` when it has one. Both are built for the bytes whatfrees measured, so a `--force` or another command can free something else, or lose work.
-5. Run `df -h ~` again. Report free space before and after, each entry you deleted with its `frees`, every `orphan` among them (no git record says it's clean), and the `ask` entries left for the user.
+5. Run `df -h ~` again. Report free space before and after, each entry you deleted with its `frees`, and the `orphan` and `ask` entries left for the user.
