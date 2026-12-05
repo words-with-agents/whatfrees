@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
@@ -13,26 +14,28 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources, sources } from "../src/sources.ts";
+import { makeScratch } from "./scratch.ts";
 
-// tmpfs gives exact block counts; on a disk with other writers the delta is noisier.
-const scratch = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
+// A file system of its own gives exact block counts; a disk with other writers moves the delta.
+// On Linux that's /dev/shm, so vite.config.ts runs this file alone.
+const volume = makeScratch();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
 const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
 let base: string;
 let home: string;
 beforeEach(() => {
-  base = mkdtempSync(join(scratch, "whatfrees-builds-"));
+  base = mkdtempSync(join(volume.dir, "builds-"));
   home = join(base, "home");
   mkdirSync(home);
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => volume.dispose(), 120_000);
 
 /** Writes `size` random bytes, so the file takes real blocks whatever the file system compresses. */
 function put(path: string, size = 100_000): void {
@@ -93,6 +96,13 @@ function projects() {
   put(join(app, "app/build/outputs/apk/debug/app-debug.apk"), 200_000);
   put(join(app, "app/.cxx/Debug/arm64-v8a/libemu.so"), 150_000);
   put(join(app, "core/data/build/intermediates/classes.jar"));
+  // A bundle hard-linked out of the build folder: deleting the folder leaves its blocks in use.
+  put(join(app, "app/build/outputs/bundle/release/app-release.aab"), 300_000);
+  mkdirSync(join(app, "release"));
+  linkSync(
+    join(app, "app/build/outputs/bundle/release/app-release.aab"),
+    join(app, "release/app-release.aab"),
+  );
 
   const crate = join(home, "code/tool");
   mkdirSync(join(crate, ".git"), { recursive: true });
@@ -289,6 +299,9 @@ describe("what each command frees", () => {
     for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);
     const entries = await scan(["build-output"]);
     expect(entries).toHaveLength(9);
+    const build = entries.find((e) => e.path === join(p.app, "app/build"))!;
+    expect(build.bytes.shared).toBeGreaterThanOrEqual(300_000);
+    expect(build.bytes.frees).toBeLessThan(300_000);
     for (const entry of entries) {
       const reported = entry.bytes.frees;
       expect(reported, entry.path).toBeGreaterThan(90_000);
