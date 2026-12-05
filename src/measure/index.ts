@@ -1,7 +1,10 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { lstatSync, statfsSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { writeAtomically } from "../cache.ts";
 import { walkDirs, walkerSource } from "./walk.ts";
 import type { WalkResult, WalkTask } from "./walk.ts";
 
@@ -241,6 +244,180 @@ export function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
     close: shutDown,
   };
 }
+
+const HOST_FLAG = "--whatfrees-walk-host";
+const self = fileURLToPath(import.meta.url);
+
+type Walks = Awaited<ReturnType<WalkPool["measure"]>>;
+type HostOrder =
+  | { type: "measure"; call: number; paths: readonly string[]; later: boolean }
+  | { type: "write"; call: number; file: string; text: string }
+  | { type: "stop" };
+type HostReply =
+  | { call: number; result: Walks }
+  | { call: number; taken: true }
+  | { call: number; written: true }
+  | { call: number; error: string };
+
+/** A file write the child has been asked for: it has the text once `taken`, the file once `written`. */
+interface Write {
+  taken: PromiseWithResolvers<void>;
+  written: PromiseWithResolvers<void>;
+}
+
+export interface WalkHost extends WalkPool {
+  /**
+   * Writes `text` to `file` atomically. It waits until the write is done or until `until`
+   * (`performance.now()` time), whichever comes first; a write still going on then finishes
+   * after this process has exited.
+   */
+  write(file: string, text: string, until: number): Promise<void>;
+}
+
+/**
+ * A walk pool whose threads run in a child process. Before it exits, Node waits for every worker
+ * thread to stop, and a thread inside a read on a slow disk stops only when the read returns, which
+ * held runs 1–4 s past their deadline. A child process is left behind instead: `close` kills it and
+ * this process exits at once. The child also writes files given to `write`, so a slow disk doesn't
+ * hold the report either. With no time left when it's created, the pool walks nothing, so it
+ * starts no child and only reads the roots' own entries.
+ */
+export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): WalkHost {
+  const { workers = 4, deadline = Infinity } = options;
+  if (workers === 0 || performance.now() >= deadline)
+    return { ...createWalkPool(options), write: async (file, text) => writeAtomically(file, text) };
+  // The child's clock starts at its own launch, so the deadline travels as wall-clock time.
+  // It holds none of this process's output, so whoever reads that sees its end at once.
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [self, HOST_FLAG, String(workers), String(performance.timeOrigin + deadline)],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" },
+  );
+  const calls = new Map<number, PromiseWithResolvers<Walks> & { paths: readonly string[] }>();
+  const writes = new Map<number, Write>();
+  let next = 0;
+  let closed = false;
+  const unread = (paths: readonly string[]): Walks => ({
+    measured: paths.map((path) => ({
+      path: resolve(path),
+      frees: 0,
+      apparent: 0,
+      shared: 0,
+      precision: "unmeasured",
+      files: 0,
+    })),
+    timedOut: true,
+  });
+  const failWrite = ({ taken, written }: Write, error: Error) => {
+    taken.reject(error);
+    written.reject(error);
+  };
+  const fail = (error: Error) => {
+    for (const call of calls.values()) call.reject(error);
+    for (const write of writes.values()) failWrite(write, error);
+    calls.clear();
+    writes.clear();
+  };
+  child.on("message", (reply: HostReply) => {
+    const write = writes.get(reply.call);
+    if (write !== undefined) {
+      if ("taken" in reply) return write.taken.resolve();
+      writes.delete(reply.call);
+      if ("error" in reply) failWrite(write, new Error(reply.error));
+      else write.written.resolve();
+      return;
+    }
+    const call = calls.get(reply.call);
+    calls.delete(reply.call);
+    if ("error" in reply) call?.reject(new Error(reply.error));
+    else if ("result" in reply) call?.resolve(reply.result);
+  });
+  child.on("error", fail);
+  child.on("exit", (code, signal) => {
+    if (!closed || writes.size > 0)
+      fail(new Error(`whatfrees' walker process ended (${signal ?? `exit ${code}`}).`));
+  });
+  const order = (message: HostOrder) => {
+    if (!closed && child.connected) child.send(message);
+  };
+  return {
+    measure(paths, { later = false } = {}) {
+      if (closed) return Promise.resolve(unread(paths));
+      const call = { ...Promise.withResolvers<Walks>(), paths };
+      calls.set(next, call);
+      order({ type: "measure", call: next++, paths, later });
+      return call.promise;
+    },
+    stop: () => order({ type: "stop" }),
+    async write(file, text, until) {
+      if (closed || !child.connected) return writeAtomically(file, text);
+      const write = {
+        taken: Promise.withResolvers<void>(),
+        written: Promise.withResolvers<void>(),
+      };
+      write.written.promise.catch(() => {});
+      writes.set(next, write);
+      order({ type: "write", call: next++, file, text });
+      // Once the child has the text, the write no longer needs this process.
+      await write.taken.promise;
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<void>((done) => {
+        if (Number.isFinite(until))
+          timer = setTimeout(done, Math.max(0, until - performance.now()));
+      });
+      await Promise.race([write.written.promise, late]).finally(() => clearTimeout(timer));
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const call of calls.values()) call.resolve(unread(call.paths));
+      calls.clear();
+      // Its walkers may be inside a read that won't return soon; nothing waits for them. A child
+      // still writing ends its walks and exits once the file is in place.
+      if (writes.size === 0) child.kill("SIGKILL");
+      else child.send({ type: "stop" } satisfies HostOrder);
+      if (child.connected) child.disconnect();
+      child.unref();
+    },
+  };
+}
+
+/** The child side of `createWalkHost`: one pool, walking what the parent sends and writing files. */
+function serveWalks(workers: number, deadline: number): void {
+  const pool = createWalkPool({ workers, deadline: deadline - performance.timeOrigin });
+  let writing = Promise.resolve();
+  const reply = (message: HostReply, sent?: () => void) => {
+    if (process.connected) process.send!(message, undefined, {}, sent);
+    else sent?.();
+  };
+  process.on("message", (order: HostOrder) => {
+    if (order.type === "stop") return pool.stop();
+    if (order.type === "write") {
+      // Written after the parent hears it was taken, since the write blocks this thread.
+      writing = new Promise((done) =>
+        reply({ call: order.call, taken: true }, () => {
+          try {
+            writeAtomically(order.file, order.text);
+            reply({ call: order.call, written: true });
+          } catch (error) {
+            reply({ call: order.call, error: String(error) });
+          }
+          done();
+        }),
+      );
+      return;
+    }
+    pool.measure(order.paths, { later: order.later }).then(
+      (walks) => reply({ call: order.call, result: walks }),
+      (error: unknown) => reply({ call: order.call, error: String(error) }),
+    );
+  });
+  // The scan that started it has its answer; a file it was given still gets written.
+  process.on("disconnect", () => void writing.then(() => process.exit()));
+}
+
+if (process.argv[2] === HOST_FLAG && process.argv[1] === self)
+  serveWalks(Number(process.argv[3]), Number(process.argv[4]));
 
 /** Free and total bytes of the file system holding `path`. `free` is what an unprivileged process may still write. */
 export function diskUsage(path: string): { free: number; total: number } {

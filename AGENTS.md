@@ -16,6 +16,8 @@ Each source lives in its own file under `src/sources/` and imports `defineSource
 
 The default budget is 5 s, or 2 s (`WARM_BUDGET`) once the cache holds records; the CLI counts it from process start. Worktree places are read in rank order: never recorded first, then the oldest record, so cut runs rotate. `src/source-runner.ts` holds the deadline: a source still working 0.4 s past the budget is let go, and one without an answer shows its records. A place the budget didn't reach comes out as its last record with `checkedAt` and a dated evidence line, and a recorded `safe` comes out `ask`; with no record it stays `unchecked`. `whatfrees check` reads no facts and no records, so it always asks git again: a tracked file rewritten in place moves none of the stamps a scan watches.
 
+The walker threads run in a child process (`createWalkHost` in `src/measure/index.ts`). Node joins every worker thread before it exits, and a thread inside a read on a slow disk held exits 1–4 s past the report; `close` kills the child instead. The child also writes the cache (temp file, then rename), and the report waits for that write at most 0.5 s (`SAVE_MS`) past the deadline; the child finishes it after the scan exits. With no time to walk (`--budget 0`), there is no child and the cache isn't written: in process, a 1.2 MB write took 4 s at 73 % IO pressure. Git calls that answer for a whole repository (`cat-file`, `for-each-ref`, `rev-list`) go ahead of per-checkout `git status` in the git gate.
+
 ## Rules
 
 - whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run. The one file it writes is its own cache. `test/package.test.ts` runs the packed bin on a fixture and fails if anything in it changes.

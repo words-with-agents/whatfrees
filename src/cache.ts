@@ -1,8 +1,9 @@
 // What earlier runs measured, kept by path with the stamp it was measured under, what sources
 // learned that is expensive to ask again, and the last entry each source reported for each place.
 // A stamp that no longer matches means measure or ask again; a record is what to show until then.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { Bytes, Entry } from "./schema.ts";
 import type { Facts, Recorded } from "./source.ts";
 
@@ -40,8 +41,19 @@ export interface Cache extends Facts {
   /** The last size measured, whatever its stamp. */
   last(path: string): Sized | undefined;
   set(path: string, stamp: string, bytes: Bytes): void;
-  /** Writes the file if anything changed. A cache that can't be written costs only speed. */
-  save(): Promise<void>;
+  /**
+   * Writes the file if anything changed, through `write` when given one. A cache that can't be
+   * written costs only speed.
+   */
+  save(write?: (file: string, text: string) => Promise<void>): Promise<void>;
+}
+
+/** Writes `text` to a temporary file and renames it over `file`, so no reader sees half of it. */
+export function writeAtomically(file: string, text: string): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(temp, text);
+  renameSync(temp, file);
 }
 
 /** `$XDG_CACHE_HOME/whatfrees` when set, otherwise `~/Library/Caches/whatfrees` on macOS and `~/.cache/whatfrees` elsewhere. */
@@ -98,6 +110,8 @@ export async function openCache(dir: string): Promise<Cache> {
     checkedAt: new Date(checkedAt),
   });
   const put = <T>(map: Map<string, Stored<T>>, key: string, stamp: string, value: T) => {
+    const before = map.get(key);
+    if (before?.stamp === stamp && JSON.stringify(before.value) === JSON.stringify(value)) return;
     // Re-inserting moves the key to the end, so the oldest records are the ones dropped.
     map.delete(key);
     map.set(key, { stamp, value });
@@ -143,21 +157,17 @@ export async function openCache(dir: string): Promise<Cache> {
         changed = true;
       }
     },
-    async save() {
+    async save(write = async (file, text) => writeAtomically(file, text)) {
       if (!changed) return;
-      const temp = `${file}.${process.pid}.tmp`;
+      const text = JSON.stringify({
+        version: VERSION,
+        sizes: newest(sizes),
+        facts: newest(facts),
+        records: newest(records),
+      });
       try {
-        await mkdir(dir, { recursive: true });
-        await writeFile(
-          temp,
-          JSON.stringify({
-            version: VERSION,
-            sizes: newest(sizes),
-            facts: newest(facts),
-            records: newest(records),
-          }),
-        );
-        await rename(temp, file);
+        await write(file, text);
+        changed = false;
       } catch {
         // A read-only or full cache directory must not fail the report; the next run walks again.
       }

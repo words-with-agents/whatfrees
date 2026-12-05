@@ -98,7 +98,6 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     ...(options.exact ? { refresh: true } : {}),
     start,
   });
-  await cache?.save();
 
   const totals = { safe: 0, orphan: 0, ask: 0 };
   for (const entry of run.entries)

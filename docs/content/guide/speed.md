@@ -11,7 +11,7 @@ A scan has a budget of 5 seconds, or 2 once an earlier run left records to fall 
 
 The owner of a thing already knows its size and its state. whatfrees asks the owner before it reads a single file.
 
-- **Git.** A checkout's `.git` file, `HEAD`, `commondir`, `packed-refs` and stash log are read from disk. Git lists the effective remote tips once per worktree repository. A match needs no walk; one `git rev-list` answers for the remaining uncached `HEAD`s. `git status` can run alongside that walk for checkouts already known to be pushed, and skips checkouts already decided by a cheaper check. It runs for the biggest checkouts first, and only when a checkout's folder, index or `HEAD` moved since its last answer. Otherwise the last answer stands, and the evidence says when git gave it.
+- **Git.** A checkout's `.git` file, `HEAD`, `commondir`, `packed-refs` and stash log are read from disk. Git lists the effective remote tips once per worktree repository. A match needs no walk; one `git rev-list` answers for the remaining uncached `HEAD`s. `git status` can run alongside that walk for checkouts already known to be pushed, and skips checkouts already decided by a cheaper check. It waits behind the per-repository calls, runs for checkouts never checked before and then the biggest, and only when a checkout's folder, index or `HEAD` moved since its last answer. Otherwise the last answer stands, and the evidence says when git gave it.
 - **The process table.** One read of every working directory (`/proc` on Linux, `lsof` on macOS) tells which checkouts are in use.
 - **Settings files.** The pnpm store path comes from the environment, `pnpm/rc` and `~/.npmrc`. pnpm doesn't start.
 
@@ -21,7 +21,7 @@ A source that can't answer in time shows what it reported last time, dated. One 
 
 ## A walker with a deadline
 
-What no owner sized, a pool of four worker threads walks. It never follows a symlink and never crosses into another file system.
+What no owner sized, a pool of four worker threads walks. It never follows a symlink and never crosses into another file system. The threads live in a child process: a thread inside a read on a busy disk can't hold `whatfrees` open once the report is printed, because the child is killed instead of waited for.
 
 The likeliest deletions go first: `orphan`, then `safe`, `ask`, `unchecked`, `unsaved`, and `live` last. `git status` gets half of what is left of the budget, and sizing gets the rest.
 
@@ -32,7 +32,7 @@ When the deadline comes, a tree still being read returns what was counted so far
 | Flag | Effect |
 | --- | --- |
 | `--budget 10` | Ten seconds for the whole scan, records or not |
-| `--budget 0` | Owners answer, nothing is walked. Owners get a short floor even then |
+| `--budget 0` | Owners answer, nothing is walked or stat'ed. Owners get a short floor even then |
 | `--exact` | No deadline, and nothing read from the cache or the records. Every tree is read to the end and every place checked again |
 
 ## Bytes that come back
@@ -79,5 +79,7 @@ One file, `records-v3.json`, holds three things:
 - **Sizes**, by path and a stamp. A file's stamp is its mtime with its block and link counts. A tree's stamp comes from its source, such as folder mtimes, the git index and `HEAD`, or `.modules.yaml`. A tree with no stamp from its source is walked again after a day. A reused size has `cached: true` and `bytes.measuredAt`.
 - **Answers that are slow to get**, such as `git status` and which folders hold checkouts, by the stamp they were given under.
 - **Records**, the last entry each source reported for each place.
+
+The file is written whole to a temporary name and renamed over the old one, so a run cut short never leaves half a cache. The walker process writes it: the report waits for the write at most half a second past the budget, and the write finishes after `whatfrees` exits. `--budget 0` reads the cache but doesn't write it.
 
 See [Installation](/guide/installation#where-the-cache-goes) for the folder. `--exact` writes the cache but reads none of it. `--no-cache` neither reads nor writes it.

@@ -5,12 +5,13 @@ import { shellCommand } from "./command.ts";
 import type { Sized } from "./cache.ts";
 import {
   completePrecision,
-  createWalkPool,
+  createWalkHost,
   type Measured,
   type WalkPool,
 } from "./measure/index.ts";
 import type { Bytes, Entry, Skipped } from "./schema.ts";
 import { ago, SkipSource, type Facts, type Recorded } from "./source.ts";
+import { limiter } from "./sources/process.ts";
 import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sources.ts";
 
 /**
@@ -19,6 +20,8 @@ import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sour
  * with many images, is skipped: `--budget 0` has to return in 300 ms, process start included.
  */
 const OWNER_FLOOR_MS = 150;
+/** How long past the deadline the report waits for the cache to be written. */
+const SAVE_MS = 500;
 
 /**
  * How long after the owners' deadline a source may still be sizing what it found. Past it, the
@@ -138,26 +141,42 @@ function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
   };
 }
 
+const LATE = Symbol("late");
+
+/** Stamp reads in flight at once, across every source. */
+const stampReads = limiter(16);
+
 /**
  * A stamp for a directory its source gave none: its own mtime and its children's. Read
- * asynchronously, so a slow disk doesn't stall the event loop.
+ * asynchronously, so a slow disk doesn't stall the event loop. Reads wait their turn and none
+ * starts after `deadline`: a stamp that late goes unused, and Node finishes every queued read
+ * before it exits, which on a slow disk held runs seconds past their budget.
  */
-async function shallowStamp(path: string): Promise<string | undefined> {
+async function shallowStamp(
+  path: string,
+  deadline: number,
+): Promise<string | undefined | typeof LATE> {
+  const read = <T>(work: () => Promise<T>) =>
+    stampReads(() => (performance.now() < deadline ? work() : Promise.reject(new BudgetSpent())));
   try {
-    const own = await lstat(path);
+    const own = await read(() => lstat(path));
     if (!own.isDirectory()) return undefined;
-    const names = (await readdir(path)).slice(0, SHALLOW_CHILDREN);
+    const names = (await read(() => readdir(path))).slice(0, SHALLOW_CHILDREN);
     const children = await Promise.all(
       names.map((name) =>
-        lstat(join(path, name)).then(
+        read(() => lstat(join(path, name))).then(
           (st) => `${name}:${st.mtimeMs}:${st.size}`,
-          // Gone since readdir; the stamp differs either way.
-          () => `${name}:-`,
+          (error: unknown) => {
+            if (error instanceof BudgetSpent) throw error;
+            // Gone since readdir; the stamp differs either way.
+            return `${name}:-`;
+          },
         ),
       ),
     );
     return `shallow:${own.ino}:${own.mtimeMs}:${names.length}:${children.join("/")}`;
-  } catch {
+  } catch (error) {
+    if (error instanceof BudgetSpent) return LATE;
     // Gone or unreadable: the walk reports that.
     return undefined;
   }
@@ -228,8 +247,6 @@ function by<T>(work: Promise<T>, deadline: number, fallback: T): Promise<T> {
   });
 }
 
-const LATE = Symbol("late");
-
 type Walked = Omit<Measured, "precision"> & { precision: Measured["precision"] | "estimate" };
 
 /**
@@ -262,6 +279,7 @@ function sampled(parts: readonly Measured[], scale: number): Walked {
 /**
  * Sizes a source's entries: reused while their stamps hold, walked otherwise. `walked` is called
  * once the walks the report needs are done; walks of entries that can wait may still run after.
+ * Stamps are read until `deadline`, and walks end at `walkEnd`.
  */
 async function sized(
   source: Source,
@@ -270,6 +288,7 @@ async function sized(
   options: RunOptions,
   walked: () => void,
   deadline: number,
+  walkEnd: number,
 ): Promise<{ entries: Entry[]; timedOut: boolean }> {
   const entries: Entry[] = [];
   const cache = options.cache;
@@ -282,7 +301,7 @@ async function sized(
       cache === undefined || item.cache === false || item.bytes !== undefined || !item.path
         ? undefined
         : (item.stamp ??
-          by<string | undefined | typeof LATE>(shallowStamp(item.path), deadline, LATE)),
+          by<string | undefined | typeof LATE>(shallowStamp(item.path, deadline), deadline, LATE)),
     ),
   );
   for (const [i, item] of found.entries()) {
@@ -306,6 +325,9 @@ async function sized(
       if (fresh) entries.push(toEntry(source, item, reused(hit)));
       // An entry that can't go as it is keeps its last size until a run finds it deletable.
       else if (last && canWait(item)) entries.push(toEntry(source, item, reused(last)));
+      // With no time left to walk, a stat would only say it's a directory: --budget 0 stats none.
+      else if (canWait(item) && performance.now() >= walkEnd)
+        entries.push(toEntry(source, item, unmeasured));
       else walk.push({ found: item, path: item.path, stamp, last });
     } else {
       const stat = statLeaf(item.path);
@@ -392,7 +414,7 @@ export async function runSourcesWithOutcome(
     ...(cache === undefined ? {} : { facts: refresh ? writeOnly(cache) : cache }),
   };
   // One set of walker threads for every source, so they share the machine instead of competing.
-  const pool = createWalkPool({
+  const pool = createWalkHost({
     deadline,
     ...(options.workers === undefined ? {} : { workers: options.workers }),
   });
@@ -441,7 +463,7 @@ export async function runSourcesWithOutcome(
             })(),
             controller.signal,
           );
-          return sized(source, found, pool, options, walk, ownerEnd);
+          return sized(source, found, pool, options, walk, ownerEnd, deadline);
         })();
         // Sizing that outlives the deadline, on a disk too slow to answer, is let go: what the
         // source found goes out with the sizes it had.
@@ -485,7 +507,6 @@ export async function runSourcesWithOutcome(
     }),
   );
   clearTimeout(timer);
-  pool.close();
 
   const entries: Entry[] = [];
   for (const [i, result] of results.entries()) {
@@ -508,6 +529,12 @@ export async function runSourcesWithOutcome(
     }
     cache?.setRecords(running[i]!.id, kept, result.complete);
   }
+  // The walkers' process writes the cache, so a slow disk holds the report at most SAVE_MS past
+  // the deadline; the write itself always finishes. With no time to walk there's no such process,
+  // and a write here could take seconds on a busy disk: the next run with a budget writes instead.
+  if (options.budgetMs > 0)
+    await cache?.save((file, text) => pool.write(file, text, deadline + SAVE_MS));
+  pool.close();
   entries.sort((a, b) => b.bytes.frees - a.bytes.frees);
   const timedOut = results.some((result) => result.timedOut);
   const partial =
