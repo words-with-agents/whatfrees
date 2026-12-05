@@ -105,12 +105,15 @@ async function sized(
     };
     if ((m.precision === "exact" || m.precision === "upper-bound") && mtimeMs !== undefined)
       options.cache?.set(item.path!, mtimeMs, bytes);
-    const evidence =
-      m.error === undefined
-        ? item.evidence
-        : [...(item.evidence ?? []), `whatfrees could not read it (${m.error}).`];
+    const evidence = [
+      ...(item.evidence ?? []),
+      ...(m.error === undefined ? [] : [`whatfrees could not read it (${m.error}).`]),
+      ...(m.precision === "upper-bound"
+        ? ["APFS clones share blocks, so deleting it may free less than this."]
+        : []),
+    ];
     entries.push(
-      toEntry(source, { ...item, ...(evidence === undefined ? {} : { evidence }) }, bytes, false),
+      toEntry(source, { ...item, ...(evidence.length === 0 ? {} : { evidence }) }, bytes, false),
     );
   }
   return { entries, timedOut };

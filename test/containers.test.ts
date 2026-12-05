@@ -190,11 +190,24 @@ describe("docker", () => {
     env({ DOCKER_HOST: ` unix://${socket} `, DOCKER_CONTEXT: "default", PATH: empty });
     const report = await scan({ only: ["docker"], cache: false });
     expect(summarize(report)).toEqual(expected(`docker --host unix://${socket}`, true));
-    expect(report.entries.every((e) => e.bytes.precision === "owner")).toBe(true);
+    // On macOS the bytes sit in Docker's VM disk, so they are only an upper bound.
+    const precision = process.platform === "darwin" ? "upper-bound" : "owner";
+    expect(report.entries.every((e) => e.bytes.precision === precision)).toBe(true);
     expect(report.entries.every((e) => e.path === undefined)).toBe(true);
     expect(report.totals.safe).toBe(200e6 + 8000);
     expect(report.totals.ask).toBe(400e6 + 3e6 + 4200 + 500);
     expect(report.entries.find((e) => e.id.endsWith("a".repeat(64)))!.what).toMatch(/anonymous/);
+  });
+
+  it("marks every entry an upper bound on macOS, where Docker's data sits in a VM disk", async () => {
+    env({ DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "default", PATH: empty });
+    const ctx = { home, env: process.env, roots: [], signal: new AbortController().signal };
+    const linux = await docker.entries({ ...ctx, platform: "linux" });
+    const mac = await docker.entries({ ...ctx, platform: "darwin" });
+    expect(mac.length).toBe(linux.length);
+    expect(mac.every((e) => e.bytes?.precision === "upper-bound")).toBe(true);
+    expect(mac.map((e) => e.bytes?.frees)).toEqual(linux.map((e) => e.bytes?.frees));
+    expect(mac.every((e) => e.evidence?.some((line) => /VM disk/.test(line)))).toBe(true);
   });
 
   it("keeps the build cache's bytes and asks when Buildx may prune another builder", async () => {

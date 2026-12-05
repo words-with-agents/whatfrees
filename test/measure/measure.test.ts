@@ -133,13 +133,13 @@ describe("measure", () => {
   it("counts links inside the tree toward frees and links outside toward shared", async () => {
     const { base, tree } = mixedTree();
     const [measured] = await measure([tree]);
+    const sparse = lstatSync(join(tree, "sparse.bin")).blocks * 512;
     rmSync(base, { recursive: true });
     // kept.bin has its second link outside; the symlink target is never counted.
     expect(measured!.shared).toBeGreaterThanOrEqual(700 * KB);
     expect(measured!.shared).toBeLessThan(720 * KB);
     // plain + deep + one copy of twice + sparse block + 100 small files, plus directories.
     // Where the file system doesn't keep holes (APFS), the sparse file takes its whole length.
-    const sparse = lstatSync(join(tree, "sparse.bin")).blocks * 512;
     const owned = (300 + 500 + 400) * KB + sparse;
     expect(measured!.frees).toBeGreaterThanOrEqual(owned);
     expect(measured!.frees).toBeLessThan(owned + 1024 * KB);

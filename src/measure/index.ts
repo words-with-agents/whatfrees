@@ -134,29 +134,14 @@ function collect(roots: Root[], walked: WalkResult): void {
   }
 }
 
-/** `statfs` type of APFS on macOS (`VT_APFS`). */
-const VT_APFS = 23;
-
-/**
- * APFS clones (`cp -c`, Finder copies) share blocks with their source, and nothing `stat` returns
- * tells a clone from a plain file, so a tree there may free less than its blocks. It is an upper bound.
- */
-function mayShareBlocks(path: string): boolean {
-  if (process.platform !== "darwin") return false;
-  try {
-    return statfsSync(path).type === VT_APFS;
-  } catch {
-    return true;
-  }
-}
-
 function result(root: Root): Measured {
   const precision: Precision = !root.started
     ? "unmeasured"
     : root.short || root.cut || root.pending > 0
       ? "lower-bound"
-      : mayShareBlocks(root.path)
-        ? "upper-bound"
+      : process.platform === "darwin"
+        ? // APFS clones (`cp -c`, pnpm's imports) share blocks, and `stat` can't tell a clone from a file.
+          "upper-bound"
         : "exact";
   const base = { path: root.path, ...(root.error === undefined ? {} : { error: root.error }) };
   if (precision === "unmeasured")

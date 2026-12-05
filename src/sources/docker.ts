@@ -221,7 +221,7 @@ async function read(ctx: SourceContext): Promise<Found[]> {
     const unpinned = builderNotPinned(ctx, endpoint);
     if (socket !== undefined) {
       try {
-        return found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned);
+        return onMac(ctx, found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned));
       } catch (error) {
         if (isGone(error)) continue;
         if (!hasCli || ctx.signal.aborted) throw error;
@@ -233,13 +233,29 @@ async function read(ctx: SourceContext): Promise<Found[]> {
       [...args, "system", "df", "-v", "--format", "{{json .}}"],
       ctx,
     );
-    return found(fromCli(df), args, unpinned);
+    return onMac(ctx, found(fromCli(df), args, unpinned));
   }
   return [];
 }
 
 const sum = <T>(items: readonly T[], pick: (item: T) => number) =>
   items.reduce((total, item) => total + pick(item), 0);
+
+/**
+ * On macOS Docker keeps its data in a VM disk file (Docker.raw) that only shrinks when Docker Desktop
+ * trims it, so pruning frees the engine's bytes inside the VM, not at once on the host disk.
+ */
+function onMac(ctx: SourceContext, items: Found[]): Found[] {
+  if (ctx.platform !== "darwin") return items;
+  return items.map((item) => ({
+    ...item,
+    bytes: ownerBytes(item.bytes?.frees ?? 0, "upper-bound"),
+    evidence: [
+      ...(item.evidence ?? []),
+      "On macOS the bytes are inside Docker's VM disk, which shrinks only when Docker Desktop trims it, so pruning may free less on the Mac.",
+    ],
+  }));
+}
 
 function found(df: Df, endpoint: readonly string[], unpinned: string | undefined): Found[] {
   const command = (...args: string[]): Argv => ["docker", ...endpoint, ...args];

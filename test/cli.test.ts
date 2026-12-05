@@ -44,7 +44,7 @@ describe("exit codes", () => {
     const { status, stdout } = run("check", home, "--json");
     expect(status).toBe(1);
     const result = JSON.parse(stdout) as CheckResult;
-    expect(result).toMatchObject({
+    expect(result, stdout).toMatchObject({
       schema: "whatfrees/check@1",
       path: home,
       verdict: "live",
