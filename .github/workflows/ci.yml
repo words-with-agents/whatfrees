@@ -21,7 +21,13 @@ env:
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    # Ubuntu keeps the name `ci`; macOS runs the same build and tests, as `ci (macos-latest)`.
+    name: ${{ matrix.os == 'ubuntu-latest' && 'ci' || format('ci ({0})', matrix.os) }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,22 +43,28 @@ jobs:
       - name: Build
         run: pnpm build
       # The release packs this build instead of building again.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist
           path: dist
           if-no-files-found: error
           retention-days: 7
+      # Lint, format, types, doctor and docs wording read only the sources, so macOS adds nothing.
       - name: Check
+        if: matrix.os == 'ubuntu-latest'
         run: pnpm check
       # Vite Doctor, strict, fails on any error or warning. The docs app manifest comes from nuxt prepare, which install runs.
-      - run: pnpm check:doctor
+      - if: matrix.os == 'ubuntu-latest'
+        run: pnpm check:doctor
       # Includes test/package.test.ts: the packed package holds the bin and every export loads.
       - name: Test
         run: pnpm test
       # The suite also runs on Node 22.20, the oldest Node the package supports.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.20.0
       - name: Test on Node 22.20
+        if: matrix.os == 'ubuntu-latest'
         run: node_modules/.bin/vp test

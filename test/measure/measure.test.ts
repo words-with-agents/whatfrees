@@ -10,6 +10,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -103,6 +104,29 @@ describe("measure", () => {
     it(`frees what deleting a pnpm-style node_modules frees (workers: ${workers})`, () =>
       assertFreesWhatDeletingFrees(pnpmTree, workers));
   }
+
+  // `cp -c` makes an APFS clone, which shares blocks with its source. Only macOS has it.
+  it.skipIf(process.platform !== "darwin")(
+    "does not claim exact bytes for an APFS clone that frees almost nothing",
+    async () => {
+      const base = join(scratch, `clone-${fixtures++}`);
+      const tree = join(base, "tree");
+      mkdirSync(tree, { recursive: true });
+      writeFileSync(join(base, "source.bin"), Buffer.alloc(32 * 1024 * KB, 9));
+      execFileSync("cp", ["-c", join(base, "source.bin"), join(tree, "clone.bin")]);
+      const [measured] = await measure([tree]);
+      const freed = freedByDeleting(tree);
+      rmSync(base, { recursive: true });
+      console.log(
+        `clone: whatfrees frees ${measured!.frees} (${measured!.precision}), statfs delta ${freed}`,
+      );
+      expect(freed).toBeLessThan(1024 * KB);
+      // An exact answer must match the delta; otherwise the precision has to say it is not exact.
+      expect(
+        measured!.precision !== "exact" || Math.abs(measured!.frees - freed) <= 64 * KB,
+      ).toBe(true);
+    },
+  );
 
   it("counts links inside the tree toward frees and links outside toward shared", async () => {
     const { base, tree } = mixedTree();
