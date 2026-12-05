@@ -132,7 +132,7 @@ This report has two entries, cut to fit.
 | `then` | string | A command to run after `command` for the bytes to come back. Optional |
 | `lastUsed` | string or `null` | An ISO 8601 time, or `null` when unknown |
 | `cached` | `true` | The size came from the size cache. Optional |
-| `checkedAt` | string | An ISO 8601 time. Set when the verdict comes from an earlier run's check because the budget ran out. The evidence dates it, and a record that was `safe` comes out `ask`. Optional |
+| `checkedAt` | string | An ISO 8601 time. Set when the verdict comes from an earlier run's check: because the budget ran out, when a record that was `safe` comes out `ask`, or because a worktree's clean `git status` still holds, when `safe` means clean when `git status` last ran. The evidence dates it. Optional |
 
 The text report hides entries that are `live`, and entries that free less than `--min`. The JSON report applies the same filter. Pass `--all` for both.
 

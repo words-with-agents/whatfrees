@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { lstatSync, statfsSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, statfsSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { writeAtomically } from "../cache.ts";
@@ -101,7 +101,7 @@ interface Job {
 }
 
 /** One set of walker threads for a whole scan, so sources share them instead of each starting its own. */
-export function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
+function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
   const { workers: size = 4, deadline = Infinity, signal } = options;
   const shared = new SharedArrayBuffer(8);
   const control = new Int32Array(shared);
@@ -245,8 +245,9 @@ export function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
   };
 }
 
-const HOST_FLAG = "--whatfrees-walk-host";
 const self = fileURLToPath(import.meta.url);
+/** The child's entry, beside this module: `walk-host.ts` in the sources, `walk-host.mjs` in the package. */
+const hostEntry = join(dirname(self), `walk-host${extname(self)}`);
 
 type Walks = Awaited<ReturnType<WalkPool["measure"]>>;
 type HostOrder =
@@ -280,17 +281,18 @@ export interface WalkHost extends WalkPool {
  * held runs 1–4 s past their deadline. A child process is left behind instead: `close` kills it and
  * this process exits at once. The child also writes files given to `write`, so a slow disk doesn't
  * hold the report either. With no time left when it's created, the pool walks nothing, so it
- * starts no child and only reads the roots' own entries.
+ * starts no child and only reads the roots' own entries. Bundled into one file with an app, this
+ * module has no `walk-host` beside it, and the walkers run in this process.
  */
 export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): WalkHost {
   const { workers = 4, deadline = Infinity } = options;
-  if (workers === 0 || performance.now() >= deadline)
+  if (workers === 0 || performance.now() >= deadline || !existsSync(hostEntry))
     return { ...createWalkPool(options), write: async (file, text) => writeAtomically(file, text) };
   // The child's clock starts at its own launch, so the deadline travels as wall-clock time.
   // It holds none of this process's output, so whoever reads that sees its end at once.
   const child: ChildProcess = spawn(
     process.execPath,
-    [self, HOST_FLAG, String(workers), String(performance.timeOrigin + deadline)],
+    [hostEntry, String(workers), String(performance.timeOrigin + deadline)],
     { stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" },
   );
   const calls = new Map<number, PromiseWithResolvers<Walks> & { paths: readonly string[] }>();
@@ -383,7 +385,7 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
 }
 
 /** The child side of `createWalkHost`: one pool, walking what the parent sends and writing files. */
-function serveWalks(workers: number, deadline: number): void {
+export function serveWalks(workers: number, deadline: number): void {
   const pool = createWalkPool({ workers, deadline: deadline - performance.timeOrigin });
   let writing = Promise.resolve();
   const reply = (message: HostReply, sent?: () => void) => {
@@ -415,9 +417,6 @@ function serveWalks(workers: number, deadline: number): void {
   // The scan that started it has its answer; a file it was given still gets written.
   process.on("disconnect", () => void writing.then(() => process.exit()));
 }
-
-if (process.argv[2] === HOST_FLAG && process.argv[1] === self)
-  serveWalks(Number(process.argv[3]), Number(process.argv[4]));
 
 /** Free and total bytes of the file system holding `path`. `free` is what an unprivileged process may still write. */
 export function diskUsage(path: string): { free: number; total: number } {

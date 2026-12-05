@@ -77,8 +77,17 @@ export interface Found {
    * reported with precision `estimate`.
    */
   sample?: { paths: readonly string[]; scale: number };
-  /** When the check its verdict rests on ran, when that was in an earlier run. */
+  /**
+   * When the check its verdict rests on ran, in an earlier run whose answer is shown again because
+   * the budget ran out first. whatfrees dates it in the evidence and turns `safe` into `ask`.
+   */
   checkedAt?: Date;
+  /**
+   * When the check its verdict rests on ran, in an earlier run whose answer still holds because
+   * nothing the source watches has changed since, such as a worktree's clean `git status`. The
+   * entry's `checkedAt` dates it, and the verdict stays.
+   */
+  unchangedSince?: Date;
   then?: Argv;
   lastUsed?: Date | null;
 }
@@ -92,6 +101,11 @@ export interface Source {
   /** Whether there is anything to look at, such as the tool being installed. Keep it cheap. */
   detect(ctx: SourceContext): boolean | Promise<boolean>;
   entries(ctx: SourceContext): readonly Found[] | Promise<readonly Found[]>;
+  /**
+   * Which earlier runs' entries belong to a run with this context, such as worktrees under the
+   * roots it was given. Only those are shown again when the budget runs out. Leave out to keep all.
+   */
+  scope?(ctx: SourceContext): (entry: Entry) => boolean;
 }
 
 /** Thrown by a source that won't report here, such as a Docker daemon on another machine. */

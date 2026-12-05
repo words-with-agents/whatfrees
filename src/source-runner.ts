@@ -103,6 +103,9 @@ function writeOnly(facts: Facts): Facts {
   };
 }
 
+/** Entries whose `checkedAt` dates a check that still holds, so they aren't dated as old records. */
+const standing = new WeakSet<Entry>();
+
 function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
   const key = found.key ?? found.path;
   if (key === undefined) throw new Error(`Source ${source.id} found "${found.what}" with no key.`);
@@ -111,7 +114,8 @@ function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
     found.bytes === undefined && complete && found.precision !== undefined
       ? { ...measurement, precision: found.precision }
       : measurement;
-  return {
+  const checkedAt = found.checkedAt ?? found.unchangedSince;
+  const entry: Entry = {
     id: `${source.id}:${key}`,
     source: source.id,
     what: found.what,
@@ -121,8 +125,10 @@ function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
     verdict: found.verdict,
     evidence: [
       ...(found.evidence ?? []),
+      // A sample scaled up from complete walks on APFS inherits their caveat.
       ...(found.bytes === undefined &&
-      measurement.precision === "upper-bound" &&
+      (measurement.precision === "upper-bound" ||
+        (measurement.precision === "estimate" && found.sample !== undefined)) &&
       completePrecision() === "upper-bound"
         ? ["APFS clones share blocks, so deleting it may free less than this."]
         : []),
@@ -137,8 +143,10 @@ function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
     // oxlint-disable-next-line unicorn/no-thenable
     ...(found.then === undefined ? {} : { then: shellCommand(found.then) }),
     lastUsed: found.lastUsed ? found.lastUsed.toISOString() : null,
-    ...(found.checkedAt === undefined ? {} : { checkedAt: found.checkedAt.toISOString() }),
+    ...(checkedAt === undefined ? {} : { checkedAt: checkedAt.toISOString() }),
   };
+  if (found.checkedAt === undefined && found.unchangedSince !== undefined) standing.add(entry);
+  return entry;
 }
 
 const LATE = Symbol("late");
@@ -436,7 +444,14 @@ export async function runSourcesWithOutcome(
         walked = true;
         arrived();
       };
-      const records = (): Recorded[] => (cache && !refresh ? cache.records(source.id) : []);
+      // Only records of places this run covers stand in for it, such as worktrees under its roots.
+      let scope: ((entry: Entry) => boolean) | undefined;
+      const inScope = (recorded: Recorded | undefined) =>
+        recorded !== undefined && (scope ??= source.scope?.(ctx) ?? (() => true))(recorded.entry)
+          ? recorded
+          : undefined;
+      const records = (): Recorded[] =>
+        cache && !refresh ? cache.records(source.id).filter((r) => inScope(r)) : [];
       try {
         let sourceTimedOut = false;
         let found: readonly Found[] | undefined;
@@ -448,8 +463,8 @@ export async function runSourcesWithOutcome(
           ...(cache && !refresh
             ? {
                 records: {
-                  last: (key) => cache.record(`${source.id}:${key}`),
-                  all: () => cache.records(source.id),
+                  last: (key) => inScope(cache.record(`${source.id}:${key}`)),
+                  all: records,
                 },
               }
             : {}),
@@ -518,7 +533,7 @@ export async function runSourcesWithOutcome(
     for (const entry of result.entries) {
       const { checkedAt, ...base } = entry;
       const at = checkedAt === undefined ? undefined : new Date(checkedAt);
-      entries.push(at === undefined ? entry : dated(base, at, now));
+      entries.push(at === undefined || standing.has(entry) ? entry : dated(base, at, now));
       // An entry whatfrees couldn't decide says nothing worth showing later.
       if (entry.verdict === "unchecked") continue;
       const before = base.bytes.precision === "unmeasured" ? cache?.record(entry.id) : undefined;

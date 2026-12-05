@@ -43,6 +43,12 @@ const GIT_TIMEOUT_MS = 5000;
 const REV_LIST_TIMEOUT_MS = 30_000;
 /** The share of the budget discovery may take; on a warm disk it needs a small part of it. */
 const DISCOVERY_SHARE = 0.4;
+/**
+ * A `git status` the budget stopped is asked again only when the checkout's folder, index or HEAD
+ * moves, when a run gives git at least twice the time it ran for, or once this long has passed.
+ * Retrying it at the same budget would only time out again and hold back every checkout behind it.
+ */
+const SLOW_RETRY_MS = DAY;
 
 interface Context {
   platform: Platform;
@@ -60,6 +66,8 @@ interface State {
   asksGit?: boolean;
   /** The budget ran out before git answered for it. */
   outOfTime?: boolean;
+  /** `Date.now()` of the clean `git status` an earlier run got, reused because nothing moved since. */
+  cleanAt?: number;
 }
 
 export interface Assessment {
@@ -70,6 +78,8 @@ export interface Assessment {
   command: Argv;
   what: string;
   lastUsed: Date | null;
+  /** When the clean `git status` a `safe` verdict rests on ran, in an earlier run. */
+  checkedAt?: Date;
 }
 
 /** How long ago `ms` was, such as `3 days`. */
@@ -92,7 +102,10 @@ function stashes(common: string): Map<string, number> {
 
 type Gate = ReturnType<typeof limiter>;
 
-class GitBudgetSpent extends Error {}
+class GitBudgetSpent extends Error {
+  /** How long git ran before the budget stopped it; 0 when it never started. */
+  ranMs = 0;
+}
 
 /**
  * Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`.
@@ -114,6 +127,7 @@ function git(
     const remaining = until - performance.now();
     const budgetLimited = remaining <= timeoutMs;
     const left = Math.floor(Math.min(timeoutMs, remaining));
+    const began = performance.now();
     try {
       if (left <= 0) throw new GitBudgetSpent();
       return await run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
@@ -127,7 +141,9 @@ function git(
     } catch (error) {
       if (error instanceof GitBudgetSpent || (budgetLimited && error instanceof ProcessTimeout)) {
         ctx.reportTimeout?.();
-        throw new GitBudgetSpent("the budget ran out");
+        const spent = new GitBudgetSpent("the budget ran out");
+        if (error instanceof ProcessTimeout) spent.ranMs = performance.now() - began;
+        throw spent;
       }
       throw error;
     }
@@ -307,6 +323,10 @@ interface Status {
   verdict?: Verdict;
   evidence: string[];
   outOfTime?: boolean;
+  /** How long git ran before the budget stopped it. */
+  ranMs?: number;
+  /** `Date.now()` of the clean answer, when it came from an earlier run. */
+  cleanAt?: number;
 }
 
 /** A `git status` answer kept for the next runs, valid while the checkout's stamp holds. */
@@ -318,6 +338,16 @@ interface KeptStatus {
 }
 
 const statusKey = (path: string) => `worktrees:status:${path}`;
+
+/** A `git status` the budget stopped, kept under the checkout's stamp. */
+interface SlowStatus {
+  /** `Date.now()` when it was stopped. */
+  at: number;
+  /** How long it had run. */
+  ranMs: number;
+}
+
+const slowKey = (path: string) => `worktrees:slow-status:${path}`;
 
 async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Promise<Status> {
   const path = seen.place.path;
@@ -370,6 +400,7 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
   } catch (error) {
     result.verdict = "unchecked";
     result.outOfTime = ranOut(error);
+    if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
     result.evidence.push(
       error instanceof GitBudgetSpent
         ? `The budget ran out before ${operation} answered.`
@@ -462,6 +493,7 @@ async function assess(
   });
 
   const deadline = options.gitDeadline ?? Infinity;
+  const window = deadline - performance.now();
   // Places never checked first, then the biggest: git's gate is first come, first served, so when
   // the budget runs out what's left has a record to show and frees least.
   const sizeOf = options.sizeOf ?? (() => 0);
@@ -477,10 +509,25 @@ async function assess(
       statuses.set(
         state,
         Promise.resolve({
-          ...(hit.verdict === undefined ? {} : { verdict: hit.verdict }),
+          ...(hit.verdict === undefined ? { cleanAt: hit.at } : { verdict: hit.verdict }),
           evidence: [
             ...hit.evidence,
             `git status ${hit.verdict === undefined ? "was clean" : "said so"} ${ago(hit.at, now)}; its folder, index and HEAD haven't changed since.`,
+          ],
+        }),
+      );
+      return;
+    }
+    // SAFETY: this function is the only writer of facts under this key.
+    const slow = facts?.fact(slowKey(s.place.path), s.sizeStamp) as SlowStatus | undefined;
+    if (slow !== undefined && now - slow.at < SLOW_RETRY_MS && window < slow.ranMs * 2) {
+      statuses.set(
+        state,
+        Promise.resolve({
+          verdict: "unchecked",
+          evidence: [
+            `git status ran ${(slow.ranMs / 1000).toFixed(1)} s without an answer on ${new Date(slow.at).toISOString()}, and its folder, index and HEAD haven't changed since; scans retry it with twice that time or after a day.`,
+            `whatfrees check ${s.place.path} runs it again without a budget.`,
           ],
         }),
       );
@@ -493,6 +540,11 @@ async function assess(
           evidence: answer.evidence,
           at: Date.now(),
         } satisfies KeptStatus);
+      else if (answer.ranMs !== undefined)
+        facts?.setFact(slowKey(s.place.path), s.sizeStamp, {
+          at: Date.now(),
+          ranMs: Math.round(answer.ranMs),
+        } satisfies SlowStatus);
       return answer;
     });
     statuses.set(state, asked);
@@ -516,9 +568,10 @@ async function assess(
     if (s.verdict !== undefined) continue;
     if (answer.verdict !== undefined) s.verdict = answer.verdict;
     if (answer.outOfTime) s.outOfTime = true;
+    if (answer.cleanAt !== undefined) s.cleanAt = answer.cleanAt;
     s.evidence.push(...answer.evidence);
   }
-  return states.map(({ seen: s, evidence, verdict, outOfTime }) => {
+  return states.map(({ seen: s, evidence, verdict, outOfTime, cleanAt }) => {
     const { place, git, gitIssue, touched } = s;
     const thread = threads?.get(place.path);
     if (place.kind === "leftover") {
@@ -549,9 +602,15 @@ async function assess(
       verdict = "ask";
       evidence.push("git has it locked, so someone asked to keep it.");
     }
+    const checkedAt =
+      verdict === undefined && cleanAt !== undefined ? new Date(cleanAt) : undefined;
     if (verdict === undefined) {
       verdict = "safe";
-      evidence.push(`Clean, pushed and untouched for ${age(touched, now)}.`);
+      evidence.push(
+        checkedAt === undefined
+          ? `Clean, pushed and untouched for ${age(touched, now)}.`
+          : `Pushed and untouched for ${age(touched, now)}, and clean when git status last ran; whatfrees check runs it again right before a delete.`,
+      );
     }
     return {
       verdict,
@@ -560,6 +619,7 @@ async function assess(
       command: commandFor(place, git, verdict),
       what: describe(s),
       lastUsed: touched > 0 ? new Date(touched) : null,
+      ...(checkedAt === undefined ? {} : { checkedAt }),
     };
   });
 }
@@ -580,6 +640,13 @@ export const worktrees = defineSource({
     "Worktrees of T3 Code, Claude Code, Codex, Conductor, Cursor and --root, what agents leave next to them, and T3 Code's database.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => ctx.roots.length > 0 || agentRoots(ctx, []).length > 0,
+  // A run with other `--root`s shows no records of places under the earlier ones.
+  scope(ctx) {
+    const dirs = agentRoots(ctx, ctx.roots).map(({ dir }) => dir + sep);
+    return (entry) =>
+      entry.id === "worktrees:t3-database" ||
+      (entry.path !== undefined && dirs.some((dir) => entry.path!.startsWith(dir)));
+  },
   async entries(ctx: SourceContext): Promise<Found[]> {
     const start = performance.now();
     const end = ctx.deadline ?? Infinity;
@@ -644,6 +711,7 @@ export const worktrees = defineSource({
           command: a.command,
           lastUsed: a.lastUsed,
           stamp: s.sizeStamp,
+          ...(a.checkedAt === undefined ? {} : { unchangedSince: a.checkedAt }),
         };
       });
     for (const place of unread) {

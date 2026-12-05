@@ -62,7 +62,9 @@ Each run keeps what it reported for each place, with the time of the check. The 
 
 A source still working past the budget is let go 0.4 s after it, and reports what it found with the sizes it had, or its records.
 
-`whatfrees check` never reads a record or a cached `git status`. A tracked file rewritten in place moves no stamp a scan watches, so a scan can still show the checkout as clean; `check` runs `git status` again and catches it.
+A clean `git status` is reused while the checkout's folder, index and `HEAD` hold, so a scan's `safe` means clean when `git status` last ran, and `checkedAt` dates that run. `whatfrees check` never reads a record or a cached `git status`. A tracked file rewritten in place moves no stamp a scan watches, so a scan can still show the checkout as clean; `check` runs `git status` again and catches it.
+
+A `git status` the budget stopped is kept with its date and the time it ran. Scans don't ask it again until the checkout's folder, index or `HEAD` moves, a run gives git twice that time, or a day passes; until then the checkout is `unchecked`, and its evidence names `whatfrees check <path>`.
 
 ## Partial results
 

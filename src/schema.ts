@@ -66,9 +66,10 @@ export interface Entry {
   /** ISO 8601 time it was last used, or null when unknown. */
   lastUsed: string | null;
   /**
-   * ISO 8601 time of the check the verdict rests on, when an earlier run made it because the
-   * budget ran out before whatfrees checked again. The evidence dates it.
-   * `whatfrees check` never reuses a check.
+   * ISO 8601 time of the check the verdict rests on, when an earlier run made it: because the
+   * budget ran out before whatfrees checked again (a `safe` record then comes out `ask`), or
+   * because a worktree's clean `git status` still holds, so `safe` means clean when it last ran.
+   * The evidence dates it. `whatfrees check` never reuses a check.
    */
   checkedAt?: string;
 }
