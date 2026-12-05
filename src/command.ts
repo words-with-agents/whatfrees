@@ -68,9 +68,9 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "env ANDROID_AVD_HOME=<path> avdmanager delete avd -n <name>",
   "ollama rm <name>",
   "whatfrees check <path>",
-  // A verdict built from an earlier run's git facts is re-checked right before the deletion.
-  "whatfrees check <target> && git -C <path> worktree remove <target>",
-  "whatfrees check <target> && rm -rf -- <target>",
+  "whatfrees check --require=safe <target> && git -C <path> worktree remove <target>",
+  "whatfrees check --require=safe <target> && rm -rf -- <target>",
+  "whatfrees check --require=orphan <target> && rm -rf -- <target>",
 ];
 
 const patterns = ALLOWED_COMMANDS.map((pattern) => pattern.split(" "));

@@ -2,11 +2,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +44,24 @@ describe("the packed package", () => {
     // Not recursive from the root: that walks the linked node_modules.
     const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
+  });
+
+  it("rejects an orphan under a safe-only cleanup guard without changing plain check", () => {
+    const home = join(unpacked, "guard-home");
+    const worktrees = join(home, ".codex", "worktrees");
+    mkdirSync(worktrees, { recursive: true });
+    const orphan = join(worktrees, "old.log");
+    writeFileSync(orphan, "keep this");
+    const old = Date.now() / 1000 - 40 * 24 * 60 * 60;
+    utimesSync(orphan, old, old);
+    const bin = join(unpacked, "package/dist/cli.mjs");
+    const env = emptyMachine(home);
+    const check = (...flags: string[]) =>
+      spawnSync(process.execPath, [bin, "check", ...flags, orphan], { encoding: "utf8", env });
+    expect(check().status).toBe(0);
+    expect(check("--require=orphan").status).toBe(0);
+    expect(check("--require=safe").status).toBe(1);
+    expect(readFileSync(orphan, "utf8")).toBe("keep this");
   });
 
   it("deletes, moves and writes nothing it reports on", async () => {

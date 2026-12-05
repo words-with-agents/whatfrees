@@ -30,8 +30,8 @@ export interface Bytes {
   shared: number;
   precision: Precision;
   /**
-   * ISO 8601 time of the earlier walk a `cached` size, or a `lower-bound` it was cut at, comes
-   * from. whatfrees walks a place again when the stamps it keeps for it change (its folder and the
+   * ISO 8601 time of the earlier walk a `cached` size or reused bound comes from.
+   * whatfrees walks a place again when the stamps it keeps for it change (its folder and the
    * folders in it, git index and HEAD, pnpm's `.modules.yaml`), and a folder with no git stamp
    * after a day; a change deeper inside can go unseen until then. `--exact` walks everything again.
    */

@@ -118,6 +118,7 @@ describe("the allow-list", () => {
       shellCommand([
         "whatfrees",
         "check",
+        "--require=safe",
         path,
         "&&",
         "git",
@@ -127,12 +128,18 @@ describe("the allow-list", () => {
         "remove",
         path,
       ]),
-    ).toBe(`whatfrees check ${quote(path)} && git -C /repo worktree remove ${quote(path)}`);
-    expect(shellCommand(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/a"])).toBe(
-      "whatfrees check /a && rm -rf -- /a",
+    ).toBe(
+      `whatfrees check --require=safe ${quote(path)} && git -C /repo worktree remove ${quote(path)}`,
     );
-    expect(isAllowed(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/b"])).toBe(false);
-    expect(isAllowed(["whatfrees", "check", "/a", ";", "rm", "-rf", "--", "/a"])).toBe(false);
+    for (const verdict of ["safe", "orphan"]) {
+      const guard = ["whatfrees", "check", `--require=${verdict}`, "/a"] as const;
+      expect(shellCommand([...guard, "&&", "rm", "-rf", "--", "/a"])).toBe(
+        `whatfrees check --require=${verdict} /a && rm -rf -- /a`,
+      );
+      expect(isAllowed([...guard, "&&", "rm", "-rf", "--", "/b"])).toBe(false);
+      expect(isAllowed([...guard, ";", "rm", "-rf", "--", "/a"])).toBe(false);
+    }
+    expect(isAllowed(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/a"])).toBe(false);
     expect(isAllowed(["docker", "volume", "rm", "&&"])).toBe(true);
     expect(shellCommand(["docker", "volume", "rm", "&&"])).toBe("docker volume rm '&&'");
   });

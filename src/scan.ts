@@ -101,7 +101,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     const longer = Math.max(10, (options.budget ?? DEFAULT_BUDGET) * 2);
     next.push({
       command: `whatfrees --budget ${longer}`,
-      reason: "the budget ran out, so some sizes are lower bounds or missing",
+      reason: "the budget ran out, so some entries or sizes may be incomplete or missing",
     });
   }
   const hidden = run.entries.length - shown.length;

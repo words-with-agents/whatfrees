@@ -61,10 +61,6 @@ export interface Seen {
   isDirectory: boolean;
   /** Changes when its size may have: its folder, index, HEAD and pnpm's `.modules.yaml`. */
   sizeStamp: string;
-  /** Changes when `git status` may say something else: HEAD, index, top folder. */
-  statusStamp?: string;
-  /** `statusStamp` plus what moves the remotes and stashes of its repository. */
-  gitStamp?: string;
 }
 
 export interface Discovery {
@@ -302,25 +298,18 @@ export function see(place: Place): Seen {
       sizeStamp: `checkout:${own}:${stampOf(join(place.path, ".git"))}`,
     };
   const index = stampOf(join(read.gitdir, "index"));
-  const files = ["HEAD", "logs/HEAD"].map((file) => stampOf(join(read.gitdir, file)));
   const touched = Math.max(
     st?.mtimeMs ?? 0,
     ...["index", "HEAD", "logs/HEAD"].map((file) => mtime(join(read.gitdir, file))),
   );
   const modules = stampOf(join(place.path, "node_modules", ".modules.yaml"));
-  const repository = ["FETCH_HEAD", "packed-refs", "logs/refs/stash", "refs/remotes"].map((file) =>
-    stampOf(join(read.common, file)),
-  );
   const head = `${read.head}:${read.headId ?? "-"}:${read.locked}`;
-  const statusStamp = [own, index, head, ...files].join("|");
   return {
     place,
     git: read,
     touched,
     isDirectory,
     sizeStamp: `checkout:${own}:${index}:${head}:${modules}`,
-    statusStamp,
-    gitStamp: [statusStamp, ...repository].join("|"),
   };
 }
 
@@ -350,16 +339,14 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
 }
 
 /**
- * The sidecars SQLite keeps next to a database. A database with none is read as immutable, which
- * can create nothing. One in WAL mode with both `-wal` and `-shm` is read with `mode=ro`, which
- * uses the existing files and creates none. Anything else is left unread.
+ * Immutable reads don't write sidecars. Leave the thread state unknown when a WAL or rollback
+ * journal could contain newer state; even a read-only WAL connection can write to `-shm`.
  */
 function databaseUri(file: string): URL | undefined {
-  const has = (suffix: string) => lstat(file + suffix) !== undefined;
+  if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix) !== undefined))
+    return undefined;
   const uri = pathToFileURL(file);
-  if (!has("-wal") && !has("-shm") && !has("-journal")) uri.searchParams.set("immutable", "1");
-  else if (has("-wal") && has("-shm") && !has("-journal")) uri.searchParams.set("mode", "ro");
-  else return undefined;
+  uri.searchParams.set("immutable", "1");
   return uri;
 }
 
@@ -394,7 +381,7 @@ export async function t3Threads(file: string): Promise<Map<string, Thread> | und
     } finally {
       db.close();
     }
-    return threads;
+    return databaseUri(file) === undefined ? undefined : threads;
   } catch {
     // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
     return undefined;

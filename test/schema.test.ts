@@ -48,6 +48,7 @@ const owners = defineSource({
       command: [
         "whatfrees",
         "check",
+        "--require=safe",
         "/home/me/.t3/worktrees/whatfrees/feat-x",
         "&&",
         "git",

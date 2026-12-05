@@ -102,11 +102,11 @@ function matchesLeaf(bytes: Bytes, stat: Stats): boolean {
   );
 }
 
-/** An earlier size, as `cached` when that walk read the whole tree, `lower-bound` when it was cut. */
+/** An earlier size keeps its bound, or becomes `cached` if it was exact. */
 function reused({ bytes, measuredAt }: Sized, precision?: "exact"): Bytes {
   return {
     ...bytes,
-    precision: precision ?? (bytes.precision === "exact" ? "cached" : "lower-bound"),
+    precision: precision ?? (bytes.precision === "exact" ? "cached" : bytes.precision),
     measuredAt: new Date(measuredAt).toISOString(),
   };
 }
@@ -270,14 +270,23 @@ export async function runSourcesWithOutcome(
         arrived();
       };
       try {
+        let discoveryTimedOut = false;
+        const sourceCtx: SourceContext = {
+          ...ctx,
+          reportTimeout: () => {
+            discoveryTimedOut = true;
+          },
+        };
         const found = await untilAborted(
           (async () => {
-            if (!(await source.detect(ctx)) || ctx.signal.aborted) return [];
-            return await source.entries(ctx);
+            if (!(await source.detect(sourceCtx))) return [];
+            if (sourceCtx.signal.aborted) throw new BudgetSpent();
+            return await source.entries(sourceCtx);
           })(),
           controller.signal,
         );
-        return await sized(source, found, pool, options, walk);
+        const result = await sized(source, found, pool, options, walk);
+        return { entries: result.entries, timedOut: discoveryTimedOut || result.timedOut };
       } catch (error) {
         skipped.push(
           error instanceof BudgetSpent

@@ -198,6 +198,7 @@ export function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
               ),
             )
           : paths.map((path) => openRoot(resolve(path), lstatOrError(resolve(path))));
+      signal?.throwIfAborted();
       const first = roots.length;
       const { promise, resolve: settle, reject } = Promise.withResolvers<void>();
       const job: Job = {

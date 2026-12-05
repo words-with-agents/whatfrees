@@ -53,18 +53,8 @@ interface State {
   seen: Seen;
   evidence: string[];
   verdict?: Verdict;
-  /** Waits for git: not live, and no earlier run's answer still holds. */
+  /** Waits for fresh git checks because liveness didn't decide it. */
   asksGit?: boolean;
-  /** `Date.now()` when git status answered, in this run or an earlier one. */
-  statusAt?: number;
-}
-
-/** What git said about a place, kept while its `gitStamp` holds. */
-interface GitFacts {
-  verdict?: Verdict;
-  evidence: string[];
-  /** `Date.now()` when git answered. */
-  at: number;
 }
 
 export interface Assessment {
@@ -225,17 +215,15 @@ async function markUnpushed(
   }
 }
 
-/** What `git status` said about a checkout, kept while its `statusStamp` holds. */
+/** What a fresh `git status` and the checkout's index say. */
 interface Status {
   verdict?: Verdict;
   evidence: string[];
-  /** `Date.now()` when git answered. */
-  at: number;
 }
 
 async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Promise<Status> {
   const path = seen.place.path;
-  const result: Status = { evidence: [], at: Date.now() };
+  const result: Status = { evidence: [] };
   let operation = "git status";
   try {
     const out = await git(
@@ -305,17 +293,27 @@ function describe(seen: Seen): string {
 }
 
 /**
- * The command for a verdict. A deletable verdict may rest on what git said in an earlier run, so
- * its command re-checks the path first and stops unless it is still deletable.
+ * A removal command stops unless the path still has the verdict it was issued for.
  */
 function commandFor(place: Place, git: Git | undefined, verdict: Verdict): Argv {
-  const check = ["whatfrees", "check", place.path] as const;
+  const check = ["whatfrees", "check"] as const;
   if (verdict === "safe" && place.kind === "worktree" && git !== undefined)
     // No --force; Git can still refuse a worktree that gained ignored files since.
-    return [...check, "&&", "git", "-C", git.main, "worktree", "remove", place.path];
+    return [
+      ...check,
+      "--require=safe",
+      place.path,
+      "&&",
+      "git",
+      "-C",
+      git.main,
+      "worktree",
+      "remove",
+      place.path,
+    ];
   if (verdict === "safe" || verdict === "orphan")
-    return [...check, "&&", "rm", "-rf", "--", place.path];
-  return check;
+    return [...check, `--require=${verdict}`, place.path, "&&", "rm", "-rf", "--", place.path];
+  return [...check, place.path];
 }
 
 interface AssessOptions {
@@ -328,16 +326,11 @@ interface AssessOptions {
   facts?: Facts;
 }
 
-const factKey = (path: string) => `worktrees:git:${path}`;
-const statusKey = (path: string) => `worktrees:status:${path}`;
 const unpushedKey = (common: string) => `worktrees:unpushed:${common}`;
 
 /**
- * Verdicts for many places at once. Liveness comes from this run's process list and mtimes; git's
- * answers come from an earlier run while the place's git stamp holds, otherwise from one
- * `rev-list` per repository and `git status`, the slow part, where nothing cheaper decided. A
- * fetch in the repository moves the git stamp but not the status stamp, so it costs one
- * `rev-list` and no `git status`.
+ * Verdicts for many places at once. Liveness and status are fresh. Only per-HEAD reachability is
+ * reused: the index and directory stamps don't observe edits to tracked files in place.
  */
 async function assess(
   seen: readonly Seen[],
@@ -358,21 +351,7 @@ async function assess(
     } else if (now - s.touched < LIVE_MS) {
       state.verdict = "live";
       state.evidence.push(`It changed ${age(s.touched, now)} ago.`);
-    } else if (s.git !== undefined) {
-      // SAFETY: only `assess` stores facts under `factKey`, and always as GitFacts.
-      const known =
-        s.gitStamp === undefined
-          ? undefined
-          : (facts?.fact(factKey(s.place.path), s.gitStamp) as GitFacts | undefined);
-      if (known === undefined) state.asksGit = true;
-      else {
-        if (known.verdict !== undefined) state.verdict = known.verdict;
-        state.evidence.push(
-          ...known.evidence,
-          `git answered ${age(known.at, now)} ago, and its HEAD, index and remotes haven't changed since.`,
-        );
-      }
-    }
+    } else if (s.git !== undefined) state.asksGit = true;
     return state;
   });
 
@@ -398,35 +377,13 @@ async function assess(
         group
           .filter((s) => s.verdict === undefined)
           .map(async (s) => {
-            const { path } = s.seen.place;
-            const stamp = s.seen.statusStamp!;
-            // SAFETY: only `assess` stores facts under `statusKey`, and always as a Status.
-            const known = facts?.fact(statusKey(path), stamp) as Status | undefined;
-            const answer = known ?? (await status(s.seen, ctx, gate, deadline));
-            if (known === undefined && answer.verdict !== "unchecked")
-              facts?.setFact(statusKey(path), stamp, answer);
+            const answer = await status(s.seen, ctx, gate, deadline);
             if (answer.verdict !== undefined) s.verdict = answer.verdict;
             s.evidence.push(...answer.evidence);
-            s.statusAt = answer.at;
           }),
       );
     }),
   );
-  for (const s of pending) {
-    // The oldest answer dates the whole: a status kept from an earlier run is as old as it is.
-    const at = Math.min(now, s.statusAt ?? now);
-    if (s.verdict !== "unchecked" && s.seen.gitStamp !== undefined)
-      facts?.setFact(factKey(s.seen.place.path), s.seen.gitStamp, {
-        ...(s.verdict === undefined ? {} : { verdict: s.verdict }),
-        evidence: [...s.evidence],
-        at,
-      } satisfies GitFacts);
-    if (at < now)
-      s.evidence.push(
-        `git status answered ${age(at, now)} ago, and its HEAD and index haven't changed since.`,
-      );
-  }
-
   return states.map(({ seen: s, evidence, verdict }) => {
     const { place, git, gitIssue, touched } = s;
     const thread = threads?.get(place.path);
@@ -499,6 +456,7 @@ export const worktrees = defineSource({
       ),
       busyDirs(ctx.platform, ctx.signal),
     ]);
+    if (!found.complete) ctx.reportTimeout?.();
     const unread = found.places.filter((place) => !found.seen.has(place.path));
     const now = performance.now();
     // git gets half of what's left; the walker sizes entries in the rest.

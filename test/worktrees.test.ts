@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -13,9 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
-import { check } from "../src/scan.ts";
+import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
@@ -148,6 +149,19 @@ async function found(): Promise<Map<string, Found>> {
 }
 
 describe("worktrees", () => {
+  it("reports a discovery timeout even before any entries are found", async () => {
+    const report = await scan({
+      sources: [{ ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, deadline: 0 }) }],
+      roots: [root],
+      exact: true,
+      cache: false,
+    });
+    expect(report.entries).toEqual([]);
+    expect(report.partial).toBe(true);
+    expect(report.next).toContainEqual(
+      expect.objectContaining({ command: "whatfrees --budget 10" }),
+    );
+  });
   it("gives each checkout and leftover its verdict, with the evidence behind it", async () => {
     const byPath = await found();
     const verdicts = Object.fromEntries(
@@ -185,9 +199,15 @@ describe("worktrees", () => {
 
   it("hands git's own remove for a safe worktree, rm for orphans and leftovers, each after a re-check, and check for the rest", async () => {
     const byPath = await found();
-    const recheck = (p: string) => ["whatfrees", "check", p, "&&"];
+    const recheck = (p: string, verdict: string) => [
+      "whatfrees",
+      "check",
+      `--require=${verdict}`,
+      p,
+      "&&",
+    ];
     expect(byPath.get(path("clean"))!.command).toEqual([
-      ...recheck(path("clean")),
+      ...recheck(path("clean"), "safe"),
       "git",
       "-C",
       repo,
@@ -196,14 +216,14 @@ describe("worktrees", () => {
       path("clean"),
     ]);
     expect(byPath.get(path("gone"))!.command).toEqual([
-      ...recheck(path("gone")),
+      ...recheck(path("gone"), "orphan"),
       "rm",
       "-rf",
       "--",
       path("gone"),
     ]);
     expect(byPath.get(join(root, "old.log"))!.command).toEqual([
-      ...recheck(join(root, "old.log")),
+      ...recheck(join(root, "old.log"), "orphan"),
       "rm",
       "-rf",
       "--",
@@ -316,7 +336,7 @@ describe("check", () => {
     expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
   });
 
-  it("reads a database T3 Code has open, WAL included, without creating or changing its files", async () => {
+  it("leaves an open WAL database and its sidecars untouched", async () => {
     const writer = new DatabaseSync(database);
     try {
       writer.exec(
@@ -324,16 +344,17 @@ describe("check", () => {
       );
       const dir = join(database, "..");
       const files = () => readdirSync(dir).sort();
-      const main = () => fingerprint(dir)["statev2.sqlite"];
+      const contents = () => files().map((name) => readFileSync(join(dir, name)));
       expect(files()).toEqual(["statev2.sqlite", "statev2.sqlite-shm", "statev2.sqlite-wal"]);
-      const before = { files: files(), main: main() };
+      const before = { files: files(), metadata: fingerprint(dir), contents: contents() };
       const result = await checkPath(path("gone"), ctx());
       expect(result.verdict).toBe("ask");
-      expect(result.evidence.join(" ")).toMatch(/"Only in WAL" is still open/);
-      expect((await checkPath(path("clean"), ctx())).verdict).toBe("safe");
+      expect({ files: files(), metadata: fingerprint(dir), contents: contents() }).toEqual(before);
+      expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/);
+      expect((await checkPath(path("clean"), ctx())).verdict).toBe("ask");
       const listed = await worktrees.entries(ctx());
       expect(listed.find((e) => e.path === path("gone"))!.verdict).toBe("ask");
-      expect({ files: files(), main: main() }).toEqual(before);
+      expect({ files: files(), metadata: fingerprint(dir), contents: contents() }).toEqual(before);
       writer.exec("delete from projection_threads where thread_id = 'd'");
     } finally {
       writer.close();
@@ -383,8 +404,11 @@ describe("earlier runs", () => {
     return run.entries.find((e) => e.path === sized)!;
   };
 
-  beforeAll(async () => {
+  beforeEach(() => {
     cacheHome = mkdtempSync(join(base, "cache-"));
+  });
+
+  beforeAll(async () => {
     await worktree("sized");
     writeFileSync(join(sized, "big.bin"), Buffer.alloc(256 * 1024, 1));
     await git(sized, "add", "big.bin");
@@ -393,7 +417,19 @@ describe("earlier runs", () => {
     age(sized, 3, gitdir("sized"));
   });
 
-  it("reuses a size and git's answer while the stamps hold, and measures again when one moves", async () => {
+  it("notices a tracked file edited in place on a warm scan", async () => {
+    expect((await entry()).verdict).toBe("safe");
+    const tracked = join(sized, "big.bin");
+    const original = readFileSync(tracked);
+    try {
+      writeFileSync(tracked, Buffer.alloc(original.length + 1, 2));
+      expect((await entry()).verdict).toBe("unsaved");
+    } finally {
+      writeFileSync(tracked, original);
+    }
+  });
+
+  it("reuses a size while its stamp holds and measures again when it moves", async () => {
     const first = await entry();
     expect(first.verdict).toBe("safe");
     expect(first.bytes.precision).toBe("exact");
@@ -403,7 +439,6 @@ describe("earlier runs", () => {
       precision: "cached",
       measuredAt: expect.any(String),
     });
-    expect(second.evidence.join(" ")).toMatch(/git answered .* ago/);
 
     // A new file changes the folder's mtime; set it back to days ago so it stays out of `live`.
     writeFileSync(join(sized, "more.bin"), Buffer.alloc(512 * 1024, 1));
@@ -412,14 +447,13 @@ describe("earlier runs", () => {
     expect(third.bytes.precision).toBe("exact");
     expect(third.bytes.frees - first.bytes.frees).toBeGreaterThanOrEqual(512 * 1024);
     expect(third.verdict).toBe("unsaved");
-    expect(third.evidence.join(" ")).not.toMatch(/git answered/);
     rmSync(join(sized, "more.bin"));
     age(sized, 3, gitdir("sized"));
   });
 
-  it("asks the remotes again after a fetch, but keeps git status while HEAD and index hold", async () => {
+  it("asks the remotes again after a fetch", async () => {
     await entry();
-    expect((await entry()).evidence.join(" ")).toMatch(/git answered .* ago/);
+    expect((await entry()).verdict).toBe("safe");
     const remote = (await git(repo, "rev-parse", "refs/remotes/origin/sized")).trim();
     // A fetch --prune that drops the branch rewrites FETCH_HEAD.
     await git(repo, "update-ref", "-d", "refs/remotes/origin/sized");
@@ -432,8 +466,6 @@ describe("earlier runs", () => {
       writeFileSync(join(repo, ".git", "FETCH_HEAD"), "\n");
       const fetched = await entry();
       expect(fetched.verdict).toBe("safe");
-      expect(fetched.evidence.join(" ")).toMatch(/git status answered .* ago/);
-      expect(fetched.evidence.join(" ")).not.toMatch(/git answered/);
     } finally {
       await git(repo, "update-ref", "refs/remotes/origin/sized", remote);
     }
@@ -505,15 +537,21 @@ describe("pnpm store", () => {
     expect(list[1]!.evidence?.join(" ")).toMatch(/pnpm 10\b/);
     expect(list[2]!.evidence?.join(" ")).toMatch(/pnpm 11 and 12/);
 
-    const run = await runSources([pnpmStore], {
-      budgetMs: Infinity,
-      platform: ctx().platform,
-      home,
-      env: { XDG_DATA_HOME: data, npm_config_store_dir: configured },
-    });
-    const bytes = run.entries.find((entry) => entry.id === `pnpm-store:${paths[0]}`)!.bytes;
+    const storeCache = await openCache(join(base, "store-sizes"));
+    const scanStores = () =>
+      runSources([pnpmStore], {
+        budgetMs: Infinity,
+        platform: ctx().platform,
+        home,
+        env: { XDG_DATA_HOME: data, npm_config_store_dir: configured },
+        cache: storeCache,
+      });
+    const measured = (run: Awaited<ReturnType<typeof scanStores>>) =>
+      run.entries.find((entry) => entry.id === `pnpm-store:${paths[0]}`)!.bytes;
+    const bytes = measured(await scanStores());
     expect(bytes).toMatchObject({ precision: "upper-bound", shared: 0 });
     expect(bytes.frees).toBeGreaterThanOrEqual(64 * 1024);
+    expect(measured(await scanStores())).toEqual({ ...bytes, measuredAt: expect.any(String) });
   });
 
   it("detects nothing without a store", async () => {

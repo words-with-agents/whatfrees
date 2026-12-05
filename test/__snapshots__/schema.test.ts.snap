@@ -59,7 +59,7 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
         "precision": "cached",
         "shared": 734003200,
       },
-      "command": "whatfrees check /home/me/.t3/worktrees/whatfrees/feat-x && git -C /home/me/whatfrees worktree remove /home/me/.t3/worktrees/whatfrees/feat-x",
+      "command": "whatfrees check --require=safe /home/me/.t3/worktrees/whatfrees/feat-x && git -C /home/me/whatfrees worktree remove /home/me/.t3/worktrees/whatfrees/feat-x",
       "evidence": [
         "Clean, pushed and untouched for 3 days.",
       ],

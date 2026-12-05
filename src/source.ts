@@ -21,6 +21,8 @@ export interface SourceContext {
   signal: AbortSignal;
   /** `performance.now()` when `signal` aborts; Infinity when it never does. */
   deadline?: number;
+  /** Marks the report partial when the source returns after doing only part of its discovery. */
+  reportTimeout?: () => void;
   /** Undefined with the cache off: `--no-cache` and `--exact` ask everything again. */
   facts?: Facts;
 }
