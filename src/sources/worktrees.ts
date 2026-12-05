@@ -358,7 +358,7 @@ function describe(seen: Seen): string {
 function commandFor(place: Place, git: Git | undefined, verdict: Verdict): Argv {
   const check = ["whatfrees", "check"] as const;
   if (verdict === "safe" && place.kind === "worktree" && git !== undefined)
-    // No --force; Git can still refuse a worktree that gained ignored files since.
+    // No --force; Git can still refuse a worktree that gained tracked changes or untracked files.
     return [
       ...check,
       "--require=safe",
@@ -459,7 +459,8 @@ async function assess(
     } else if (isT3(place) && threads === undefined) {
       evidence.push("Its T3 Code thread state couldn't be verified.");
       if (verdict === undefined || verdict === "orphan") verdict = "ask";
-    }
+    } else if (isT3(place) && place.kind !== "leftover" && verdict !== "live")
+      evidence.push("No T3 Code thread names it, so git alone decides.");
     if (verdict === undefined && git?.locked) {
       verdict = "ask";
       evidence.push("git has it locked, so someone asked to keep it.");
