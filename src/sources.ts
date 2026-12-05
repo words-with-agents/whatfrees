@@ -4,7 +4,10 @@ import { runSourcesWithOutcome } from "./source-runner.ts";
 import type { Cache } from "./cache.ts";
 import type { Entry, Skipped } from "./schema.ts";
 import type { Platform, Source } from "./source.ts";
+import { devToolSources } from "./sources/dev-tools.ts";
 import { docker } from "./sources/docker.ts";
+import { modelSources } from "./sources/models.ts";
+import { packageManagerSources } from "./sources/package-managers.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
 import { worktrees } from "./sources/worktrees.ts";
 
@@ -20,7 +23,14 @@ export {
 } from "./source.ts";
 
 /** The sources `whatfrees` runs by default. */
-export const sources: readonly Source[] = [worktrees, pnpmStore, docker];
+export const sources: readonly Source[] = [
+  worktrees,
+  pnpmStore,
+  docker,
+  ...packageManagerSources(),
+  ...devToolSources(),
+  ...modelSources(),
+];
 
 export interface RunOptions {
   /** Milliseconds for the whole run; Infinity walks every tree to the end. */
@@ -30,7 +40,9 @@ export interface RunOptions {
   env: Readonly<Record<string, string | undefined>>;
   roots?: readonly string[];
   cache?: Cache;
-  /** Walker threads per source. */
+  /** Reuse nothing from `cache`, but keep what this run measures in it, as `--exact` does. */
+  refresh?: boolean;
+  /** Walker threads, shared by every source in the run. */
   workers?: number;
 }
 

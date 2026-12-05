@@ -33,6 +33,33 @@ const owners = defineSource({
       then: ["pnpm", "store", "prune"],
     },
     {
+      key: "done-worktree",
+      what: "T3 Code worktree of whatfrees on feat/x",
+      path: "/home/me/.t3/worktrees/whatfrees/feat-x",
+      bytes: {
+        frees: 300 * MB,
+        apparent: 1000 * MB,
+        shared: 700 * MB,
+        precision: "exact",
+        measuredAt: "2026-12-04T09:00:00.000Z",
+      },
+      verdict: "safe",
+      evidence: ["Clean, pushed and untouched for 3 days."],
+      command: [
+        "whatfrees",
+        "check",
+        "--require=safe",
+        "/home/me/.t3/worktrees/whatfrees/feat-x",
+        "&&",
+        "git",
+        "-C",
+        "/home/me/whatfrees",
+        "worktree",
+        "remove",
+        "/home/me/.t3/worktrees/whatfrees/feat-x",
+      ],
+    },
+    {
       key: "pg-data",
       what: "Docker volume pg-data",
       bytes: { frees: 200 * MB, apparent: 200 * MB, shared: 0, precision: "owner" },
@@ -51,7 +78,7 @@ const owners = defineSource({
 });
 
 it("keeps the shape of whatfrees/report@1", async () => {
-  const report: Report = await scan({ sources: [owners], cache: false, min: 50 * MB });
+  const report: Report = await scan({ sources: [owners], cache: false, min: 50 * MB, exact: true });
   expect(report.schema).toBe(REPORT_SCHEMA);
   expect(report.disk.length).toBeGreaterThan(0);
   const stable = {

@@ -16,6 +16,16 @@
       "ruleId": "design-system/no-unknown-classes",
       "file": "docs/app/components/content/WhatfreesHero.vue",
       "reason": "docs-content is a hook class the docs theme styles from a stylesheet Doctor does not read"
+    },
+    {
+      "ruleId": "vite/worker/no-dynamic-worker-url",
+      "file": "src/sources/agent-roots.ts",
+      "reason": "discovery spawns its own module in Node worker threads; tsdown keeps the module unbundled, and Vite never bundles it"
+    },
+    {
+      "ruleId": "vite/worker/require-worker-url-pattern",
+      "file": "src/sources/agent-roots.ts",
+      "reason": "discovery spawns its own module in Node worker threads; tsdown keeps the module unbundled, and Vite never bundles it"
     }
   ]
 }

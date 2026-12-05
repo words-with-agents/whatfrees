@@ -2,11 +2,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +44,24 @@ describe("the packed package", () => {
     // Not recursive from the root: that walks the linked node_modules.
     const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
+  });
+
+  it("rejects an orphan under a safe-only cleanup guard without changing plain check", () => {
+    const home = join(unpacked, "guard-home");
+    const worktrees = join(home, ".codex", "worktrees");
+    mkdirSync(worktrees, { recursive: true });
+    const orphan = join(worktrees, "old.log");
+    writeFileSync(orphan, "keep this");
+    const old = Date.now() / 1000 - 40 * 24 * 60 * 60;
+    utimesSync(orphan, old, old);
+    const bin = join(unpacked, "package/dist/cli.mjs");
+    const env = emptyMachine(home);
+    const check = (...flags: string[]) =>
+      spawnSync(process.execPath, [bin, "check", ...flags, orphan], { encoding: "utf8", env });
+    expect(check().status).toBe(0);
+    expect(check("--require=orphan").status).toBe(0);
+    expect(check("--require=safe").status).toBe(1);
+    expect(readFileSync(orphan, "utf8")).toBe("keep this");
   });
 
   it("deletes, moves and writes nothing it reports on", async () => {
@@ -87,13 +107,19 @@ describe("the packed package", () => {
         const leaves = [exampleSource(join(disk.home, ".cache/tool"))];
         const exact = await lib.scan({ sources: leaves, exact: true });
         expect(exact.entries).toHaveLength(1);
-        expect(existsSync(cacheFile)).toBe(false);
-
-        const cold = await lib.scan({ sources: leaves });
-        expect(cold.entries[0]).toEqual(exact.entries[0]);
+        expect(exact.entries[0]!.cached).toBeUndefined();
+        expect(exact.entries[0]!.bytes.measuredAt).toBeUndefined();
+        // --exact reads nothing from the cache, but keeps what it measured for the next run.
         expect(existsSync(cacheFile)).toBe(true);
         const warm = await lib.scan({ sources: leaves });
-        expect(warm.entries[0]).toEqual({ ...cold.entries[0], cached: true });
+        const {
+          cached,
+          bytes: { measuredAt, ...bytes },
+          ...entry
+        } = warm.entries[0]!;
+        expect({ ...entry, bytes }).toEqual(exact.entries[0]);
+        expect(cached).toBe(true);
+        expect(measuredAt).toBeTypeOf("string");
         await lib.check(join(disk.leftovers, "live-repo"));
       } finally {
         if (previous === undefined) delete process.env.XDG_CACHE_HOME;

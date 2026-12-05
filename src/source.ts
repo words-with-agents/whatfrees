@@ -5,6 +5,12 @@ import type { Bytes, Verdict } from "./schema.ts";
 
 export type Platform = "linux" | "darwin";
 
+/** What a source learned in an earlier run, valid while the stamp it was stored under holds. */
+export interface Facts {
+  fact(key: string, stamp: string): unknown;
+  setFact(key: string, stamp: string, value: unknown): void;
+}
+
 export interface SourceContext {
   platform: Platform;
   home: string;
@@ -15,6 +21,10 @@ export interface SourceContext {
   signal: AbortSignal;
   /** `performance.now()` when `signal` aborts; Infinity when it never does. */
   deadline?: number;
+  /** Marks the report partial when the source returns after running out of budget. */
+  reportTimeout?: () => void;
+  /** Undefined with the cache off: `--no-cache` and `--exact` ask everything again. */
+  facts?: Facts;
 }
 
 /** One thing a source found. */
@@ -26,10 +36,22 @@ export interface Found {
   path?: string;
   /** Leave out to have whatfrees measure `path`. */
   bytes?: Bytes;
+  /**
+   * The precision of a complete walk of `path` when the command frees less (`upper-bound`) or
+   * more (`lower-bound`) than the walk counts.
+   */
+  precision?: "upper-bound" | "lower-bound";
   verdict: Verdict;
   evidence?: string[];
   /** The command that frees it, as words; whatfrees quotes them and checks the verb is allowed. */
   command: Argv;
+  /**
+   * Changes whenever the size under `path` may have, such as a folder's mtime with its git index.
+   * With one, whatfrees reuses the size an earlier run measured under the same stamp.
+   */
+  stamp?: string;
+  /** Never reuse a cached size for it. */
+  cache?: false;
   then?: Argv;
   lastUsed?: Date | null;
 }

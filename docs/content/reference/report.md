@@ -87,7 +87,7 @@ This report has two entries, cut to fit.
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | The document's version |
 | `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
-| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
+| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. Ollama models are left out: their command only inspects a manifest. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
 | `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
 | `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
 | `budget` | `{ ms, spent }` | The budget in milliseconds, `null` with `--exact`, and the time spent |
@@ -143,6 +143,7 @@ The text report hides entries that are `live`, and entries that free less than `
 | `apparent` | What it takes on disk, as `du` counts it. Always `frees + shared` |
 | `shared` | Hard-linked bytes that stay because a link outside it keeps them |
 | `precision` | How far to trust the numbers |
+| `measuredAt` | When a cached size was measured, as an ISO 8601 timestamp. Optional |
 
 ### Precision
 
@@ -151,7 +152,7 @@ The text report hides entries that are `live`, and entries that free less than `
 | `exact` | The whole tree was read |
 | `lower-bound` | The budget or an unreadable folder cut the walk short. The real number is at least this |
 | `upper-bound` | Part of it may be shared and wasn't checked. The real number is at most this |
-| `owner` | The tool that owns it reported the size, such as Docker or Ollama |
+| `owner` | The tool that owns it reported the size, such as Docker |
 | `unmeasured` | Nothing was read in time. All three numbers are `0` |
 
 The text report prints a lower bound as `≥4.2 GB`, an upper bound as `≤4.2 GB`, and an unmeasured entry as `unmeasured`.
