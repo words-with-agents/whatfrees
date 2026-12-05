@@ -134,15 +134,16 @@ function collect(roots: Root[], walked: WalkResult): void {
   }
 }
 
+export function completePrecision(): "exact" | "upper-bound" {
+  return process.platform === "darwin" ? "upper-bound" : "exact";
+}
+
 function result(root: Root): Measured {
   const precision: Precision = !root.started
     ? "unmeasured"
     : root.short || root.cut || root.pending > 0
       ? "lower-bound"
-      : process.platform === "darwin"
-        ? // APFS clones (`cp -c`, pnpm's imports) share blocks, and `stat` can't tell a clone from a file.
-          "upper-bound"
-        : "exact";
+      : completePrecision();
   const base = { path: root.path, ...(root.error === undefined ? {} : { error: root.error }) };
   if (precision === "unmeasured")
     return { ...base, frees: 0, apparent: 0, shared: 0, precision, files: 0 };

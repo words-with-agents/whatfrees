@@ -83,7 +83,7 @@ export interface Next {
 export interface Report {
   schema: typeof REPORT_SCHEMA;
   disk: Disk[];
-  /** Bytes every `safe`, `orphan` and `ask` entry frees, counted before `--min` hides any. */
+  /** Sums of `bytes.frees` by verdict before `--min`; can mix estimates and bounds. */
   totals: { safe: number; orphan: number; ask: number };
   skipped: Skipped[];
   /** True when a source timed out or some measurements are incomplete or missing. */

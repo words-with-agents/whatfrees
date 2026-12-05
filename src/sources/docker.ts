@@ -253,10 +253,12 @@ function onMac(ctx: SourceContext, items: Found[]): Found[] {
   if (ctx.platform !== "darwin") return items;
   return items.map((item) => ({
     ...item,
-    bytes: ownerBytes(item.bytes?.frees ?? 0, "upper-bound"),
+    ...(item.bytes !== undefined && item.key !== "dangling-images" && item.key !== "unused-images"
+      ? { bytes: { ...item.bytes, precision: "upper-bound" } }
+      : {}),
     evidence: [
       ...(item.evidence ?? []),
-      "On macOS the bytes are inside Docker's VM disk, which shrinks only when Docker Desktop trims it, so pruning may free less on the Mac.",
+      "On macOS Docker frees space inside its VM disk. The host may reclaim less than the VM frees, or nothing until the VM disk is trimmed.",
     ],
   }));
 }
