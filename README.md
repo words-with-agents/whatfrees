@@ -48,6 +48,18 @@ for (const entry of report.entries) {
 
 Docker recommendations target the host or context that supplied the sizes. If you change a named context's endpoint, scan again before using its commands. A Docker daemon on another machine (`tcp://`, `ssh://` or a bare `host:port`) is skipped, since its bytes aren't on this disk. When Buildx may prune another builder than the one measured, the build cache keeps its size as an upper bound and asks first. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
+## For agents
+
+The package ships a skill in the Agent Skills format, [`skills/whatfrees/SKILL.md`](./skills/whatfrees/SKILL.md). Copy it into your agent's skills folder, or paste this into `AGENTS.md` or `CLAUDE.md`:
+
+```md
+## Free disk space
+
+When the disk is full or you're asked to free space, run `npx whatfrees --json`. Delete only `safe` and `orphan` entries, by running the entry's exact `command`, then its `then`. Run `whatfrees check --json <path>` right before each `worktrees` entry and skip it unless the exit code is 0 and the verdict is unchanged. Leave `live`, `unsaved` and `unchecked` entries alone, and ask the user about `ask`. Run `df -h ~` before and after, and report what you deleted and what it freed.
+```
+
+`pnpm eval` runs a real agent with the skill on a fixture machine and checks what it deleted and what it left alone. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
+
 ## License
 
 MIT
