@@ -8,8 +8,8 @@ icon: i-lucide-bot
 Give an agent this prompt.
 
 ```text
-Run npx whatfrees --json. Delete only entries whose verdict is safe or orphan, with the entry's own command.
-Run whatfrees check <path> right before each delete, and stop when it exits with 1.
+Run npx whatfrees --json. Consider only safe entries for automatic cleanup. Leave orphan entries for a person to inspect and approve.
+For a safe worktrees entry, run npx whatfrees check --json <path> right before deletion. Use the entry's own command only if the check exits with 0 and still reports safe; otherwise skip it.
 Read https://whatfrees.loadsheet.dev/guide/agents first.
 ```
 
@@ -26,11 +26,12 @@ Read `entries`. They are sorted by `bytes.frees`, biggest first. `disk[].free` i
 
 ### Choose
 
-Take an entry only when its `verdict` is `safe` or `orphan`. Leave the others:
+Only a `safe` entry can proceed without manual review:
 
 | Verdict | What to do |
 | --- | --- |
-| `safe`, `orphan` | Go on to the next step |
+| `safe` | Go on to the next step |
+| `orphan` | Leave it for a person to inspect and approve. A worktree without Git metadata may still hold the only copy of a file |
 | `ask` | Show the person the `what`, the `evidence` and the size, and let them decide |
 | `unsaved` | Never delete. The work exists nowhere else |
 | `live` | Never delete. Something uses it |
@@ -38,13 +39,13 @@ Take an entry only when its `verdict` is `safe` or `orphan`. Leave the others:
 
 ### Check again
 
-For an entry from the `worktrees` source, run this right before the delete, not at the start of the session. `whatfrees check` only knows git checkouts and the agents' leftovers. For a cache, an image or a model, the report's verdict is the evidence.
+For a `safe` entry from the `worktrees` source, run this right before the delete, not at the start of the session. `whatfrees check` only knows Git checkouts and the agents' leftovers; the pnpm store is always `ask`.
 
 ```sh
-whatfrees check /home/you/.codex/worktrees/9f2c/app
+whatfrees check --json /home/you/.codex/worktrees/9f2c/app
 ```
 
-Exit code 0 means go on. Exit code 1 means stop, and skip that entry.
+Go on only if the check exits with 0 and the JSON `verdict` is still `safe`. Skip the entry on any error or missing verdict. If it is now `orphan`, leave it for manual review even if the exit code is 0.
 
 ### Run the command
 
@@ -75,10 +76,11 @@ import { check, scan } from "whatfrees";
 
 const report = await scan();
 for (const entry of report.entries) {
-  if (entry.verdict !== "safe" && entry.verdict !== "orphan") continue;
-  if (entry.source === "worktrees" && entry.path !== undefined) {
+  if (entry.verdict !== "safe") continue;
+  if (entry.source === "worktrees") {
+    if (entry.path === undefined) continue;
     const answer = await check(entry.path);
-    if (!answer.deletable) continue;
+    if (answer.verdict !== "safe") continue;
   }
   console.log(entry.command);
 }

@@ -1,6 +1,6 @@
 # Deploy the docs site
 
-In [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), connect the repository to the `whatfrees-docs` Worker. Use the repository root as the root directory so the build can use the workspace lockfile. Use Node.js 24 or later and the pnpm version pinned in the root `package.json`.
+In [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), connect the repository to the `whatfrees-docs` Worker. Use the repository root as the root directory so the build can use the workspace lockfile. Use the Node.js version pinned in [`.node-version`](../.node-version) and the pnpm version pinned in the root `package.json`.
 
 | Setting | Command |
 | --- | --- |

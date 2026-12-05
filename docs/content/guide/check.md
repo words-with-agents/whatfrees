@@ -33,7 +33,7 @@ git status lists 2 changed or untracked: a.txt, big.bin.
 | 1 | Anything else: the path is `live`, `unsaved`, `ask` or `unchecked`, or doesn't exist |
 | 2 | Usage error, such as a missing path |
 
-An agent runs the delete only when the exit code is 0.
+For automatic worktree cleanup, require both exit code 0 and a `safe` verdict. An `orphan` can also exit with 0: that confirms the verdict, not that the files are backed up. Leave it for a person to inspect and approve.
 
 ## What it re-runs
 
@@ -46,7 +46,7 @@ Some paths get a special answer:
 - A folder that holds git checkouts, such as `~/.codex/worktrees/9f2c`, is `ask`: check each checkout instead.
 - A folder that isn't a checkout is a leftover. A leftover is `ask`, so `check` doesn't clear it. A regular file is `orphan` only when it sits in an agent's worktree folder and hasn't changed for 30 days.
 
-`whatfrees check` knows git checkouts and the agents' leftovers. It has no check for a cache, an image or a model. For those, the verdict in the report is the evidence, and the entry's own command is the action.
+`whatfrees check` knows Git checkouts and the agents' leftovers. It cannot verify a pnpm store; see the report's evidence instead.
 
 ## JSON
 

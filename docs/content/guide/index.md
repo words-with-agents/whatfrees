@@ -22,7 +22,7 @@ whatfrees --min 10MB
 
 ## Where it looks
 
-A source is a place that holds space. Each one asks its owner first: git for a worktree, the Docker daemon for images, a package manager's own folders for caches. The [sources table](/guide/sources) lists them all. `whatfrees sources` prints them on your machine.
+A source is a place that holds space. The built-in sources look for agent worktrees and pnpm stores, using Git metadata or pnpm settings when available. See [Sources](/guide/sources) for details, or run `whatfrees sources` to list the sources your installed version supports.
 
 ## Pages
 

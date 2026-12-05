@@ -8,12 +8,12 @@ seo.title: whatfrees · What deleting it really frees
 ::whatfrees-hero
 # What does deleting it really free?
 
-whatfrees looks at the worktrees, caches and containers on a Linux or macOS disk. For each one it says how many bytes deleting frees, whether that's safe, and the command to run. It deletes nothing.
+whatfrees looks at agent worktrees and pnpm stores on a Linux or macOS disk. It reports what it finds, how many bytes it can account for, and what to do next. It deletes nothing.
 
 #agents
 ```text
-Run npx whatfrees --json. Delete only entries whose verdict is safe or orphan, with the entry's own command.
-Run whatfrees check <path> right before each delete, and stop when it exits with 1.
+Run npx whatfrees --json. Consider only safe entries for automatic cleanup. Leave orphan entries for a person to inspect and approve.
+For a safe worktrees entry, run npx whatfrees check --json <path> right before deletion. Use the entry's own command only if the check exits with 0 and still reports safe; otherwise skip it.
 Read https://whatfrees.loadsheet.dev/guide/agents first.
 ```
 
@@ -35,7 +35,7 @@ Frees 20 MB safe, 29 MB orphan, 4.8 MB ask. / has 180 GB free of 916 GB.
 20 MB safe Codex worktree of app on fix-queue. Clean, pushed and untouched for 9 days. run: git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 11 MB unsaved Codex worktree of app on wip. git status lists 2 changed or untracked: a.txt, big.bin. run: whatfrees check /home/you/.codex/worktrees/56bb/app
 next: whatfrees --all   (2 entries hidden: in use or under the minimum)
-next: whatfrees check /home/you/.codex/worktrees/bb03/app   (re-checks a path right before you delete it)
+next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```
 ::
 
@@ -51,11 +51,11 @@ Six verdicts, each with the facts behind it: live, unsaved, orphan, safe, ask, u
 :::
 
 :::card{title="Stays fast" icon="i-lucide-gauge" to="/guide/speed"}
-It asks git, Docker and the package managers first, and walks only what no one sized, under a deadline
+It reads Git metadata and finds pnpm stores from their settings, without running pnpm. Its file walker has a deadline
 :::
 
 :::card{title="Checks again before the delete" icon="i-lucide-badge-check" to="/guide/check"}
-`whatfrees check <path>` exits with 1 for anything that isn't safe or orphan
+`whatfrees check <path>` rechecks worktrees. A successful check can still report `orphan`, which needs manual review
 :::
 ::
 

@@ -46,10 +46,10 @@ The library's `min` defaults to `0`. The command line's `--min` defaults to 50 M
 import { check } from "whatfrees";
 
 const answer = await check("/home/you/.codex/worktrees/9f2c/app");
-if (answer.deletable) console.log("go on");
+if (answer.verdict === "safe") console.log("go on");
 ```
 
-`check(path)` returns a `CheckResult`: `{ schema, path, exists, verdict, deletable, evidence }`. `deletable` is `true` only for `safe` and `orphan` on a path that exists. See [whatfrees check](/guide/check).
+`check(path)` returns a `CheckResult`: `{ schema, path, exists, verdict, deletable, evidence }`. `deletable` is `true` only for `safe` and `orphan` on a path that exists. Check the `verdict` itself before automatic cleanup: an `orphan` still needs manual review. See [whatfrees check](/guide/check).
 
 ## measure
 

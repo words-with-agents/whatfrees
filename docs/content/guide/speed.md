@@ -14,7 +14,6 @@ The owner of a thing already knows its size and its state. whatfrees asks the ow
 - **Git.** A checkout's `.git` file, `HEAD`, `commondir`, `packed-refs` and stash log are read from disk. No subprocess runs for them. One `git rev-list` per repository tells which `HEAD`s no remote has. `git status` runs only for a checkout nothing cheaper has decided.
 - **The process table.** One read of every working directory (`/proc` on Linux, `lsof` on macOS) tells which checkouts are in use.
 - **Settings files.** The pnpm store path comes from the environment, `pnpm/rc` and `~/.npmrc`. pnpm doesn't start.
-- **Daemons and manifests.** Docker answers `/system/df` over its socket. Ollama's layer sizes come from its manifests.
 
 A source that can't answer in time is skipped and named in `skipped`. The rest of the report still prints.
 

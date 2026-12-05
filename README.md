@@ -33,14 +33,15 @@ Node.js 22.20 or later, on Linux or macOS.
 whatfrees --min 10MB
 ```
 
-It prints what deleting each thing frees, a verdict (`safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`) with its evidence, and the command to run. Run `whatfrees check <path>` right before a delete. It exits with 0 only for `safe` and `orphan`.
+It prints what deleting each thing frees, a verdict (`safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`) with its evidence, and a command. Run `whatfrees check --json <path>` right before deleting a worktree. Require exit code 0 and a `safe` verdict for automatic cleanup. An `orphan` may still contain unique work, so have a person inspect it and approve deletion even when the check exits with 0.
 
 ```ts
 import { check, scan } from "whatfrees";
 
 const report = await scan({ min: 10 * 1024 ** 2 });
 for (const entry of report.entries) {
-  if (entry.verdict === "safe" || entry.verdict === "orphan") console.log(entry.command);
+  if (entry.source !== "worktrees" || entry.verdict !== "safe" || entry.path === undefined) continue;
+  if ((await check(entry.path)).verdict === "safe") console.log(entry.command);
 }
 ```
 

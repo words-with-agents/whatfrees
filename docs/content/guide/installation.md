@@ -57,13 +57,13 @@ whatfrees --root ~/scratch
 ### Re-check before you delete
 
 ```sh
-whatfrees check ~/.codex/worktrees/9f2c/app
+whatfrees check --json ~/.codex/worktrees/9f2c/app
 ```
 
-It exits with 0 when the path is `safe` or `orphan`, and with 1 for anything else. See [whatfrees check](/guide/check).
+It exits with 0 when the path is `safe` or `orphan`. Check the verdict too: an orphan can still contain unique files. See [whatfrees check](/guide/check).
 ::
 
-whatfrees prints the command and stops there. Copy it, or let your agent run it after `whatfrees check` agrees.
+whatfrees prints the command and stops there. An agent should run it automatically only for a `safe` entry after a recheck both succeeds and still reports `safe`. Leave orphans for manual review.
 
 ## Where the size cache goes
 

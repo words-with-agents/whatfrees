@@ -50,6 +50,8 @@ Then one line per entry: the size, the verdict, what it is, why, and the command
 
 A finished scan exits with 0 even when it found nothing, or when it is partial. Read `partial` and `skipped` for that.
 
+For `check`, exit code 0 alone does not clear a path for automatic deletion. An `orphan` still needs manual review. See [whatfrees check](/guide/check).
+
 ## Environment
 
 | Variable | Effect |

@@ -5,12 +5,12 @@ navigation.order: 4
 icon: i-lucide-shield-check
 ---
 
-Every entry has one verdict and a list of `evidence`, one short sentence per fact. Only `safe` and `orphan` are deletable.
+Every entry has one verdict and a list of `evidence`, one short sentence per fact. The CLI counts `safe` and `orphan` separately; only `safe` qualifies for automatic cleanup after a successful worktree recheck.
 
 | Verdict | Meaning | An agent may delete |
 | --- | --- | --- |
 | `safe` | Clean, pushed and unused. Deleting it loses nothing | Yes |
-| `orphan` | Whatever made it is gone | Yes |
+| `orphan` | Worktree metadata is missing, or an agent's leftover file is old | Only after a person inspects it and approves |
 | `ask` | A person should decide | No |
 | `unsaved` | It holds work that exists nowhere else | No |
 | `live` | Something uses it now | No |
@@ -38,7 +38,7 @@ The checkout holds work that no remote has. Any one of these makes it `unsaved`:
 
 ## orphan
 
-Nothing is left that could want it back.
+This verdict does not mean the files are backed up. In particular, Git cannot inspect the contents of a worktree whose metadata is gone, so it may still contain unique work. A successful `whatfrees check` does not change that.
 
 - A worktree whose `.git` file points to a folder that is gone. Its repository no longer knows it, so git can't tell what it holds.
 - A regular file in an agent's worktree folder that hasn't changed for 30 days.
@@ -54,7 +54,7 @@ whatfrees found a reason for a person to decide:
 - git has it locked, so someone asked to keep it.
 - A folder in an agent's worktree folder that isn't a git checkout. There isn't enough evidence to remove it.
 - A T3 Code thread for it is still open, or its state couldn't be verified.
-- A cache or a model that costs real time or bandwidth to get back, or may hold work, such as a Docker volume or a Maven repository.
+- A pnpm store, where link counts don't tell what `pnpm store prune` would keep.
 
 ## unchecked
 
@@ -62,8 +62,8 @@ whatfrees couldn't decide. The evidence says why: git couldn't resolve `HEAD`, `
 
 ## safe
 
-Nothing above applied. For a worktree the evidence reads `Clean, pushed and untouched for 9 days.` The command is `git worktree remove` without `--force`. Git itself refuses to remove a checkout that gained changes, so the command is a second check. Package-manager and tool caches that download again on demand are `safe` too.
+Nothing above applied. For a worktree the evidence reads `Clean, pushed and untouched for 9 days.` The command is `git worktree remove` without `--force`. Git itself refuses to remove a checkout that gained changes, so the command is a second check.
 
 ## The command
 
-Each entry has one `command`. For `safe` and `orphan` it frees the bytes. For a worktree with any other verdict, the command is `whatfrees check <path>`, which re-runs the checks and deletes nothing.
+Each entry has one `command`. For `safe` it removes the checkout. For `orphan` it removes the path, but do not run it without manual inspection and approval. For a worktree with any other verdict, the command is `whatfrees check <path>`, which re-runs the checks and deletes nothing.
