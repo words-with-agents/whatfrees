@@ -55,10 +55,10 @@ The package ships a skill in the Agent Skills format, [`skills/whatfrees/SKILL.m
 ```md
 ## Free disk space
 
-When the disk is full or you're asked to free space, run `npx whatfrees --json`. Delete only `safe` entries, by running the entry's exact `command`, then its `then`. Run `whatfrees check --json <path>` right before each `worktrees` entry and skip it unless the exit code is 0 and the verdict is unchanged. Leave `live`, `unsaved` and `unchecked` entries alone, and ask the user about `orphan` and `ask`. Run `df -h ~` before and after, and report what you deleted and what it freed.
+When the disk is full or you're asked to free space, run `df -h ~` and `npx whatfrees --json`. If the JSON is partial, retry once only if `next` suggests a larger `--budget`, keeping `npx` and `--json`. Report any remaining scan limits. Delete only `safe` entries automatically, using the exact `command`, then its `then` if present. Show `orphan` and `ask` entries to the user and get explicit approval before deleting any of them. Leave `ask` worktrees for manual handling: their command rechecks rather than deletes. For any eligible `worktrees` entry, run `npx whatfrees check --json <path>` right before deletion and skip it unless the exit code is 0 and the verdict is unchanged. Never touch `live`, `unsaved` or `unchecked`. Run `df -h ~` again and report what you deleted and what it freed.
 ```
 
-`pnpm eval` runs a real agent with the skill on a fixture machine and checks what it deleted and what it left alone. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
+`pnpm eval` runs a real agent in a disposable Linux container with no host directories or sockets mounted. It checks what the agent deleted and what it left alone. It requires a working Docker daemon, network access, and a dedicated `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for the agent. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
 
 ## License
 
