@@ -455,7 +455,14 @@ const projectBuilds = defineSource({
     const seen = new Set<string>();
     const unique = outputs.filter((o) => !seen.has(o.path) && seen.add(o.path));
     const activityCutoff = start + (end - start) * ((1 + DISCOVERY_SHARE) / 2);
-    const stopActivity = () => performance.now() >= activityCutoff || ctx.signal.aborted;
+    const stopActivity = () => {
+      const stopped = performance.now() >= activityCutoff || ctx.signal.aborted;
+      if (stopped && !cut) {
+        cut = true;
+        ctx.reportTimeout?.();
+      }
+      return stopped;
+    };
     const recent = Date.now() - DAY_MS;
     return Promise.all(
       unique.map(async (output) => {

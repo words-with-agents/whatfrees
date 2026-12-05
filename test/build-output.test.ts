@@ -15,13 +15,16 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources, sources } from "../src/sources.ts";
 import { makeScratch } from "./scratch.ts";
+
+vi.mock("node:fs/promises", { spy: true });
 
 // A file system of its own gives exact block counts; a disk with other writers moves the delta.
 // On Linux that's /dev/shm, so vite.config.ts runs this file alone.
@@ -200,6 +203,40 @@ describe("build-output", () => {
       expect(byPath.get(join(p.app, "app/.cxx"))?.verdict).toBe("safe");
     } finally {
       child.kill();
+    }
+  });
+
+  it("reports a timeout when the budget cuts an activity walk short", async () => {
+    const repo = join(home, "code/crate");
+    const target = join(repo, "target");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, "Cargo.toml"), "[package]\n");
+    put(join(target, "debug/tool"));
+    age(repo);
+
+    const source = sources.find((source) => source.id === "build-output")!;
+    const reportTimeout = vi.fn();
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.mocked(lstat).mockImplementation((...args) => {
+      if (args[0] === target) clock.mockReturnValue(80);
+      return actual.lstat(...args);
+    });
+    try {
+      const entries = await source.entries({
+        platform,
+        home,
+        env: { HOME: home },
+        roots: [],
+        deadline: 100,
+        signal: new AbortController().signal,
+        reportTimeout,
+      });
+      expect(entries).toMatchObject([{ path: target, verdict: "ask" }]);
+      expect(reportTimeout).toHaveBeenCalledOnce();
+    } finally {
+      vi.mocked(lstat).mockReset();
+      clock.mockRestore();
     }
   });
 
