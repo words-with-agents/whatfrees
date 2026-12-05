@@ -7,7 +7,7 @@ icon: i-lucide-folder-search
 
 A source is one place that holds space. Each one has an id, the platforms it runs on, a cheap `detect` and an `entries` step. A source whose tool isn't on the machine reports nothing and raises no error.
 
-`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store` to scan just the pnpm store, or `whatfrees --only worktrees,pnpm-store` to select both built-in sources by name.
+`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store --all` to include entries from both built-in sources.
 
 ## Agent worktrees
 

@@ -40,7 +40,8 @@ import { check, scan } from "whatfrees";
 
 const report = await scan({ min: 10 * 1024 ** 2 });
 for (const entry of report.entries) {
-  if (entry.source !== "worktrees" || entry.verdict !== "safe" || entry.path === undefined) continue;
+  if (entry.source !== "worktrees" || entry.verdict !== "safe" || entry.path === undefined)
+    continue;
   if ((await check(entry.path)).verdict === "safe") console.log(entry.command);
 }
 ```
