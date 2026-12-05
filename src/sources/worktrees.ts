@@ -1,7 +1,7 @@
 // Agent worktrees and what agents leave next to them. Git and the agents' own records answer
 // first: a checkout is `live` when a process works in it or it changed in the last day, `unsaved`
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
-import { readdirSync, type Dirent } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
@@ -22,7 +22,6 @@ import {
   physicalPath,
   see,
   sha,
-  stampOf,
   t3Database,
   t3Threads,
   type Git,
@@ -130,34 +129,12 @@ function unlisted(error: unknown): string {
     : `git couldn't list its unpushed commits (${(error as Error).message}).`;
 }
 
-/** The commits remote branches point at, from `packed-refs` and the loose refs; no git. */
-function remoteTips(common: string): Set<string> {
-  const tips = new Set<string>();
-  for (const line of (readText(join(common, "packed-refs")) ?? "").split("\n")) {
-    const [id, ref] = line.split(" ");
-    if (ref?.startsWith("refs/remotes/") && sha.test(id!)) tips.add(id!);
-  }
-  let loose: Dirent[] = [];
-  try {
-    loose = readdirSync(join(common, "refs", "remotes"), { recursive: true, withFileTypes: true });
-  } catch {
-    // No loose remote refs.
-  }
-  for (const entry of loose) {
-    if (!entry.isFile()) continue;
-    const id = readText(join(entry.parentPath, entry.name))?.trim();
-    if (id !== undefined && sha.test(id)) tips.add(id);
-  }
-  return tips;
-}
-
 /**
  * Marks every checkout of one repository whose work no remote has: a stash made on its branch, a
  * HEAD no remote branch reaches, or, for a clone, any local branch ahead of the remotes. One
  * `rev-list` answers for all the repository's HEADs: it prints a HEAD exactly when it is unpushed.
- * A HEAD that is a remote branch's tip needs no git, and the answer per HEAD is kept while the
- * remote refs hold, so git hears only about HEADs that moved.
- * Its answer per HEAD is kept while the remote refs hold, so it asks only about HEADs that moved.
+ * A HEAD that is a remote branch's tip needs no walk, and the answer per HEAD is kept while the
+ * remote tips hold, so git hears only about HEADs that moved.
  */
 async function markUnpushed(
   group: State[],
@@ -165,6 +142,7 @@ async function markUnpushed(
   gate: Gate,
   until: number,
   facts: Facts | undefined,
+  startStatus: (state: State) => void,
 ): Promise<void> {
   const { common, main } = group[0]!.seen.git!;
   const stashed = stashes(common);
@@ -203,33 +181,68 @@ async function markUnpushed(
       group.filter((s) => s.seen.place.kind === "worktree").map((s) => ids.get(s.seen.git!.head)),
     ),
   ].filter((id) => id !== undefined);
-  const remotes = join(common, "refs", "remotes");
-  const stamp = ["FETCH_HEAD", "packed-refs", "refs/remotes"]
-    .map((file) => stampOf(join(common, file)))
-    .concat(list(remotes).map((remote) => stampOf(join(remotes, remote))))
-    .join("|");
-  const key = unpushedKey(common);
-  // HEAD id → whether no remote branch reaches it.
-  // SAFETY: this function is the only writer of facts under this key.
-  const stored = facts?.fact(key, stamp) as Record<string, boolean> | undefined;
-  const known = new Map(Object.entries(stored ?? {}));
-  const tips = remoteTips(common);
-  const asked = worktreeIds.filter((id) => !known.has(id) && !tips.has(id));
-  // Why git couldn't answer for the HEADs it was asked about; the tips stand without it.
-  let failed: string | undefined;
-  if (asked.length > 0) {
+  const tips = new Set<string>();
+  let stamp: string | undefined;
+  if (worktreeIds.length > 0) {
     try {
-      const listed = await git(
+      const out = await git(
         main,
-        ["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"],
+        ["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
         ctx,
         gate,
         until,
-        { input: `${asked.join("\n")}\n`, timeoutMs: REV_LIST_TIMEOUT_MS },
       );
+      for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
+      stamp = createHash("sha256").update(out).digest("hex");
+    } catch {
+      // If Git couldn't enumerate the tips, try the walk without the shortcut or cache.
+    }
+  }
+  const key = unpushedKey(common);
+  // HEAD id → whether no remote branch reaches it.
+  // SAFETY: this function is the only writer of facts under this key.
+  const stored = (stamp === undefined ? undefined : facts?.fact(key, stamp)) as
+    | Record<string, boolean>
+    | undefined;
+  const known = new Map(Object.entries(stored ?? {}));
+  const asked = worktreeIds.filter((id) => !known.has(id) && !tips.has(id));
+  const batch =
+    asked.length === 0
+      ? undefined
+      : git(
+          main,
+          stamp === undefined
+            ? ["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"]
+            : ["rev-list", "--ignore-missing", "--stdin"],
+          ctx,
+          gate,
+          until,
+          {
+            input: `${[...asked, ...Array.from(tips, (id) => `^${id}`)].join("\n")}\n`,
+            timeoutMs: REV_LIST_TIMEOUT_MS,
+          },
+        );
+  if (batch !== undefined) {
+    for (const state of group) {
+      const { seen, verdict } = state;
+      const id = ids.get(seen.git!.head);
+      if (
+        verdict === undefined &&
+        seen.place.kind === "worktree" &&
+        id !== undefined &&
+        (tips.has(id) || known.get(id) === false)
+      )
+        startStatus(state);
+    }
+  }
+  // Why git couldn't answer for the HEADs it was asked about; the tips stand without it.
+  let failed: string | undefined;
+  if (batch !== undefined) {
+    try {
+      const listed = await batch;
       const printed = new Set(listed.split("\n"));
       for (const id of asked) known.set(id, printed.has(id));
-      facts?.setFact(key, stamp, Object.fromEntries(known));
+      if (stamp !== undefined) facts?.setFact(key, stamp, Object.fromEntries(known));
     } catch (error) {
       failed = unlisted(error);
     }
@@ -418,24 +431,28 @@ async function assess(
     return state;
   });
 
-  // Every repository's rev-list is queued before any git status, so the one call that answers
-  // for a whole repository runs first; the statuses run beside it rather than after it.
   const deadline = options.gitDeadline ?? Infinity;
   const pending = states.filter((s) => s.asksGit);
-  const unpushed = [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map((group) =>
-    markUnpushed(group, ctx, gate, deadline, facts).catch((error: unknown) => {
-      for (const s of group) {
-        s.verdict ??= "unchecked";
-        s.evidence.push(unlisted(error));
+  const statuses = new Map<State, Promise<Status>>();
+  const startStatus = (state: State) => {
+    if (!statuses.has(state)) statuses.set(state, status(state.seen, ctx, gate, deadline));
+  };
+  await Promise.all(
+    [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
+      try {
+        await markUnpushed(group, ctx, gate, deadline, facts, startStatus);
+        for (const state of group) if (state.verdict === undefined) startStatus(state);
+      } catch (error) {
+        for (const state of group) {
+          state.verdict ??= "unchecked";
+          state.evidence.push(unlisted(error));
+        }
       }
     }),
   );
-  const statuses = pending
-    .filter((s) => s.verdict === undefined)
-    .map(async (s) => [s, await status(s.seen, ctx, gate, deadline)] as const);
-  await Promise.all(unpushed);
-  for (const [s, answer] of await Promise.all(statuses)) {
-    // Unpushed work or a failed rev-list already decided it; git status adds nothing.
+  for (const [s, answer] of await Promise.all(
+    Array.from(statuses, async ([state, result]) => [state, await result] as const),
+  )) {
     if (s.verdict !== undefined) continue;
     if (answer.verdict !== undefined) s.verdict = answer.verdict;
     s.evidence.push(...answer.evidence);

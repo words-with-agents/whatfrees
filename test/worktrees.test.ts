@@ -356,6 +356,57 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(verdict(path("unpushed"))).toBe("unchecked");
   }, 20_000);
 
+  it("rejects a detached HEAD at a shadowed packed remote tip", async () => {
+    const checkout = path("shadowed-tip");
+    const tip = (await git(path("unpushed"), "rev-parse", "HEAD")).trim();
+    const ancestor = (await git(repo, "rev-parse", "origin/main")).trim();
+    const ref = "refs/remotes/origin/shadowed-tip";
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, tip);
+    age(checkout, 3, gitdir("shadowed-tip"));
+    try {
+      await git(repo, "update-ref", ref, tip);
+      await git(repo, "pack-refs", "--all");
+      expect((await checkPath(checkout, ctx())).verdict).toBe("safe");
+      await git(repo, "update-ref", ref, ancestor);
+      expect(await git(repo, "rev-list", tip, "--not", "--remotes")).toBe(`${tip}\n`);
+      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      const lock = join(repo, ".git", "refs", "remotes", "origin", "pending.lock");
+      writeFileSync(lock, `${tip}\n`);
+      try {
+        expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      } finally {
+        rmSync(lock);
+      }
+    } finally {
+      await git(repo, "update-ref", "-d", ref);
+      await git(repo, "worktree", "remove", checkout);
+    }
+  });
+
+  it("skips git status when reachability already found unpushed work", async () => {
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "record-status-bin");
+    const calls = join(bin, "status-calls");
+    mkdirSync(bin);
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nif [ "$5" = status ]; then printf '%s\\n' "$2" >> "$WHATFREES_STATUS_CALLS"; fi\nexec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}`, WHATFREES_STATUS_CALLS: calls },
+    });
+    const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
+    const checked = readFileSync(calls, "utf8").split("\n");
+    expect(verdict(path("unpushed"))).toBe("unsaved");
+    expect(checked).not.toContain(path("unpushed"));
+    expect(checked).toContain(path("clean"));
+  });
+
   it("does not offer recursive removal of a clone with unchecked submodules", async () => {
     const extra = join(base, "submodule-root");
     const clone = join(extra, "clone");

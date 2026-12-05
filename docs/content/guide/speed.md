@@ -11,7 +11,7 @@ A scan has a budget of 5 seconds. Three habits keep it inside that.
 
 The owner of a thing already knows its size and its state. whatfrees asks the owner before it reads a single file.
 
-- **Git.** A checkout's `.git` file, `HEAD`, `commondir`, `packed-refs` and stash log are read from disk. No subprocess runs for them. One `git rev-list` per repository tells which `HEAD`s no remote has. `git status` runs only for a checkout nothing cheaper has decided.
+- **Git.** A checkout's `.git` file, `HEAD`, `commondir`, `packed-refs` and stash log are read from disk. Git lists the effective remote tips once per worktree repository. A match needs no walk; one `git rev-list` answers for the remaining uncached `HEAD`s. `git status` can run alongside that walk for checkouts already known to be pushed, and skips checkouts already decided by a cheaper check.
 - **The process table.** One read of every working directory (`/proc` on Linux, `lsof` on macOS) tells which checkouts are in use.
 - **Settings files.** The pnpm store path comes from the environment, `pnpm/rc` and `~/.npmrc`. pnpm doesn't start.
 
