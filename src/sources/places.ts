@@ -108,7 +108,6 @@ function found(places: readonly Place[]): Found[] {
       verdict: place.verdict,
       evidence: place.evidence ?? [],
       command: place.command,
-      cache: false,
       lastUsed: mtime,
     });
   }

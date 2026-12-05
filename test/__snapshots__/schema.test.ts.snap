@@ -53,6 +53,25 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
     },
     {
       "bytes": {
+        "apparent": 1048576000,
+        "frees": 314572800,
+        "measuredAt": "2026-12-04T09:00:00.000Z",
+        "precision": "cached",
+        "shared": 734003200,
+      },
+      "command": "whatfrees check /home/me/.t3/worktrees/whatfrees/feat-x && git -C /home/me/whatfrees worktree remove /home/me/.t3/worktrees/whatfrees/feat-x",
+      "evidence": [
+        "Clean, pushed and untouched for 3 days.",
+      ],
+      "id": "owners:done-worktree",
+      "lastUsed": null,
+      "path": "/home/me/.t3/worktrees/whatfrees/feat-x",
+      "source": "owners",
+      "verdict": "safe",
+      "what": "T3 Code worktree of whatfrees on feat/x",
+    },
+    {
+      "bytes": {
         "apparent": 209715200,
         "frees": 209715200,
         "precision": "owner",
@@ -85,7 +104,7 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
   "totals": {
     "ask": 209715200,
     "orphan": 419430400,
-    "safe": 944766976,
+    "safe": 1259339776,
   },
 }
 `;

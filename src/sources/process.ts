@@ -33,6 +33,13 @@ export function run(
     child.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
     child.on("error", reject);
+    // A killed command may leave a child of its own holding stdout open, and "close" waits for it.
+    child.on("exit", (_, signal) => {
+      if (signal === null) return;
+      child.stdout!.destroy();
+      child.stderr!.destroy();
+      reject(new Error(`${command} ${args.join(" ")}: killed by ${signal}`));
+    });
     child.on("close", (code, signal) => {
       if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
       else {

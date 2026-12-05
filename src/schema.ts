@@ -9,10 +9,10 @@ export const CHECK_SCHEMA = "whatfrees/check@1";
 /**
  * How far to trust `bytes`: `exact` when the whole tree was read, `lower-bound` when the budget or
  * an unreadable directory cut the walk short, `upper-bound` when part of it may be shared but
- * wasn't checked, `owner` when the tool that owns it reported the size, `unmeasured` when nothing
- * was read in time.
+ * wasn't checked, `owner` when the tool that owns it reported the size, `cached` when an earlier
+ * run read the whole tree at `measuredAt`, `unmeasured` when nothing was read in time.
  */
-export type Precision = "exact" | "lower-bound" | "upper-bound" | "owner" | "unmeasured";
+export type Precision = "exact" | "lower-bound" | "upper-bound" | "owner" | "cached" | "unmeasured";
 
 /**
  * Whether deleting is safe: `safe` to delete now, `orphan` when whatever made it is gone, `ask` the
@@ -29,6 +29,13 @@ export interface Bytes {
   /** Hard-linked bytes that stay on disk because a link outside it keeps them. */
   shared: number;
   precision: Precision;
+  /**
+   * ISO 8601 time of the earlier walk a `cached` size, or a `lower-bound` it was cut at, comes
+   * from. whatfrees walks a place again when the stamps it keeps for it change (its folder and the
+   * folders in it, git index and HEAD, pnpm's `.modules.yaml`), and a folder with no git stamp
+   * after a day; a change deeper inside can go unseen until then. `--exact` walks everything again.
+   */
+  measuredAt?: string;
 }
 
 export interface Entry {
@@ -50,8 +57,6 @@ export interface Entry {
   then?: string;
   /** ISO 8601 time it was last used, or null when unknown. */
   lastUsed: string | null;
-  /** True when `bytes` came from whatfrees' cache instead of this run. */
-  cached?: boolean;
 }
 
 /** One file system the report looked at. */

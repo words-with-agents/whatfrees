@@ -86,6 +86,11 @@ function entryLine(entry: Entry): string {
   const where =
     entry.path !== undefined && !entry.command.includes(quote(entry.path)) ? ` ${entry.path}` : "";
   const facts = [...entry.evidence];
+  const { measuredAt, precision } = entry.bytes;
+  if (measuredAt !== undefined && precision === "cached")
+    facts.push(`Size measured at ${measuredAt}`);
+  else if (measuredAt !== undefined && precision === "lower-bound")
+    facts.push(`At least this much, read at ${measuredAt}; --exact reads all of it`);
   if (entry.bytes.shared > 0 && entry.bytes.precision !== "owner")
     facts.push(
       `du counts ${formatBytes(entry.bytes.apparent)}; ${formatBytes(entry.bytes.shared)} stays, hard-linked from outside`,

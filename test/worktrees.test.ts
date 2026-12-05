@@ -14,11 +14,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { openCache, type Cache } from "../src/cache.ts";
 import { check } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
+import { fingerprint } from "./fixture.ts";
 
 const base = mkdtempSync(join(tmpdir(), "whatfrees-worktrees-"));
 const home = join(base, "home");
@@ -142,7 +144,7 @@ function ctx(extra: Partial<SourceContext> = {}): SourceContext {
 
 async function found(): Promise<Map<string, Found>> {
   const list = await worktrees.entries(ctx());
-  return new Map(list.map((item) => [item.path!, item]));
+  return new Map(list.filter((item) => item.key === undefined).map((item) => [item.path!, item]));
 }
 
 describe("worktrees", () => {
@@ -181,9 +183,11 @@ describe("worktrees", () => {
     expect(evidence("project/gone-open")).toMatch(/"Open orphan" is still open/);
   });
 
-  it("hands git's own remove for a safe worktree, rm for orphans and leftovers, and check for the rest", async () => {
+  it("hands git's own remove for a safe worktree, rm for orphans and leftovers, each after a re-check, and check for the rest", async () => {
     const byPath = await found();
+    const recheck = (p: string) => ["whatfrees", "check", p, "&&"];
     expect(byPath.get(path("clean"))!.command).toEqual([
+      ...recheck(path("clean")),
       "git",
       "-C",
       repo,
@@ -191,8 +195,15 @@ describe("worktrees", () => {
       "remove",
       path("clean"),
     ]);
-    expect(byPath.get(path("gone"))!.command).toEqual(["rm", "-rf", "--", path("gone")]);
+    expect(byPath.get(path("gone"))!.command).toEqual([
+      ...recheck(path("gone")),
+      "rm",
+      "-rf",
+      "--",
+      path("gone"),
+    ]);
     expect(byPath.get(join(root, "old.log"))!.command).toEqual([
+      ...recheck(join(root, "old.log")),
       "rm",
       "-rf",
       "--",
@@ -207,11 +218,25 @@ describe("worktrees", () => {
     expect(byPath.get(path("busy"))!.command).toEqual(["whatfrees", "check", path("busy")]);
   });
 
-  it("leaves git status unchecked once its share of the budget is gone", async () => {
-    const list = await worktrees.entries(ctx({ deadline: performance.now() }));
-    const clean = list.find((item) => item.path === path("clean"))!;
-    expect(clean.verdict).toBe("unchecked");
-    expect(list.find((item) => item.path === path("unpushed"))!.verdict).toBe("unsaved");
+  it("ends within the budget when git hangs, leaving what git didn't answer unchecked", async () => {
+    const bin = join(base, "slow-bin");
+    mkdirSync(bin, { recursive: true });
+    // A child of the fake git holds its stdout, as a hook or credential helper might.
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    const started = performance.now();
+    const run = await runSources([worktrees], {
+      budgetMs: 1000,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
+    });
+    expect(performance.now() - started).toBeLessThan(1100);
+    const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
+    expect(verdict(path("clean"))).toBe("unchecked");
+    expect(verdict(path("busy"))).toBe("live");
+    expect(verdict(path("gone"))).toBe("orphan");
+    const clean = run.entries.find((e) => e.path === path("clean"))!;
+    expect(clean.evidence.join(" ")).toMatch(/budget ran out/);
   });
 
   it("does not offer recursive removal of a clone with unchecked submodules", async () => {
@@ -291,20 +316,39 @@ describe("check", () => {
     expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
   });
 
-  it("treats a database with live WAL sidecars as unknown, even for an orphan", async () => {
+  it("reads a database T3 Code has open, WAL included, without creating or changing its files", async () => {
     const writer = new DatabaseSync(database);
     try {
       writer.exec(
-        "insert into projection_threads values ('d', 'Only in WAL', 'other', null, null)",
+        `insert into projection_threads values ('d', 'Only in WAL', '${path("gone")}', null, null)`,
       );
-      expect(readdirSync(join(database, ".."))).toContain("statev2.sqlite-wal");
-      for (const name of ["clean", "gone"]) {
-        const result = await checkPath(path(name), ctx());
-        expect(result.verdict).toBe("ask");
-        expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
-      }
+      const dir = join(database, "..");
+      const files = () => readdirSync(dir).sort();
+      const main = () => fingerprint(dir)["statev2.sqlite"];
+      expect(files()).toEqual(["statev2.sqlite", "statev2.sqlite-shm", "statev2.sqlite-wal"]);
+      const before = { files: files(), main: main() };
+      const result = await checkPath(path("gone"), ctx());
+      expect(result.verdict).toBe("ask");
+      expect(result.evidence.join(" ")).toMatch(/"Only in WAL" is still open/);
+      expect((await checkPath(path("clean"), ctx())).verdict).toBe("safe");
+      const listed = await worktrees.entries(ctx());
+      expect(listed.find((e) => e.path === path("gone"))!.verdict).toBe("ask");
+      expect({ files: files(), main: main() }).toEqual(before);
+      writer.exec("delete from projection_threads where thread_id = 'd'");
     } finally {
       writer.close();
+    }
+  });
+
+  it("treats a database with a stray sidecar as unknown, even for an orphan", async () => {
+    const journal = `${database}-journal`;
+    writeFileSync(journal, "");
+    try {
+      const result = await checkPath(path("gone"), ctx());
+      expect(result.verdict).toBe("ask");
+      expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
+    } finally {
+      rmSync(journal);
     }
   });
 
@@ -319,6 +363,114 @@ describe("check", () => {
     expect(await checkPath(join(root, "missing"), c)).toEqual({
       verdict: "unchecked",
       evidence: ["The path doesn't exist."],
+    });
+  });
+});
+
+describe("earlier runs", () => {
+  const sized = path("sized");
+  let cacheHome: string;
+  let cache: Cache;
+  const entry = async () => {
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env,
+      cache: (cache = await openCache(cacheHome)),
+    });
+    await cache.save();
+    return run.entries.find((e) => e.path === sized)!;
+  };
+
+  beforeAll(async () => {
+    cacheHome = mkdtempSync(join(base, "cache-"));
+    await worktree("sized");
+    writeFileSync(join(sized, "big.bin"), Buffer.alloc(256 * 1024, 1));
+    await git(sized, "add", "big.bin");
+    await git(sized, "commit", "-q", "-m", "big");
+    await git(sized, "push", "-q", "origin", "HEAD");
+    age(sized, 3, gitdir("sized"));
+  });
+
+  it("reuses a size and git's answer while the stamps hold, and measures again when one moves", async () => {
+    const first = await entry();
+    expect(first.verdict).toBe("safe");
+    expect(first.bytes.precision).toBe("exact");
+    const second = await entry();
+    expect(second.bytes).toEqual({
+      ...first.bytes,
+      precision: "cached",
+      measuredAt: expect.any(String),
+    });
+    expect(second.evidence.join(" ")).toMatch(/git answered .* ago/);
+
+    // A new file changes the folder's mtime; set it back to days ago so it stays out of `live`.
+    writeFileSync(join(sized, "more.bin"), Buffer.alloc(512 * 1024, 1));
+    age(sized, 2, gitdir("sized"));
+    const third = await entry();
+    expect(third.bytes.precision).toBe("exact");
+    expect(third.bytes.frees - first.bytes.frees).toBeGreaterThanOrEqual(512 * 1024);
+    expect(third.verdict).toBe("unsaved");
+    expect(third.evidence.join(" ")).not.toMatch(/git answered/);
+    rmSync(join(sized, "more.bin"));
+    age(sized, 3, gitdir("sized"));
+  });
+
+  it("asks the remotes again after a fetch, but keeps git status while HEAD and index hold", async () => {
+    await entry();
+    expect((await entry()).evidence.join(" ")).toMatch(/git answered .* ago/);
+    const remote = (await git(repo, "rev-parse", "refs/remotes/origin/sized")).trim();
+    // A fetch --prune that drops the branch rewrites FETCH_HEAD.
+    await git(repo, "update-ref", "-d", "refs/remotes/origin/sized");
+    writeFileSync(join(repo, ".git", "FETCH_HEAD"), "");
+    try {
+      const pruned = await entry();
+      expect(pruned.verdict).toBe("unsaved");
+      expect(pruned.evidence.join(" ")).toMatch(/is on no remote branch/);
+      await git(repo, "update-ref", "refs/remotes/origin/sized", remote);
+      writeFileSync(join(repo, ".git", "FETCH_HEAD"), "\n");
+      const fetched = await entry();
+      expect(fetched.verdict).toBe("safe");
+      expect(fetched.evidence.join(" ")).toMatch(/git status answered .* ago/);
+      expect(fetched.evidence.join(" ")).not.toMatch(/git answered/);
+    } finally {
+      await git(repo, "update-ref", "refs/remotes/origin/sized", remote);
+    }
+  });
+
+  it("never reuses liveness: a process or a recent change makes a cached place live", async () => {
+    await entry();
+    expect((await entry()).verdict).toBe("safe");
+    const sleeper = spawn("sleep", ["30"], { cwd: sized, stdio: "ignore" });
+    try {
+      await new Promise((resolve) => sleeper.once("spawn", resolve));
+      const busy = await entry();
+      expect(busy.verdict).toBe("live");
+      expect(busy.evidence).toEqual(["A running process works inside it."]);
+    } finally {
+      sleeper.kill();
+      await new Promise((resolve) => sleeper.once("exit", resolve));
+    }
+    expect((await entry()).verdict).toBe("safe");
+    const recent = Date.now() / 1000;
+    utimesSync(join(gitdir("sized"), "logs", "HEAD"), recent, recent);
+    expect((await entry()).verdict).toBe("live");
+    age(sized, 3, gitdir("sized"));
+  });
+
+  it("reports T3 Code's database as something to ask about, with its size", async () => {
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env,
+    });
+    expect(run.entries.find((e) => e.id === "worktrees:t3-database")).toMatchObject({
+      path: database,
+      verdict: "ask",
+      command: `whatfrees check ${database}`,
+      bytes: { precision: "exact" },
     });
   });
 });

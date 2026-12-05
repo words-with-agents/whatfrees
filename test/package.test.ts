@@ -87,13 +87,13 @@ describe("the packed package", () => {
         const leaves = [exampleSource(join(disk.home, ".cache/tool"))];
         const exact = await lib.scan({ sources: leaves, exact: true });
         expect(exact.entries).toHaveLength(1);
-        expect(existsSync(cacheFile)).toBe(false);
-
-        const cold = await lib.scan({ sources: leaves });
-        expect(cold.entries[0]).toEqual(exact.entries[0]);
+        expect(exact.entries[0]!.bytes.measuredAt).toBeUndefined();
+        // --exact reads nothing from the cache, but keeps what it measured for the next run.
         expect(existsSync(cacheFile)).toBe(true);
         const warm = await lib.scan({ sources: leaves });
-        expect(warm.entries[0]).toEqual({ ...cold.entries[0], cached: true });
+        const { measuredAt, ...bytes } = warm.entries[0]!.bytes;
+        expect({ ...warm.entries[0], bytes }).toEqual(exact.entries[0]);
+        expect(measuredAt).toBeTypeOf("string");
         await lib.check(join(disk.leftovers, "live-repo"));
       } finally {
         if (previous === undefined) delete process.env.XDG_CACHE_HOME;

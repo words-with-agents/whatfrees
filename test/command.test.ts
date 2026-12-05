@@ -112,6 +112,31 @@ describe("the allow-list", () => {
     );
   });
 
+  it("chains a re-check before a removal of the same path, with && unquoted", () => {
+    const path = "/home/me/.t3/worktrees/p/it's";
+    expect(
+      shellCommand([
+        "whatfrees",
+        "check",
+        path,
+        "&&",
+        "git",
+        "-C",
+        "/repo",
+        "worktree",
+        "remove",
+        path,
+      ]),
+    ).toBe(`whatfrees check ${quote(path)} && git -C /repo worktree remove ${quote(path)}`);
+    expect(shellCommand(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/a"])).toBe(
+      "whatfrees check /a && rm -rf -- /a",
+    );
+    expect(isAllowed(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/b"])).toBe(false);
+    expect(isAllowed(["whatfrees", "check", "/a", ";", "rm", "-rf", "--", "/a"])).toBe(false);
+    expect(isAllowed(["docker", "volume", "rm", "&&"])).toBe(true);
+    expect(shellCommand(["docker", "volume", "rm", "&&"])).toBe("docker volume rm '&&'");
+  });
+
   it("validates paths inside flags and environment assignments", () => {
     expect(shellCommand(["env", "GOCACHE=/home/me/go cache", "go", "clean", "-cache"])).toBe(
       "env 'GOCACHE=/home/me/go cache' go clean -cache",
