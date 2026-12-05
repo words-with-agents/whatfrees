@@ -35,7 +35,12 @@ function toEntry(source: Source, found: Found, bytes: Bytes, cached: boolean): E
     ...(found.path === undefined ? {} : { path: found.path }),
     bytes,
     verdict: found.verdict,
-    evidence: found.evidence ?? [],
+    evidence: [
+      ...(found.evidence ?? []),
+      ...(found.path !== undefined && bytes.precision === "upper-bound"
+        ? ["APFS clones share blocks, so deleting it may free less than this."]
+        : []),
+    ],
     command: shellCommand(found.command),
     // The schema names it `then`; a string is never awaited as a thenable.
     // oxlint-disable-next-line unicorn/no-thenable
@@ -105,15 +110,12 @@ async function sized(
     };
     if ((m.precision === "exact" || m.precision === "upper-bound") && mtimeMs !== undefined)
       options.cache?.set(item.path!, mtimeMs, bytes);
-    const evidence = [
-      ...(item.evidence ?? []),
-      ...(m.error === undefined ? [] : [`whatfrees could not read it (${m.error}).`]),
-      ...(m.precision === "upper-bound"
-        ? ["APFS clones share blocks, so deleting it may free less than this."]
-        : []),
-    ];
+    const evidence =
+      m.error === undefined
+        ? item.evidence
+        : [...(item.evidence ?? []), `whatfrees could not read it (${m.error}).`];
     entries.push(
-      toEntry(source, { ...item, ...(evidence.length === 0 ? {} : { evidence }) }, bytes, false),
+      toEntry(source, { ...item, ...(evidence === undefined ? {} : { evidence }) }, bytes, false),
     );
   }
   return { entries, timedOut };
