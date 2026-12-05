@@ -40,7 +40,7 @@ const owners = defineSource({
         frees: 300 * MB,
         apparent: 1000 * MB,
         shared: 700 * MB,
-        precision: "cached",
+        precision: "exact",
         measuredAt: "2026-12-04T09:00:00.000Z",
       },
       verdict: "safe",

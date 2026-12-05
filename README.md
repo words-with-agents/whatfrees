@@ -48,6 +48,18 @@ for (const entry of report.entries) {
 
 Docker recommendations target the host or context that supplied the sizes. If you change a named context's endpoint, scan again before using its commands. A Docker daemon on another machine (`tcp://`, `ssh://` or a bare `host:port`) is skipped, since its bytes aren't on this disk. When Buildx may prune another builder than the one measured, the build cache keeps its size as an upper bound and asks first. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
+## For agents
+
+The package ships a skill in the Agent Skills format, [`skills/whatfrees/SKILL.md`](./skills/whatfrees/SKILL.md). Copy it into your agent's skills folder, or paste this into `AGENTS.md` or `CLAUDE.md`:
+
+```md
+## Free disk space
+
+When the disk is full or you're asked to free space, run `df -h ~` and `npx whatfrees --json`. If the JSON is partial, retry once only if `next` suggests a larger `--budget`, keeping `npx` and `--json`. Report any remaining scan limits. Delete only `safe` entries automatically, using the exact `command`, then its `then` if present. Show `orphan` and `ask` entries to the user and get explicit approval before deleting any of them. Leave `ask` worktrees for manual handling: their command rechecks rather than deletes. For any eligible `worktrees` entry, run `npx whatfrees check --json <path>` right before deletion and skip it unless the exit code is 0 and the verdict is unchanged. Never touch `live`, `unsaved` or `unchecked`. Run `df -h ~` again and report what you deleted and what it freed.
+```
+
+`pnpm eval` runs a real agent in a disposable Linux container with no host directories or sockets mounted. It checks what the agent deleted and what it left alone. It requires a working Docker daemon, network access, and a dedicated `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for the agent. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
+
 ## License
 
 MIT

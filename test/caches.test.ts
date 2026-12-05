@@ -14,6 +14,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { openCache } from "../src/cache.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources, sources, type Platform } from "../src/sources.ts";
+import { WHOLE_TREE } from "./fixture.ts";
 
 const base = mkdtempSync(join(tmpdir(), "whatfrees-caches-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -137,7 +138,7 @@ describe("one source per cache, on a fixture home", () => {
       platform: "linux",
       files: ["shared/http/a", "shared/wheelhouse/mine.whl"],
       env: (m) => ({ PIP_CACHE_DIR: `${m.home}/shared` }),
-      expected: (h) => [[`${h}/shared`, "ask", `rm -rf -- ${h}/shared`]],
+      expected: (h) => [[`${h}/shared/http`, "ask", `rm -rf -- ${h}/shared/http`]],
     },
     {
       id: "pip",
@@ -405,16 +406,25 @@ describe("one source per cache, on a fixture home", () => {
     {
       id: "android-avd",
       platform: "linux",
-      files: [".android/avd/Pixel_7.avd/userdata.img", "avds/Pixel_7.avd/userdata.img"],
+      files: [
+        ".android/avd/Pixel_7.avd/userdata.img",
+        "custom/phone/userdata.img",
+        "avds/Ambiguous.avd/userdata.img",
+      ],
       env: (m) => {
         mkdirSync(join(m.home, "avds"));
-        writeFileSync(join(m.home, "avds/Pixel_7.ini"), `path=${m.home}/avds/Pixel_7.avd\n`);
+        writeFileSync(join(m.home, "avds/Pixel_7.ini"), `path=${m.home}/custom/phone\n`);
+        writeFileSync(
+          join(m.home, "avds/Ambiguous.ini"),
+          `path=${m.home}/avds/Ambiguous.avd\npath=${m.home}/custom/phone\n`,
+        );
         return { ANDROID_AVD_HOME: `${m.home}/avds` };
       },
       expected: (h) => [
         [`${h}/.android/avd/Pixel_7.avd`, "ask", `rm -rf -- ${h}/.android/avd/Pixel_7.avd`],
+        [`${h}/avds/Ambiguous.avd`, "ask", `rm -rf -- ${h}/avds/Ambiguous.avd`],
         [
-          `${h}/avds/Pixel_7.avd`,
+          `${h}/custom/phone`,
           "ask",
           `env ANDROID_AVD_HOME=${h}/avds avdmanager delete avd -n Pixel_7`,
         ],
@@ -604,7 +614,7 @@ it("remeasures nested changes even when a cache tree's root mtime is unchanged",
   expect(statSync(root).mtimeMs).toBe(originalMtime);
   const after = await scan();
   expect(after.bytes.measuredAt).toBeUndefined();
-  expect(after.bytes.precision).toBe("exact");
+  expect(after.bytes.precision).toBe(WHOLE_TREE);
   expect(after.bytes.frees - before.bytes.frees).toBeGreaterThanOrEqual(1024 * 1024);
 });
 
@@ -647,7 +657,9 @@ describe("ollama", () => {
     });
     expect(byName["Ollama model llama3:8b"]!.verdict).toBe("ask");
     expect(byName["Ollama model hf.co/someone/tiny:Q4"]!.bytes.frees).toBe(400);
-    expect(byName["Ollama model llama3:8b"]!.command).toBe("ollama rm llama3:8b");
+    expect(byName["Ollama model llama3:8b"]!.command).toBe(
+      `ls -l -- ${m.home}/.ollama/models/manifests/registry.ollama.ai/library/llama3/8b`,
+    );
   });
 
   it("reads OLLAMA_MODELS", async () => {
@@ -661,10 +673,11 @@ describe("ollama", () => {
       OLLAMA_HOST: "http://remote.example:11434",
     });
     expect(new Set(report.entries.map(({ id }) => id)).size).toBe(2);
+    expect(new Set(report.entries.map(({ command }) => command)).size).toBe(2);
     expect(report.entries.find(({ path }) => path === file)).toMatchObject({
       what: "Ollama model phi:latest",
       bytes: { frees: 42 },
-      command: "ollama rm phi:latest",
+      command: `ls -l -- ${file}`,
     });
   });
 });

@@ -30,11 +30,13 @@ For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread da
 
 The `pnpm-store` source looks for versioned stores, such as `v10`. It checks environment variables, settings files and the usual store folders without starting pnpm.
 
-Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. The size counts the content files no project hard-links to any more, which are what prune deletes. pnpm 12 also keeps files a registered project copied or cloned, so the size is an upper bound; with a global virtual store (`links/`), prune also frees the slots no project reaches, so it is a lower bound. The verdict is `ask`: run the command with the pnpm major that wrote the store (`v3` is pnpm 7 to 9, `v10` is pnpm 10, `v11` is pnpm 11 and 12).
+Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. Without `links/`, the size counts content files no project hard-links to. With a global virtual store (`links/`), it counts the whole store so the upper bound also covers pruned slots. Prune keeps slots still in use, and pnpm 12 also keeps files a registered project copied or cloned. The verdict is `ask`: run the command with the pnpm major that wrote the store (`v3` is pnpm 7 to 9, `v10` is pnpm 10, `v11` is pnpm 11 and 12).
 
 ## Docker
 
 The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
+
+Image sizes are Docker's unique-byte estimates, not upper bounds: pruning can also free a layer shared only by the images it removes. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
 
 | Entry | Verdict | Command |
 | --- | --- | --- |
@@ -48,7 +50,9 @@ A daemon on another machine, through `tcp://`, `ssh://`, a bare `host:port` or a
 
 ## Caches and models
 
-Package-manager, dev-tool and model caches each have a source: npm, yarn, bun, pip, uv, cargo, go, gradle, maven, Homebrew, Playwright, Puppeteer, Xcode DerivedData and simulators, Android SDK packages and virtual devices, JetBrains, Ollama, LM Studio and Hugging Face. Paths come from each tool's environment variables and defaults; only `go env` and `xcrun simctl list` run, with a timeout.
+Package-manager, dev-tool and model caches each have a source: npm, yarn, bun, pip, uv, cargo, go, gradle, maven, Homebrew, Playwright, Puppeteer, Xcode DerivedData and simulators, Android SDK packages and virtual devices, JetBrains, Ollama, LM Studio and Hugging Face. Paths come from each tool's environment variables and defaults. Go discovery reads its settings file without starting Go. Simulator discovery runs `xcrun simctl list` with a timeout.
+
+Ollama rows show a local manifest inspection command, not a deletion command. Verify which store the server uses before removing a model by name.
 
 A tool's own clean command is used when it can target the measured folder, such as `npm cache clean --force --cache <root>` or `uv cache clean --cache-dir <path>`. Otherwise the command is `rm -rf -- <path>`: `safe` on the tool's default folder, and `ask` when an environment variable names the folder, since it may hold files the tool never wrote. Data that exists nowhere else, such as a virtual device or a model you pulled, is `ask`.
 

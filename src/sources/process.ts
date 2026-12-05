@@ -113,7 +113,8 @@ function linuxCwds(): string[] {
 function macCwds(signal?: AbortSignal): Promise<string[]> {
   return new Promise((resolve, reject) => {
     execFile(
-      "lsof",
+      // macOS keeps lsof in /usr/sbin, which a stripped-down PATH may not list.
+      "/usr/sbin/lsof",
       ["-a", "-d", "cwd", "-u", String(process.getuid?.() ?? ""), "-Fpn"],
       { timeout: 3000, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) },
       (error, stdout) => {

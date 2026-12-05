@@ -4,13 +4,7 @@
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
-import {
-  defineSource,
-  type Facts,
-  type Found,
-  type Platform,
-  type SourceContext,
-} from "../source.ts";
+import { defineSource, type Found, type Platform, type SourceContext } from "../source.ts";
 import {
   agentRoots,
   discover,
@@ -21,7 +15,6 @@ import {
   physicalPath,
   see,
   sha,
-  stampOf,
   t3Database,
   t3Threads,
   type Git,
@@ -124,14 +117,12 @@ function git(
  * Marks every checkout of one repository whose work no remote has: a stash made on its branch, a
  * HEAD no remote branch reaches, or, for a clone, any local branch ahead of the remotes. One
  * `rev-list` answers for all the repository's HEADs: it prints a HEAD exactly when it is unpushed.
- * Its answer per HEAD is kept while the remote refs hold, so it asks only about HEADs that moved.
  */
 async function markUnpushed(
   group: State[],
   ctx: Context,
   gate: Gate,
   until: number,
-  facts: Facts | undefined,
 ): Promise<void> {
   const { common, main } = group[0]!.seen.git!;
   const stashed = stashes(common);
@@ -170,29 +161,17 @@ async function markUnpushed(
       group.filter((s) => s.seen.place.kind === "worktree").map((s) => ids.get(s.seen.git!.head)),
     ),
   ].filter((id) => id !== undefined);
-  const remotes = join(common, "refs", "remotes");
-  const stamp = ["FETCH_HEAD", "packed-refs", "refs/remotes"]
-    .map((file) => stampOf(join(common, file)))
-    .concat(list(remotes).map((remote) => stampOf(join(remotes, remote))))
-    .join("|");
-  const key = unpushedKey(common);
-  // HEAD id → whether no remote branch reaches it.
-  // SAFETY: this function is the only writer of facts under this key.
-  const stored = facts?.fact(key, stamp) as Record<string, boolean> | undefined;
-  const known = new Map(Object.entries(stored ?? {}));
-  const asked = worktreeIds.filter((id) => !known.has(id));
-  if (asked.length > 0) {
+  const unpushed = new Set<string>();
+  if (worktreeIds.length > 0) {
     const listed = await git(
       main,
-      ["rev-list", "--ignore-missing", ...asked, "--not", "--remotes"],
+      ["rev-list", "--ignore-missing", ...worktreeIds, "--not", "--remotes"],
       ctx,
       gate,
       until,
       { timeoutMs: REV_LIST_TIMEOUT_MS },
     );
-    const printed = new Set(listed.split("\n"));
-    for (const id of asked) known.set(id, printed.has(id));
-    facts?.setFact(key, stamp, Object.fromEntries(known));
+    for (const id of listed.split("\n")) unpushed.add(id);
   }
   for (const s of group) {
     const id = ids.get(s.seen.git!.head);
@@ -200,7 +179,7 @@ async function markUnpushed(
     if (id === undefined) {
       s.verdict ??= "unchecked";
       s.evidence.push("git couldn't resolve its HEAD.");
-    } else if (kind === "worktree" && known.get(id) === true) {
+    } else if (kind === "worktree" && unpushed.has(id)) {
       s.verdict = "unsaved";
       s.evidence.push(
         `Its HEAD ${id.slice(0, 7)} is on no remote branch; if it was squash-merged, its pull request says so.`,
@@ -335,16 +314,9 @@ interface AssessOptions {
   threads: ReadonlyMap<string, Thread> | undefined;
   /** `performance.now()` by which every git call must be done; checkouts left are `unchecked`. */
   gitDeadline?: number;
-  /** What git said in earlier runs; left out, git answers for every checkout. */
-  facts?: Facts;
 }
 
-const unpushedKey = (common: string) => `worktrees:unpushed:${common}`;
-
-/**
- * Verdicts for many places at once. Liveness and status are fresh. Only per-HEAD reachability is
- * reused: the index and directory stamps don't observe edits to tracked files in place.
- */
+/** Verdicts for many places at once, based on fresh liveness, Git status and reachability. */
 async function assess(
   seen: readonly Seen[],
   ctx: Context,
@@ -352,7 +324,7 @@ async function assess(
 ): Promise<Assessment[]> {
   const now = Date.now();
   const gate = limiter();
-  const { busy, threads, facts } = options;
+  const { busy, threads } = options;
   const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
   const isT3 = (place: Place) => t3Root !== undefined && place.path.startsWith(t3Root + sep);
 
@@ -375,7 +347,7 @@ async function assess(
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
       try {
-        await markUnpushed(group, ctx, gate, deadline, facts);
+        await markUnpushed(group, ctx, gate, deadline);
       } catch (error) {
         for (const s of group) {
           s.verdict ??= "unchecked";
@@ -477,7 +449,6 @@ export const worktrees = defineSource({
       busy,
       threads: found.threads,
       gitDeadline: now + (end - now) / 2,
-      ...(ctx.facts === undefined ? {} : { facts: ctx.facts }),
     });
     const entries = [...found.seen.values()]
       .map((s, i) => ({ s, a: assessed[i]! }))

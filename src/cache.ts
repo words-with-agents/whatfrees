@@ -6,7 +6,7 @@ import type { Bytes } from "./schema.ts";
 import type { Facts } from "./source.ts";
 
 const FILE = "measure.json";
-const VERSION = 2;
+const VERSION = 3;
 /** Older records go first when either map grows past this. */
 const MAX_RECORDS = 5000;
 

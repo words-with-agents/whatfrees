@@ -342,12 +342,12 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
  * Immutable reads don't write sidecars. Leave the thread state unknown when a WAL or rollback
  * journal could contain newer state; even a read-only WAL connection can write to `-shm`.
  */
-function databaseUri(file: string): URL | undefined {
+function journalFreeStamp(file: string): string | undefined {
   if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix) !== undefined))
     return undefined;
-  const uri = pathToFileURL(file);
-  uri.searchParams.set("immutable", "1");
-  return uri;
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile()) return undefined;
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
 function isOpen(thread: Thread): boolean {
@@ -362,8 +362,10 @@ export function t3Database(home: string): string | undefined {
 export async function t3Threads(file: string): Promise<Map<string, Thread> | undefined> {
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    const uri = databaseUri(file);
-    if (uri === undefined) return undefined;
+    const stamp = journalFreeStamp(file);
+    if (stamp === undefined) return undefined;
+    const uri = pathToFileURL(file);
+    uri.searchParams.set("immutable", "1");
     const db = new DatabaseSync(uri.href, { readOnly: true });
     const threads = new Map<string, Thread>();
     try {
@@ -381,7 +383,7 @@ export async function t3Threads(file: string): Promise<Map<string, Thread> | und
     } finally {
       db.close();
     }
-    return databaseUri(file) === undefined ? undefined : threads;
+    return journalFreeStamp(file) === stamp ? threads : undefined;
   } catch {
     // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
     return undefined;

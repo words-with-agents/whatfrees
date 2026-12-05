@@ -75,16 +75,20 @@ function bun(ctx: SourceContext): Place[] {
 }
 
 function pip(ctx: SourceContext): Place[] {
-  return [...envPaths(ctx, "PIP_CACHE_DIR"), userCache(ctx, "pip", "pip")].map((path) => ({
-    path,
-    what: "pip cache",
-    ...removeCache(
-      ctx,
-      path,
-      "PIP_CACHE_DIR",
-      "pip downloads or builds a wheel again when an install needs it.",
-    ),
-  }));
+  const overrides = envPaths(ctx, "PIP_CACHE_DIR");
+  const fallback = userCache(ctx, "pip", "pip");
+  return [...new Set([...overrides, fallback])].flatMap((root) =>
+    (overrides.includes(root) ? ["http", "http-v2", "wheels"] : [""]).map((child) => {
+      const path = join(root, child);
+      return {
+        path,
+        what: "pip cache",
+        command: removeTree(path),
+        verdict: child ? "ask" : "safe",
+        evidence: ["pip downloads or builds a wheel again when an install needs it."],
+      };
+    }),
+  );
 }
 
 function uv(ctx: SourceContext): Place[] {

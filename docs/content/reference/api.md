@@ -68,7 +68,7 @@ console.log(tree.frees, tree.apparent, tree.shared, tree.precision);
 | `workers` | `4` | Walker threads. `0` walks in the calling thread |
 | `signal` | none | An `AbortSignal`. Aborting rejects the call |
 
-A `Measured` has `path`, `frees`, `apparent`, `shared`, `precision`, `files` and, when the path couldn't be read, `error` with the code, such as `ENOENT`. Here `precision` is `exact`, `lower-bound` or `unmeasured`. `files` counts everything that isn't a folder.
+A `Measured` has `path`, `frees`, `apparent`, `shared`, `precision`, `files` and, when the path couldn't be read, `error` with the code, such as `ENOENT`. Here `precision` is `exact`, `lower-bound`, `upper-bound` or `unmeasured`. A complete walk on macOS reports an `upper-bound`: APFS clones can share blocks even when there are no hard links. `files` counts everything that isn't a folder.
 
 `diskUsage(path)` returns `{ free, total }` in bytes for the file system that holds `path`.
 

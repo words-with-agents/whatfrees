@@ -207,7 +207,8 @@ function fromCli(body: unknown): Df {
 }
 
 /** A socket nobody listens on: Docker isn't running, which isn't an error. */
-const isGone = (error: unknown) => ["ECONNREFUSED", "ENOENT"].includes(errorCode(error));
+const isGone = (error: unknown) =>
+  ["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(errorCode(error));
 
 async function read(ctx: SourceContext): Promise<Found[]> {
   const hasCli = onPath(ctx, "docker");
@@ -218,7 +219,10 @@ async function read(ctx: SourceContext): Promise<Found[]> {
     const unpinned = builderNotPinned(ctx, endpoint);
     if (socket !== undefined) {
       try {
-        return found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned);
+        return onMac(
+          ctx,
+          found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned),
+        );
       } catch (error) {
         if (isGone(error)) continue;
         if (!hasCli || ctx.signal.aborted) throw error;
@@ -230,13 +234,31 @@ async function read(ctx: SourceContext): Promise<Found[]> {
       [...args, "system", "df", "-v", "--format", "{{json .}}"],
       ctx,
     );
-    return found(fromCli(df), args, unpinned);
+    return onMac(ctx, found(fromCli(df), args, unpinned));
   }
   return [];
 }
 
 const sum = <T>(items: readonly T[], pick: (item: T) => number) =>
   items.reduce((total, item) => total + pick(item), 0);
+
+/**
+ * On macOS Docker keeps its data in a VM disk file (Docker.raw) that only shrinks when Docker Desktop
+ * trims it, so pruning frees the engine's bytes inside the VM, not at once on the host disk.
+ */
+function onMac(ctx: SourceContext, items: Found[]): Found[] {
+  if (ctx.platform !== "darwin") return items;
+  return items.map((item) => ({
+    ...item,
+    ...(item.bytes !== undefined && item.key !== "dangling-images" && item.key !== "unused-images"
+      ? { bytes: { ...item.bytes, precision: "upper-bound" } }
+      : {}),
+    evidence: [
+      ...(item.evidence ?? []),
+      "On macOS Docker frees space inside its VM disk. The host may reclaim less than the VM frees, or nothing until the VM disk is trimmed.",
+    ],
+  }));
+}
 
 function found(df: Df, endpoint: readonly string[], unpinned: string | undefined): Found[] {
   const command = (...args: string[]): Argv => ["docker", ...endpoint, ...args];

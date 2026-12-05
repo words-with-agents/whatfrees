@@ -79,17 +79,16 @@ export const pnpmStore = defineSource({
         key: path,
         what: `pnpm ${version} store`,
         // `pnpm store prune` deletes the files here with one link left; the walk counts the same.
-        path: join(path, "files"),
-        precision: virtualStore ? ("lower-bound" as const) : ("upper-bound" as const),
+        path: virtualStore ? path : join(path, "files"),
+        precision: "upper-bound" as const,
         verdict: "ask" as const,
         evidence: [
-          "Counts the store files no project hard-links to, which pnpm store prune deletes.",
-          "pnpm 12 keeps those a project uses through a copy or clone.",
           ...(virtualStore
             ? [
-                "Prune also frees global virtual store slots no project reaches, not counted here, so with copies kept the size can be off either way.",
+                "Measures the whole store, including global virtual store slots; prune keeps slots still in use.",
               ]
-            : []),
+            : ["Counts the content files no project hard-links to."]),
+          "pnpm 12 keeps those a project uses through a copy or clone.",
           `Run it with ${pnpmFor.get(version) ?? `the pnpm whose store is ${version}`}; another pnpm prunes an empty store nested inside this one.`,
         ],
         command: ["pnpm", "store", "prune", "--store-dir", path],

@@ -1,6 +1,6 @@
 {
   "name": "whatfrees",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run.",
   "keywords": [
     "agent",
@@ -21,7 +21,8 @@
     "whatfrees": "./dist/cli.mjs"
   },
   "files": [
-    "dist"
+    "dist",
+    "skills"
   ],
   "type": "module",
   "sideEffects": false,
@@ -59,6 +60,7 @@
     "lint:words": "glosslint check README.md docs/content",
     "check": "vp check && pnpm typecheck && pnpm lint:words",
     "bench": "pnpm build && node bench/run.mjs",
+    "eval": "pnpm build && node eval/run.mjs",
     "check:doctor": "vite-doctor . --strict --max-warnings 0 --config doctor.config.json --baseline doctor-baseline.json --new-only",
     "ready": "vp fmt && pnpm build && pnpm check && pnpm check:doctor && pnpm knip && pnpm test",
     "prepare": "vp config"

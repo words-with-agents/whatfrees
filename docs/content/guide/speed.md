@@ -57,4 +57,4 @@ A report is always whole entries. A budget cut never leaves half an entry. Three
 
 ## The size cache
 
-A single file's size is stored in `measure.json`, keyed by path and modification time, and checked against the file's current blocks and link count before it is used. A hit sets `cached: true` on the entry. Directories are never cached, because a directory's stat says nothing about what is under it. See [Installation](/guide/installation#where-the-size-cache-goes) for the folder. `--no-cache` skips it.
+A single file's size is checked against its current blocks and link count before reuse. Some directories reuse measurements keyed by a source stamp or a shallow directory stamp. These stamps can miss changes deeper in a tree. A hit sets `cached: true` and records when the tree was last read in `bytes.measuredAt`. A worktree's verdict still uses fresh Git and process data. Use `--exact` to refresh measurements or `--no-cache` to skip reading and writing the cache. See [Installation](/guide/installation#where-the-size-cache-goes) for the cache folder.

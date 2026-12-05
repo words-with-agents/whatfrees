@@ -53,6 +53,7 @@ describe("the allow-list", () => {
       "git -C",
       "go clean",
       "hf cache",
+      "ls -l",
       "npm cache",
       "npx playwright",
       "ollama rm",
