@@ -1,7 +1,9 @@
 // Real repositories, worktrees and leftovers in a temporary home, one per verdict.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdirSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -21,6 +23,7 @@ import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
+import { t3Threads } from "../src/sources/agent-roots.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 import { fingerprint, WHOLE_TREE } from "./fixture.ts";
 
@@ -75,11 +78,24 @@ beforeAll(async () => {
   await git(repo, "push", "-q", "origin", "main");
   mkdirSync(join(root, "project"), { recursive: true });
 
-  for (const name of ["clean", "open-thread", "deleted-thread", "dirty", "untracked", "ignored"])
+  for (const name of [
+    "clean",
+    "open-thread",
+    "deleted-thread",
+    "dirty",
+    "untracked",
+    "ignored",
+    "built",
+  ])
     await worktree(name);
   await git(repo, "config", "status.showUntrackedFiles", "no");
-  writeFileSync(join(repo, ".git", "info", "exclude"), ".env\n");
+  writeFileSync(join(repo, ".git", "info", "exclude"), ".env\nnode_modules\ndist\n");
   writeFileSync(join(path("ignored"), ".env"), "keep this locally\n");
+  writeFileSync(join(path("ignored"), "dist"), "a file, not build output\n");
+  for (const dir of ["node_modules/pkg", "dist"])
+    mkdirSync(join(path("built"), dir), { recursive: true });
+  writeFileSync(join(path("built"), "node_modules", "pkg", "index.js"), "x\n");
+  writeFileSync(join(path("built"), "dist", "manual-notes.txt"), "keep this locally\n");
   writeFileSync(join(path("dirty"), "file.txt"), "changed\n");
   writeFileSync(join(path("untracked"), "notes.md"), "new\n");
 
@@ -116,13 +132,18 @@ beforeAll(async () => {
 
   mkdirSync(join(home, ".t3", "userdata"));
   const db = new DatabaseSync(database);
-  db.exec(
-    "pragma journal_mode = wal; create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)",
+  // T3 Code's current table, and the legacy one it no longer fills, holding a stale record.
+  db.exec(`pragma journal_mode = wal;
+    create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
+    create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
+    insert into projection_threads values ('old', 'Legacy record', '${path("clean")}', null, null);`);
+  const insert = db.prepare(
+    "insert into orchestration_v2_projection_threads values (?, ?, ?, ?, json_object('worktreePath', ?))",
   );
-  const insert = db.prepare("insert into projection_threads values (?, ?, ?, ?, ?)");
-  insert.run("a", "Open work", path("open-thread"), null, null);
-  insert.run("b", "Done work", path("deleted-thread"), "2026-11-01T00:00:00Z", null);
-  insert.run("c", "Open orphan", path("gone-open"), null, null);
+  insert.run("a", "Open work", null, null, path("open-thread"));
+  insert.run("b", "Done work", null, "2026-11-01T00:00:00Z", path("deleted-thread"));
+  insert.run("c", "Open orphan", null, null, path("gone-open"));
+  insert.run("n", "No worktree", null, null, null);
   db.close();
 
   child = spawn("sleep", ["60"], { cwd: join(path("busy")), stdio: "ignore" });
@@ -253,6 +274,7 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
       "project/dirty": "unsaved",
       "project/untracked": "unsaved",
       "project/ignored": "ask",
+      "project/built": "ask",
       "project/unpushed": "unsaved",
       "project/stashed": "unsaved",
       "project/gone": "orphan",
@@ -267,6 +289,8 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(evidence("project/dirty")).toMatch(/git status lists 1 .*file\.txt/);
     expect(evidence("project/untracked")).toMatch(/notes\.md/);
     expect(evidence("project/ignored")).toMatch(/ignored.*\.env/);
+    expect(evidence("project/built")).toMatch(/2 ignored.*: dist\/, node_modules\//);
+    expect(evidence("project/clean")).toMatch(/No T3 Code thread names it/);
     expect(evidence("project/unpushed")).toMatch(/on no remote branch/);
     expect(evidence("project/stashed")).toMatch(/1 stash entry .* stashed/);
     expect(evidence("project/gone")).toMatch(/is gone/);
@@ -314,7 +338,14 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
       join(root, "old-logs"),
     ]);
     expect(byPath.get(path("dirty"))!.command).toEqual(["whatfrees", "check", path("dirty")]);
+    expect(byPath.get(path("built"))!.command).toEqual(["whatfrees", "check", path("built")]);
     expect(byPath.get(path("busy"))!.command).toEqual(["whatfrees", "check", path("busy")]);
+  });
+
+  it("keeps local-only files in ignored output directories out of safe cleanup", async () => {
+    const result = await checkPath(path("built"), ctx());
+    expect(result.verdict).toBe("ask");
+    expect(result.evidence.join(" ")).toMatch(/ignored.*dist\//);
   });
 
   it("ends within the budget when git hangs, leaving what git didn't answer unchecked", async () => {
@@ -487,29 +518,77 @@ describe("check", () => {
     expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
   });
 
-  it("leaves an open WAL database and its sidecars untouched", async () => {
-    const writer = new DatabaseSync(database);
+  it("reads committed threads from a database T3 Code holds open, and writes nothing", async () => {
+    // T3 Code in another process: one committed thread only in the WAL, and one write still pending.
+    const writer = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { DatabaseSync } = require("node:sqlite");
+        const [file, gone, clean] = process.argv.slice(1);
+        const db = new DatabaseSync(file);
+        db.exec("pragma wal_autocheckpoint = 0");
+        const add = db.prepare("insert into orchestration_v2_projection_threads values (?, ?, null, null, json_object('worktreePath', ?))");
+        add.run("d", "Only in WAL", gone);
+        db.exec("begin immediate");
+        add.run("e", "Not committed", clean);
+        process.on("disconnect", () => {
+          db.exec("rollback");
+          db.exec("delete from orchestration_v2_projection_threads where thread_id = 'd'");
+          db.close();
+        });
+        process.send("ready");`,
+        database,
+        path("gone"),
+        path("clean"),
+      ],
+      { stdio: ["ignore", "ignore", "inherit", "ipc"] },
+    );
+    const exited = once(writer, "exit");
     try {
-      writer.exec(
-        `insert into projection_threads values ('d', 'Only in WAL', '${path("gone")}', null, null)`,
-      );
+      await Promise.race([
+        once(writer, "message"),
+        exited.then(([code, signal]) => {
+          throw new Error(`T3 fixture exited before it was ready (${signal ?? code}).`);
+        }),
+      ]);
       const dir = join(database, "..");
       const files = () => readdirSync(dir).sort();
       const contents = () => files().map((name) => readFileSync(join(dir, name)));
       expect(files()).toEqual(["statev2.sqlite", "statev2.sqlite-shm", "statev2.sqlite-wal"]);
-      const before = { files: files(), metadata: fingerprint(dir), contents: contents() };
-      const result = await checkPath(path("gone"), ctx());
-      expect(result.verdict).toBe("ask");
-      expect({ files: files(), metadata: fingerprint(dir), contents: contents() }).toEqual(before);
-      expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/);
-      expect((await checkPath(path("clean"), ctx())).verdict).toBe("ask");
+      const before = { metadata: fingerprint(dir), contents: contents() };
+
+      const gone = await checkPath(path("gone"), ctx());
+      expect(gone.verdict).toBe("ask");
+      expect(gone.evidence.join(" ")).toMatch(/"Only in WAL" is still open/);
+      const clean = await checkPath(path("clean"), ctx());
+      expect(clean.verdict).toBe("safe");
+      expect(clean.evidence.join(" ")).not.toMatch(/Not committed|couldn't be verified/);
       const listed = await worktrees.entries(ctx());
       expect(listed.find((e) => e.path === path("gone"))!.verdict).toBe("ask");
-      expect({ files: files(), metadata: fingerprint(dir), contents: contents() }).toEqual(before);
-      writer.exec("delete from projection_threads where thread_id = 'd'");
+      expect(listed.find((e) => e.path === path("clean"))!.verdict).toBe("safe");
+
+      expect({ metadata: fingerprint(dir), contents: contents() }).toEqual(before);
     } finally {
-      writer.close();
+      if (writer.connected) writer.disconnect();
+      expect(await exited).toEqual([0, null]);
     }
+  });
+
+  it("falls back to the legacy thread table", async () => {
+    const legacy = join(base, "legacy.sqlite");
+    const db = new DatabaseSync(legacy);
+    db.exec(`create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
+      insert into projection_threads values ('a', 'Legacy work', '${path("clean")}', null, '2026-11-01T00:00:00Z')`);
+    db.close();
+    expect(await t3Threads(legacy)).toEqual(
+      new Map([
+        [
+          path("clean"),
+          { title: "Legacy work", deletedAt: null, archivedAt: "2026-11-01T00:00:00Z" },
+        ],
+      ]),
+    );
   });
 
   it("treats a database with a stray sidecar as unknown, even for an orphan", async () => {
@@ -522,6 +601,13 @@ describe("check", () => {
     } finally {
       rmSync(journal);
     }
+  });
+
+  it("leaves an empty database with WAL sidecars unread and untouched", async () => {
+    const empty = join(base, "empty.sqlite");
+    for (const suffix of ["", "-wal", "-shm"]) writeFileSync(empty + suffix, "");
+    expect(await t3Threads(empty)).toBeUndefined();
+    expect(existsSync(`${empty}-wal`)).toBe(true);
   });
 
   it("re-runs the checks on one path", async () => {

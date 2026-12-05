@@ -368,6 +368,18 @@ describe("running sources", () => {
     );
   });
 
+  it("leaves Ollama's inspection-only rows out of the totals", async () => {
+    const ollama = defineSource({
+      id: "ollama",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [owned({ key: "model", verdict: "ask" })],
+    });
+    const report = await scan({ sources: [ollama], cache: false });
+    expect(report.entries).toHaveLength(1);
+    expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
+  });
+
   it("hides live entries and those under --min unless asked for all, and counts them in the totals", async () => {
     const source = defineSource({
       id: "owned",

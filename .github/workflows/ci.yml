@@ -57,6 +57,9 @@ jobs:
       # Vite Doctor, strict, fails on any error or warning. The docs app manifest comes from nuxt prepare, which install runs.
       - if: matrix.os == 'ubuntu-latest'
         run: pnpm check:doctor
+      # Unused exports, files and binaries.
+      - if: matrix.os == 'ubuntu-latest'
+        run: pnpm knip
       # test/build-output.test.ts runs `ccache -C` on a real cache when ccache is installed.
       - if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache

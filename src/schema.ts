@@ -49,7 +49,7 @@ export interface Entry {
   path?: string;
   bytes: Bytes;
   /** The size came from the size cache. */
-  cached?: true;
+  cached?: boolean;
   verdict: Verdict;
   /** The facts behind the verdict, one short sentence each. */
   evidence: string[];
