@@ -239,7 +239,11 @@ type Walked = Omit<Measured, "precision"> & { precision: Measured["precision"] |
 function sampled(parts: readonly Measured[], scale: number): Walked {
   const sum = (key: "frees" | "apparent" | "shared" | "files") =>
     parts.reduce((total, part) => total + part[key], 0);
-  const whole = parts.every((part) => part.precision === "exact" || part.error === "ENOENT");
+  // On APFS a whole walk is an upper bound; scaled up, either is an estimate.
+  const whole = parts.every(
+    (part) =>
+      part.precision === "exact" || part.precision === "upper-bound" || part.error === "ENOENT",
+  );
   const factor = whole ? scale : 1;
   return {
     path: parts[0]?.path ?? "",

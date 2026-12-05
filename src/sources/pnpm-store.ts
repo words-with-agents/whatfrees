@@ -99,7 +99,8 @@ export const pnpmStore = defineSource({
   entries(ctx): Found[] {
     return Array.from(stores(ctx), ([path, version]) => {
       const virtualStore = isDir(join(path, "links"));
-      const some = sample(join(path, "files"));
+      // A sample of `files` says nothing about the virtual store's slots beside it.
+      const some = virtualStore ? undefined : sample(join(path, "files"));
       return {
         key: path,
         what: `pnpm ${version} store`,

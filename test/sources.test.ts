@@ -243,7 +243,7 @@ describe("running sources", () => {
     const exact = (await scan({ sources: [source], exact: true })).entries[0]!;
     expect(estimate.bytes.precision).toBe("estimate");
     expect(estimate.evidence.join(" ")).toMatch(/estimated from 16 of its 64 folders/);
-    expect(exact.bytes.precision).toBe("exact");
+    expect(exact.bytes.precision).toBe(WHOLE_TREE);
     // The tree's own folder isn't in the sample; the 64 blobs are.
     expect(estimate.bytes.frees).toBeGreaterThanOrEqual(64 * 64 * 1024);
     expect(Math.abs(estimate.bytes.frees - exact.bytes.frees)).toBeLessThan(
