@@ -17,7 +17,7 @@ beforeEach(() => {
   base = mkdtempSync(join(scratch, "truth-"));
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
-afterAll(() => volume.dispose());
+afterAll(() => volume.dispose(), 120_000);
 
 it("npm: reported frees matches the disk usage of the cache that npm removes", async () => {
   const home = join(base, "home");

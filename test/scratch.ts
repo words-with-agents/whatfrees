@@ -24,7 +24,12 @@ export function makeScratch(): Scratch {
   const device = execFileSync("hdiutil", ["attach", "-nomount", `ram://${SECTORS}`], {
     encoding: "utf8",
   }).trim();
-  const detach = () => execFileSync("hdiutil", ["detach", "-force", device], { stdio: "ignore" });
+  // A busy volume (Spotlight, fseventsd) refuses to detach for a moment.
+  const detach = () =>
+    execFileSync("hdiutil", ["detach", "-force", "-quiet", device], {
+      stdio: "inherit",
+      timeout: 100_000,
+    });
   try {
     execFileSync("diskutil", ["erasevolume", "APFS", name, device], { stdio: "pipe" });
   } catch (error) {

@@ -21,7 +21,7 @@ import { diskUsage, measure } from "../../src/measure.ts";
 // of its own on macOS. The test still retries.
 const volume = makeScratch();
 const scratch = volume.dir;
-afterAll(() => volume.dispose());
+afterAll(() => volume.dispose(), 120_000);
 
 const KB = 1024;
 let fixtures = 0;
