@@ -9,6 +9,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, SkipSource, type SourceContext } from "../source.ts";
 import { onPath, ownerBytes, parseSize, runJson } from "./containers.ts";
+import { isRow, row, type Row } from "./places.ts";
 
 interface Df {
   images: { unique: number; used: boolean; dangling: boolean }[];
@@ -17,10 +18,6 @@ interface Df {
   cache: { bytes: number; used: boolean; shared: boolean }[];
 }
 
-type Row = Record<string, unknown>;
-
-const isRow = (value: unknown): value is Row => value !== null && typeof value === "object";
-const row = (value: unknown): Row => (isRow(value) ? value : {});
 const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter(isRow) : []);
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];

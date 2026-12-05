@@ -79,7 +79,8 @@ async function sized(
     if (item.bytes !== undefined) entries.push(toEntry(source, item, item.bytes, false));
     else if (item.path === undefined) entries.push(toEntry(source, item, unmeasured, false));
     else {
-      const stat = options.cache === undefined ? undefined : statLeaf(item.path);
+      const stat =
+        options.cache === undefined || item.cache === false ? undefined : statLeaf(item.path);
       const hit = stat === undefined ? undefined : options.cache?.get(item.path, stat.mtimeMs);
       if (hit && stat && matchesLeaf(hit, stat)) entries.push(toEntry(source, item, hit, true));
       else walk.push({ found: item, path: item.path, mtimeMs: stat?.mtimeMs });
@@ -101,7 +102,7 @@ async function sized(
       frees: m.frees,
       apparent: m.apparent,
       shared: m.shared,
-      precision: m.precision,
+      precision: m.precision === "exact" ? (item.precision ?? m.precision) : m.precision,
     };
     if (m.precision === "exact" && mtimeMs !== undefined)
       options.cache?.set(item.path!, mtimeMs, bytes);

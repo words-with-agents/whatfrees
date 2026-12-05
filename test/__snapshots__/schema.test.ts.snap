@@ -3,7 +3,7 @@
 exports[`keeps the shape of whatfrees/report@1 1`] = `
 {
   "budget": {
-    "ms": 5000,
+    "ms": null,
     "spent": 0,
   },
   "disk": [

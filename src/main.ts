@@ -86,7 +86,7 @@ function entryLine(entry: Entry): string {
   const where =
     entry.path !== undefined && !entry.command.includes(quote(entry.path)) ? ` ${entry.path}` : "";
   const facts = [...entry.evidence];
-  if (entry.bytes.shared > 0)
+  if (entry.bytes.shared > 0 && entry.bytes.precision !== "owner")
     facts.push(
       `du counts ${formatBytes(entry.bytes.apparent)}; ${formatBytes(entry.bytes.shared)} stays, hard-linked from outside`,
     );

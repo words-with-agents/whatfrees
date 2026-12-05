@@ -59,22 +59,39 @@ function stores(ctx: SourceContext): Map<string, string> {
   return stores;
 }
 
+/** The store each pnpm major uses under `--store-dir`; it appends the version unless the path ends in it. */
+const pnpmFor = new Map([
+  ["v3", "pnpm 7 to 9"],
+  ["v10", "pnpm 10"],
+  ["v11", "pnpm 11 and 12"],
+]);
+
 export const pnpmStore = defineSource({
   id: "pnpm-store",
-  description: "Versioned pnpm content-addressable stores.",
+  description:
+    "pnpm content-addressable stores: the files no project links to, which prune removes.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => storeRoots(ctx).some(isDir),
   entries(ctx): Found[] {
-    return Array.from(stores(ctx), ([path, version]) => ({
-      what: `pnpm ${version} store`,
-      path,
-      bytes: { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" },
-      verdict: "ask",
-      evidence: [
-        "Run pnpm store path in your project to identify the store that pnpm would use there.",
-        "Link counts don't tell us what pnpm would keep, so prune savings are unmeasured.",
-      ],
-      command: ["pnpm", "store", "path"],
-    }));
+    return Array.from(stores(ctx), ([path, version]) => {
+      const virtualStore = isDir(join(path, "links"));
+      return {
+        key: path,
+        what: `pnpm ${version} store`,
+        // `pnpm store prune` deletes the files here with one link left; the walk counts the same.
+        path: join(path, "files"),
+        precision: virtualStore ? ("lower-bound" as const) : ("upper-bound" as const),
+        verdict: "ask" as const,
+        evidence: [
+          "Counts the store files no project hard-links to, which pnpm store prune deletes.",
+          "pnpm 12 keeps those a project uses through a copy or clone.",
+          ...(virtualStore
+            ? ["Prune also frees global virtual store slots no project reaches, not counted here."]
+            : []),
+          `Run it with ${pnpmFor.get(version) ?? `the pnpm whose store is ${version}`}; another pnpm prunes an empty store nested inside this one.`,
+        ],
+        command: ["pnpm", "store", "prune", "--store-dir", path],
+      };
+    });
   },
 });

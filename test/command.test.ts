@@ -37,16 +37,22 @@ describe("the allow-list", () => {
   it("holds only known verbs", () => {
     const verbs = new Set(ALLOWED_COMMANDS.map((c) => c.split(" ").slice(0, 2).join(" ")));
     expect([...verbs].sort()).toEqual([
+      "avdmanager delete",
       "brew cleanup",
       "bun pm",
+      "cargo cache",
       "docker --config",
       "docker --host",
       "docker builder",
       "docker container",
       "docker image",
       "docker volume",
+      "env ANDROID_AVD_HOME=<path>",
+      "env GOCACHE=<path>",
+      "env GOMODCACHE=<path>",
       "git -C",
       "go clean",
+      "hf cache",
       "npm cache",
       "npx playwright",
       "ollama rm",
@@ -104,5 +110,15 @@ describe("the allow-list", () => {
     expect(shellCommand(["git", "-C", "/repo", "worktree", "remove", "/repo wt"])).toBe(
       "git -C /repo worktree remove '/repo wt'",
     );
+  });
+
+  it("validates paths inside flags and environment assignments", () => {
+    expect(shellCommand(["env", "GOCACHE=/home/me/go cache", "go", "clean", "-cache"])).toBe(
+      "env 'GOCACHE=/home/me/go cache' go clean -cache",
+    );
+    expect(isAllowed(["env", "GOCACHE=/", "go", "clean", "-cache"])).toBe(false);
+    expect(
+      isAllowed(["sdkmanager", "--uninstall", "platforms;android-34", "--sdk_root=relative"]),
+    ).toBe(false);
   });
 });

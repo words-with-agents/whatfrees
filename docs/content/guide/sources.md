@@ -7,7 +7,7 @@ icon: i-lucide-folder-search
 
 A source is one place that holds space. Each one has an id, the platforms it runs on, a cheap `detect` and an `entries` step. A source whose tool isn't on the machine reports nothing and raises no error.
 
-`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store,docker --all` to include entries from all three built-in sources.
+`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store,docker --all` to include entries from those three sources.
 
 ## Agent worktrees
 
@@ -30,7 +30,7 @@ For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread da
 
 The `pnpm-store` source looks for versioned stores, such as `v10`. It checks environment variables, settings files and the usual store folders without starting pnpm.
 
-The verdict is `ask` and the size is `unmeasured`: link counts don't tell what `pnpm store prune` keeps. The entry points you to `pnpm store path`, which identifies the store your project uses without removing anything. Use `--all` to include entries whose unmeasured savings would otherwise fall below the CLI's minimum.
+Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. The size counts the content files no project hard-links to any more, which are what prune deletes. pnpm 12 also keeps files a registered project copied or cloned, so the size is an upper bound; with a global virtual store (`links/`), prune also frees the slots no project reaches, so it is a lower bound. The verdict is `ask`: run the command with the pnpm major that wrote the store (`v3` is pnpm 7 to 9, `v10` is pnpm 10, `v11` is pnpm 11 and 12).
 
 ## Docker
 
@@ -45,6 +45,12 @@ The `docker` source asks the Docker daemon what its images, containers, volumes 
 | Unused volumes | `ask` | `docker volume rm <name>` |
 
 A daemon on another machine, through `tcp://`, `ssh://`, a bare `host:port` or a context that points there, is skipped with reason `remote`: its bytes aren't on this disk.
+
+## Caches and models
+
+Package-manager, dev-tool and model caches each have a source: npm, yarn, bun, pip, uv, cargo, go, gradle, maven, Homebrew, Playwright, Puppeteer, Xcode DerivedData and simulators, Android SDK packages and virtual devices, JetBrains, Ollama, LM Studio and Hugging Face. Paths come from each tool's environment variables and defaults; only `go env` and `xcrun simctl list` run, with a timeout.
+
+A tool's own clean command is used when it can target the measured folder, such as `npm cache clean --force --cache <root>` or `uv cache clean --cache-dir <path>`. Otherwise the command is `rm -rf -- <path>`: `safe` on the tool's default folder, and `ask` when an environment variable names the folder, since it may hold files the tool never wrote. Data that exists nowhere else, such as a virtual device or a model you pulled, is `ask`.
 
 ## Write your own
 

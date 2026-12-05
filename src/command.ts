@@ -32,15 +32,20 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "git -C <path> worktree remove --force <path>",
   "git -C <path> worktree prune",
   "pnpm store prune",
+  "pnpm store prune --store-dir <path>",
   "pnpm store path",
   "npm cache clean --force",
+  "npm cache clean --force --cache <path>",
   "yarn cache clean",
   "bun pm cache rm",
   "uv cache prune",
   "uv cache clean",
+  "uv cache clean --cache-dir <path>",
   "pip cache purge",
   "go clean -cache",
   "go clean -modcache",
+  "env GOCACHE=<path> go clean -cache",
+  "env GOMODCACHE=<path> go clean -modcache",
   "brew cleanup --prune=all",
   "npx playwright uninstall --all",
   ...["docker", "podman"].flatMap((tool) => [
@@ -51,8 +56,15 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   ...["--host <name>", "--config <path> --context <name>"].flatMap((endpoint) =>
     dockerCleanup.map((command) => `docker ${endpoint} ${command}`),
   ),
+  "cargo cache --autoclean",
+  "hf cache rm -y <name>",
+  "hf cache rm -y <name> --cache-dir <path>",
   "xcrun simctl delete unavailable",
+  "xcrun simctl delete <uuid>",
   "sdkmanager --uninstall <name>",
+  "sdkmanager --uninstall <name> --sdk_root=<path>",
+  "avdmanager delete avd -n <name>",
+  "env ANDROID_AVD_HOME=<path> avdmanager delete avd -n <name>",
   "ollama rm <name>",
   "whatfrees check <path>",
 ];
@@ -60,9 +72,14 @@ export const ALLOWED_COMMANDS: readonly string[] = [
 const patterns = ALLOWED_COMMANDS.map((pattern) => pattern.split(" "));
 
 function fits(token: string, word: string): boolean {
+  if (token.endsWith("=<path>")) {
+    const prefix = token.slice(0, -"<path>".length);
+    return word.startsWith(prefix) && fits("<path>", word.slice(prefix.length));
+  }
   if (token === "<path>")
     return isAbsolute(word) && normalize(word) === word && word !== "/" && !word.endsWith("/");
   if (token === "<name>") return word !== "" && !word.startsWith("-");
+  if (token === "<uuid>") return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(word);
   return token === word;
 }
 

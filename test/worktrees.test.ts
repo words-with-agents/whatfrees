@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { check } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
+import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 
@@ -323,28 +324,44 @@ describe("check", () => {
 });
 
 describe("pnpm store", () => {
-  it("lists candidate stores without designating one as active or estimating prune savings", async () => {
+  it("counts the files prune removes and pins the command to each store", async () => {
     const data = join(base, "data");
     const configured = join(base, "configured-store");
     const defaultRoot =
       ctx().platform === "darwin"
         ? join(home, "Library", "pnpm", "store")
         : join(data, "pnpm", "store");
-    const paths = [join(configured, "v11"), join(defaultRoot, "v11"), join(defaultRoot, "v12")];
+    const paths = [join(configured, "v11"), join(defaultRoot, "v10"), join(defaultRoot, "v11")];
     for (const store of paths) {
       mkdirSync(join(store, "files"), { recursive: true });
       writeFileSync(join(store, "files", "single-link-blob"), "u".repeat(64 * 1024));
     }
+    mkdirSync(join(defaultRoot, "v11", "links"));
     const list = await pnpmStore.entries(
       ctx({ env: { ...env, XDG_DATA_HOME: data, npm_config_store_dir: configured } }),
     );
-    expect(list.map((item) => item.path)).toEqual(paths);
-    for (const item of list)
+    expect(list.map((item) => [item.key, item.path, item.precision])).toEqual([
+      [paths[0], join(paths[0]!, "files"), "upper-bound"],
+      [paths[1], join(paths[1]!, "files"), "upper-bound"],
+      [paths[2], join(paths[2]!, "files"), "lower-bound"],
+    ]);
+    for (const [i, item] of list.entries())
       expect(item).toMatchObject({
         verdict: "ask",
-        command: ["pnpm", "store", "path"],
-        bytes: { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" },
+        command: ["pnpm", "store", "prune", "--store-dir", paths[i]],
       });
+    expect(list[1]!.evidence?.join(" ")).toMatch(/pnpm 10\b/);
+    expect(list[2]!.evidence?.join(" ")).toMatch(/pnpm 11 and 12/);
+
+    const run = await runSources([pnpmStore], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env: { XDG_DATA_HOME: data, npm_config_store_dir: configured },
+    });
+    const bytes = run.entries.find((entry) => entry.id === `pnpm-store:${paths[0]}`)!.bytes;
+    expect(bytes).toMatchObject({ precision: "upper-bound", shared: 0 });
+    expect(bytes.frees).toBeGreaterThanOrEqual(64 * 1024);
   });
 
   it("detects nothing without a store", async () => {

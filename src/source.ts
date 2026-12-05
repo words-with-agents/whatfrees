@@ -26,10 +26,17 @@ export interface Found {
   path?: string;
   /** Leave out to have whatfrees measure `path`. */
   bytes?: Bytes;
+  /**
+   * The precision of a complete walk of `path` when the command frees less (`upper-bound`) or
+   * more (`lower-bound`) than the walk counts.
+   */
+  precision?: "upper-bound" | "lower-bound";
   verdict: Verdict;
   evidence?: string[];
   /** The command that frees it, as words; whatfrees quotes them and checks the verb is allowed. */
   command: Argv;
+  /** Do not cache a mutable tree whose root mtime cannot validate its size. */
+  cache?: false;
   then?: Argv;
   lastUsed?: Date | null;
 }

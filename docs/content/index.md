@@ -8,7 +8,7 @@ seo.title: whatfrees · What deleting it really frees
 ::whatfrees-hero
 # What does deleting it really free?
 
-whatfrees looks at agent worktrees and pnpm stores on a Linux or macOS disk. It reports what it finds, how many bytes it can account for, and what to do next. It deletes nothing.
+whatfrees looks at agent worktrees, pnpm stores, Docker, and package-manager, dev-tool and model caches on a Linux or macOS disk. It reports what it finds, how many bytes it can account for, and what to do next. It deletes nothing.
 
 #agents
 ```text

@@ -51,7 +51,7 @@ const owners = defineSource({
 });
 
 it("keeps the shape of whatfrees/report@1", async () => {
-  const report: Report = await scan({ sources: [owners], cache: false, min: 50 * MB });
+  const report: Report = await scan({ sources: [owners], cache: false, min: 50 * MB, exact: true });
   expect(report.schema).toBe(REPORT_SCHEMA);
   expect(report.disk.length).toBeGreaterThan(0);
   const stable = {
