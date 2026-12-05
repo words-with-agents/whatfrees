@@ -338,44 +338,25 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
   return all;
 }
 
-/**
- * How the database can be read without writing to it or its sidecars, and what must still hold
- * after the read for it to count. With no sidecars, nothing else has it open: an immutable read sees
- * all of it, as long as the file itself doesn't change meanwhile. While T3 Code runs, a WAL and its
- * `-shm` exist; a separate process maps that `-shm` read-only rather than borrowing a writable
- * mapping from a library caller. A hot rollback journal cannot be read safely.
- */
+// SQLite can write to a live WAL even with a read-only connection. An immutable connection
+// avoids those writes but ignores the WAL, so only trust it if there are no sidecars and the
+// main file stays unchanged across the read.
 function readState(file: string): string | undefined {
   const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size === 0n) return undefined;
-  const wal = lstat(file + "-wal");
-  const shm = lstat(file + "-shm");
-  if (lstat(file + "-journal") || Boolean(wal) !== Boolean(shm)) return undefined;
-  if (wal && (!wal.isFile() || !shm?.isFile())) return undefined;
-  return [
-    wal ? "wal" : "immutable",
-    stat.dev,
-    stat.ino,
-    stat.size,
-    stat.mtimeNs,
-    stat.ctimeNs,
-  ].join(":");
+  if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix))) return undefined;
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
 const THREAD_READER = `
   const { DatabaseSync } = require('node:sqlite');
-  const { lstatSync } = require('node:fs');
   const { pathToFileURL } = require('node:url');
-  const [file, mode] = process.argv.slice(1);
+  const [file] = process.argv.slice(1);
   const uri = pathToFileURL(file);
-  if (mode === 'wal') {
-    if (!lstatSync(file).size || !lstatSync(file + '-wal').isFile() || !lstatSync(file + '-shm').isFile())
-      throw new Error('WAL state changed');
-    uri.search = 'mode=ro&readonly_shm=1';
-  } else uri.search = 'immutable=1';
+  uri.search = 'immutable=1';
   const db = new DatabaseSync(uri.href, { readOnly: true });
   try {
-    db.exec('begin');
+    db.exec('pragma temp_store = memory; begin');
     const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
     const v2 = tables.has('orchestration_v2_projection_threads');
     const legacy = tables.has('projection_threads');
@@ -395,9 +376,9 @@ const THREAD_READER = `
 
 type ThreadRow = { path: string } & Thread;
 
-function readThreads(file: string, mode: string): Promise<ThreadRow[] | undefined> {
+function readThreads(file: string): Promise<ThreadRow[] | undefined> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", THREAD_READER, "--", file, mode], {
+    const child = spawn(process.execPath, ["-e", THREAD_READER, "--", file], {
       signal: AbortSignal.timeout(2000),
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: {},
@@ -425,7 +406,7 @@ export async function t3Threads(file: string): Promise<Map<string, Thread> | und
   try {
     const state = readState(file);
     if (state === undefined) return undefined;
-    const rows = await readThreads(file, state.startsWith("wal:") ? "wal" : "immutable");
+    const rows = await readThreads(file);
     if (rows === undefined || readState(file) !== state) return undefined;
     const threads = new Map<string, Thread>();
     const keys = new Map<string, string>();

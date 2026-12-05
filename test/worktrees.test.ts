@@ -2,6 +2,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
+  chmodSync,
   mkdirSync,
   existsSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -518,7 +520,7 @@ describe("check", () => {
     expect(readdirSync(join(database, ".."))).toEqual(["statev2.sqlite"]);
   });
 
-  it("reads committed threads from a database T3 Code holds open, and writes nothing", async () => {
+  it("keeps T3 worktrees at ask while a live WAL prevents a safe read", async () => {
     // T3 Code in another process: one committed thread only in the WAL, and one write still pending.
     const writer = spawn(
       process.execPath,
@@ -560,19 +562,20 @@ describe("check", () => {
 
       const gone = await checkPath(path("gone"), ctx());
       expect(gone.verdict).toBe("ask");
-      expect(gone.evidence.join(" ")).toMatch(/"Only in WAL" is still open/);
+      expect(gone.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
       const clean = await checkPath(path("clean"), ctx());
-      expect(clean.verdict).toBe("safe");
-      expect(clean.evidence.join(" ")).not.toMatch(/Not committed|couldn't be verified/);
+      expect(clean.verdict).toBe("ask");
+      expect(clean.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
       const listed = await worktrees.entries(ctx());
       expect(listed.find((e) => e.path === path("gone"))!.verdict).toBe("ask");
-      expect(listed.find((e) => e.path === path("clean"))!.verdict).toBe("safe");
+      expect(listed.find((e) => e.path === path("clean"))!.verdict).toBe("ask");
 
       expect({ metadata: fingerprint(dir), contents: contents() }).toEqual(before);
     } finally {
       if (writer.connected) writer.disconnect();
       expect(await exited).toEqual([0, null]);
     }
+    expect((await checkPath(path("clean"), ctx())).verdict).toBe("safe");
   });
 
   it("falls back to the legacy thread table", async () => {
@@ -627,7 +630,7 @@ describe("check", () => {
       const sidecars = [database, `${database}-wal`, `${database}-shm`];
       const contents = () => sidecars.map((file) => readFileSync(file));
       const before = contents();
-      expect((await t3Threads(database))?.get(path("clean"))?.title).toBe("Committed in WAL");
+      expect(await t3Threads(database)).toBeUndefined();
       expect(contents()).toEqual(before);
     } finally {
       db.exec("delete from orchestration_v2_projection_threads where thread_id = 'same-process'");
@@ -640,6 +643,25 @@ describe("check", () => {
     for (const suffix of ["", "-wal", "-shm"]) writeFileSync(empty + suffix, "");
     expect(await t3Threads(empty)).toBeUndefined();
     expect(existsSync(`${empty}-wal`)).toBe(true);
+  });
+
+  it("preserves a truncated WAL's permissions while T3 holds it open", async () => {
+    const file = join(base, "truncated.sqlite");
+    const wal = `${file}-wal`;
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`pragma journal_mode = wal;
+        create table projection_threads (thread_id text primary key, title text, worktree_path text, deleted_at text, archived_at text);
+        pragma wal_checkpoint(truncate);`);
+      chmodSync(file, 0o644);
+      chmodSync(wal, 0o600);
+      expect(statSync(wal).size).toBe(0);
+      const threads = await t3Threads(file);
+      expect(statSync(wal).mode & 0o777).toBe(0o600);
+      expect(threads).toBeUndefined();
+    } finally {
+      db.close();
+    }
   });
 
   it("re-runs the checks on one path", async () => {

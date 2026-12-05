@@ -215,10 +215,11 @@ function avdPath(root: string, name: string): string | undefined {
   try {
     const config = readFileSync(join(root, `${name}.ini`), "utf8");
     const paths = [...config.matchAll(/^\s*path\s*=([^\r\n]*)/gm)];
-    const registered = paths[0]?.[1]?.trim();
+    const registered = paths[0]?.[1]?.trim().replace(/\/+$/, "");
     if (paths.length !== 1 || !registered || !isAbsolute(registered)) return undefined;
+    if (!lstatSync(registered).isDirectory()) return undefined;
     const physical = realpathSync.native(registered);
-    if (physical === "/" || !lstatSync(registered).isDirectory()) return undefined;
+    if (physical === "/") return undefined;
     const lexical = resolve(registered);
     if (lexical === registered) return lexical;
     return physical;

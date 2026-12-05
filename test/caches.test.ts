@@ -421,7 +421,9 @@ describe("one source per cache, on a fixture home", () => {
         writeFileSync(join(m.home, "avds/Pixel_7.ini"), `path=${m.home}/custom/phone\n`);
         mkdirSync(join(m.home, "custom/linked/child"), { recursive: true });
         symlinkSync(join(m.home, "custom/linked/child"), join(m.home, "jump"));
-        writeFileSync(join(m.home, "avds/Linked.ini"), `path=${m.home}/jump/../data\n`);
+        writeFileSync(join(m.home, "avds/Linked.ini"), `path=${m.home}/jump/../data//\n`);
+        symlinkSync(join(m.home, "data"), join(m.home, "avds/Alias.avd"));
+        writeFileSync(join(m.home, "avds/Alias.ini"), `path=${m.home}/avds/Alias.avd/\n`);
         writeFileSync(
           join(m.home, "avds/Ambiguous.ini"),
           `path=${m.home}/avds/Ambiguous.avd\npath=${m.home}/custom/phone\n`,
