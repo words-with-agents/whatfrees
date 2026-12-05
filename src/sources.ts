@@ -4,6 +4,7 @@ import { runSourcesWithOutcome } from "./source-runner.ts";
 import type { Cache } from "./cache.ts";
 import type { Entry, Skipped } from "./schema.ts";
 import type { Platform, Source } from "./source.ts";
+import { buildOutputSources } from "./sources/build-output.ts";
 import { devToolSources } from "./sources/dev-tools.ts";
 import { docker } from "./sources/docker.ts";
 import { modelSources } from "./sources/models.ts";
@@ -30,6 +31,7 @@ export const sources: readonly Source[] = [
   ...packageManagerSources(),
   ...devToolSources(),
   ...modelSources(),
+  ...buildOutputSources(),
 ];
 
 export interface RunOptions {
