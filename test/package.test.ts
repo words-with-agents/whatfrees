@@ -107,12 +107,18 @@ describe("the packed package", () => {
         const leaves = [exampleSource(join(disk.home, ".cache/tool"))];
         const exact = await lib.scan({ sources: leaves, exact: true });
         expect(exact.entries).toHaveLength(1);
+        expect(exact.entries[0]!.cached).toBeUndefined();
         expect(exact.entries[0]!.bytes.measuredAt).toBeUndefined();
         // --exact reads nothing from the cache, but keeps what it measured for the next run.
         expect(existsSync(cacheFile)).toBe(true);
         const warm = await lib.scan({ sources: leaves });
-        const { measuredAt, ...bytes } = warm.entries[0]!.bytes;
-        expect({ ...warm.entries[0], bytes }).toEqual(exact.entries[0]);
+        const {
+          cached,
+          bytes: { measuredAt, ...bytes },
+          ...entry
+        } = warm.entries[0]!;
+        expect({ ...entry, bytes }).toEqual(exact.entries[0]);
+        expect(cached).toBe(true);
         expect(measuredAt).toBeTypeOf("string");
         await lib.check(join(disk.leftovers, "live-repo"));
       } finally {

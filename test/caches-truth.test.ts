@@ -4,16 +4,19 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
 import { runSources, sources } from "../src/sources.ts";
 
 // tmpfs gives exact block counts; on a disk with other writers the delta is noisier.
 const scratch = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
-const base = mkdtempSync(join(scratch, "whatfrees-truth-"));
-afterAll(() => rmSync(base, { recursive: true, force: true }));
+let base: string;
+beforeEach(() => {
+  base = mkdtempSync(join(scratch, "whatfrees-truth-"));
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
 
-it("npm: the frees whatfrees reports is what `npm cache clean --force` gives back", async () => {
+it("npm: reported frees matches the disk usage of the cache that npm removes", async () => {
   const home = join(base, "home");
   const cache = join(home, ".npm");
   const override = join(base, "other npm cache");
@@ -58,15 +61,15 @@ it("npm: the frees whatfrees reports is what `npm cache clean --force` gives bac
   const reported = selected.bytes.frees;
   expect(reported).toBeGreaterThan(100_000);
 
-  const before = diskUsage(cache).free;
+  // Measure only the subtree npm removes: volume free space also moves with other writers.
+  const usage = execFileSync("du", ["-sk", selected.path!], { encoding: "utf8" });
+  const allocated = Number(usage.split(/\s+/, 1)[0]) * 1024;
+  expect(Math.abs(allocated - reported)).toBeLessThan(1024);
   execFileSync("sh", ["-c", selected.command], { env, stdio: "ignore" });
-  const gained = diskUsage(base).free - before;
-  // npm writes its own log for this command into the cache directory, so the directory itself comes back.
   expect(existsSync(join(cache, "_cacache"))).toBe(false);
   expect(existsSync(join(override, "_cacache"))).toBe(true);
   expect(existsSync(join(cache, "_npx/payload"))).toBe(true);
   expect(existsSync(join(override, "_npx/payload"))).toBe(true);
-  expect(Math.abs(gained - reported)).toBeLessThanOrEqual(Math.max(reported * 0.01, 64 * 1024));
 });
 
 it("pnpm: the frees whatfrees reports is what `pnpm store prune` gives back", async () => {

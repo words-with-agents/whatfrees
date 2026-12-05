@@ -99,7 +99,8 @@ function git(
       return await run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
         timeoutMs: left,
         // No optional locks: `git status` would otherwise refresh and rewrite the checkout's index.
-        env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+        // No lazy fetch: in a partial clone, a walk that meets a missing object would download it.
+        env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         ...(input === undefined ? {} : { input }),
       });
@@ -113,16 +114,27 @@ function git(
   });
 }
 
+/** Why a checkout's unpushed commits are unknown: the budget, or what git said. */
+function unlisted(error: unknown): string {
+  // SAFETY: git() and the fact reads only throw Error instances.
+  return error instanceof GitBudgetSpent
+    ? "The budget ran out before git listed its unpushed commits."
+    : `git couldn't list its unpushed commits (${(error as Error).message}).`;
+}
+
 /**
  * Marks every checkout of one repository whose work no remote has: a stash made on its branch, a
  * HEAD no remote branch reaches, or, for a clone, any local branch ahead of the remotes. One
  * `rev-list` answers for all the repository's HEADs: it prints a HEAD exactly when it is unpushed.
+ * A HEAD that is a remote branch's tip needs no walk. Reachability is checked fresh because
+ * shallow fetches can change the commit graph without moving any refs.
  */
 async function markUnpushed(
   group: State[],
   ctx: Context,
   gate: Gate,
   until: number,
+  startStatus: (state: State) => void,
 ): Promise<void> {
   const { common, main } = group[0]!.seen.git!;
   const stashed = stashes(common);
@@ -161,17 +173,63 @@ async function markUnpushed(
       group.filter((s) => s.seen.place.kind === "worktree").map((s) => ids.get(s.seen.git!.head)),
     ),
   ].filter((id) => id !== undefined);
-  const unpushed = new Set<string>();
+  const tips = new Set<string>();
+  let enumerated = false;
   if (worktreeIds.length > 0) {
-    const listed = await git(
-      main,
-      ["rev-list", "--ignore-missing", ...worktreeIds, "--not", "--remotes"],
-      ctx,
-      gate,
-      until,
-      { timeoutMs: REV_LIST_TIMEOUT_MS },
-    );
-    for (const id of listed.split("\n")) unpushed.add(id);
+    try {
+      const out = await git(
+        main,
+        ["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
+        ctx,
+        gate,
+        until,
+      );
+      for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
+      enumerated = true;
+    } catch {
+      // If Git couldn't enumerate the tips, try the walk without the shortcut.
+    }
+  }
+  const asked = worktreeIds.filter((id) => !tips.has(id));
+  const batch =
+    asked.length === 0
+      ? undefined
+      : git(
+          main,
+          enumerated
+            ? ["rev-list", "--ignore-missing", "--stdin"]
+            : ["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"],
+          ctx,
+          gate,
+          until,
+          {
+            input: `${[...asked, ...Array.from(tips, (id) => `^${id}`)].join("\n")}\n`,
+            timeoutMs: REV_LIST_TIMEOUT_MS,
+          },
+        );
+  if (batch !== undefined) {
+    for (const state of group) {
+      const { seen, verdict } = state;
+      const id = ids.get(seen.git!.head);
+      if (
+        verdict === undefined &&
+        seen.place.kind === "worktree" &&
+        id !== undefined &&
+        tips.has(id)
+      )
+        startStatus(state);
+    }
+  }
+  // Why git couldn't answer for the HEADs it was asked about; the tips stand without it.
+  let failed: string | undefined;
+  const unpushed = new Set<string>();
+  if (batch !== undefined) {
+    try {
+      const listed = await batch;
+      for (const id of listed.split("\n")) unpushed.add(id);
+    } catch (error) {
+      failed = unlisted(error);
+    }
   }
   for (const s of group) {
     const id = ids.get(s.seen.git!.head);
@@ -179,6 +237,9 @@ async function markUnpushed(
     if (id === undefined) {
       s.verdict ??= "unchecked";
       s.evidence.push("git couldn't resolve its HEAD.");
+    } else if (kind === "worktree" && failed !== undefined && !tips.has(id)) {
+      s.verdict ??= "unchecked";
+      s.evidence.push(failed);
     } else if (kind === "worktree" && unpushed.has(id)) {
       s.verdict = "unsaved";
       s.evidence.push(
@@ -186,17 +247,24 @@ async function markUnpushed(
       );
     } else if (kind === "clone" && s.verdict === undefined) {
       // A clone takes its local branches with it, not only HEAD.
-      const out = await git(
-        main,
-        ["rev-list", "--count", "--ignore-missing", id, "--branches", "--not", "--remotes"],
-        ctx,
-        gate,
-        until,
-      );
-      const count = Number(out.trim());
-      if (count > 0) {
-        s.verdict = "unsaved";
-        s.evidence.push(`${count} commits on its HEAD or local branches are on no remote branch.`);
+      try {
+        const out = await git(
+          main,
+          ["rev-list", "--count", "--ignore-missing", id, "--branches", "--not", "--remotes"],
+          ctx,
+          gate,
+          until,
+        );
+        const count = Number(out.trim());
+        if (count > 0) {
+          s.verdict = "unsaved";
+          s.evidence.push(
+            `${count} commits on its HEAD or local branches are on no remote branch.`,
+          );
+        }
+      } catch (error) {
+        s.verdict = "unchecked";
+        s.evidence.push(unlisted(error));
       }
       const linked = list(join(common, "worktrees")).length;
       if (linked > 0) {
@@ -340,35 +408,32 @@ async function assess(
     return state;
   });
 
-  // Each repository's checkouts go to git status as soon as its rev-list has answered, so the
-  // slow statuses start while other repositories are still being asked.
   const deadline = options.gitDeadline ?? Infinity;
   const pending = states.filter((s) => s.asksGit);
+  const statuses = new Map<State, Promise<Status>>();
+  const startStatus = (state: State) => {
+    if (!statuses.has(state)) statuses.set(state, status(state.seen, ctx, gate, deadline));
+  };
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
       try {
-        await markUnpushed(group, ctx, gate, deadline);
+        await markUnpushed(group, ctx, gate, deadline, startStatus);
+        for (const state of group) if (state.verdict === undefined) startStatus(state);
       } catch (error) {
-        for (const s of group) {
-          s.verdict ??= "unchecked";
-          s.evidence.push(
-            error instanceof GitBudgetSpent
-              ? "The budget ran out before git listed its unpushed commits."
-              : `git couldn't list its unpushed commits (${(error as Error).message}).`,
-          );
+        for (const state of group) {
+          state.verdict ??= "unchecked";
+          state.evidence.push(unlisted(error));
         }
       }
-      await Promise.all(
-        group
-          .filter((s) => s.verdict === undefined)
-          .map(async (s) => {
-            const answer = await status(s.seen, ctx, gate, deadline);
-            if (answer.verdict !== undefined) s.verdict = answer.verdict;
-            s.evidence.push(...answer.evidence);
-          }),
-      );
     }),
   );
+  for (const [s, answer] of await Promise.all(
+    Array.from(statuses, async ([state, result]) => [state, await result] as const),
+  )) {
+    if (s.verdict !== undefined) continue;
+    if (answer.verdict !== undefined) s.verdict = answer.verdict;
+    s.evidence.push(...answer.evidence);
+  }
   return states.map(({ seen: s, evidence, verdict }) => {
     const { place, git, gitIssue, touched } = s;
     const thread = threads?.get(place.path);

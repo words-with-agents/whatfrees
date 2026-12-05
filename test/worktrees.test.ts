@@ -338,6 +338,78 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(clean.evidence.join(" ")).toMatch(/budget ran out/);
   });
 
+  it("trusts a HEAD at a remote branch's tip without asking git rev-list", async () => {
+    // git's own binary: a git found on PATH may be a wrapper that looks up PATH again.
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "no-rev-list-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor a; do [ "$a" = rev-list ] && exit 1; done\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
+    });
+    const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
+    expect(verdict(path("clean"))).toBe("safe");
+    expect(verdict(path("unpushed"))).toBe("unchecked");
+  }, 20_000);
+
+  it("rejects a detached HEAD at a shadowed packed remote tip", async () => {
+    const checkout = path("shadowed-tip");
+    const tip = (await git(path("unpushed"), "rev-parse", "HEAD")).trim();
+    const ancestor = (await git(repo, "rev-parse", "origin/main")).trim();
+    const ref = "refs/remotes/origin/shadowed-tip";
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, tip);
+    age(checkout, 3, gitdir("shadowed-tip"));
+    try {
+      await git(repo, "update-ref", ref, tip);
+      await git(repo, "pack-refs", "--all");
+      expect((await checkPath(checkout, ctx())).verdict).toBe("safe");
+      await git(repo, "update-ref", ref, ancestor);
+      expect(await git(repo, "rev-list", tip, "--not", "--remotes")).toBe(`${tip}\n`);
+      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      const lock = join(repo, ".git", "refs", "remotes", "origin", "pending.lock");
+      writeFileSync(lock, `${tip}\n`);
+      try {
+        expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      } finally {
+        rmSync(lock);
+      }
+    } finally {
+      await git(repo, "update-ref", "-d", ref);
+      await git(repo, "worktree", "remove", checkout);
+    }
+  });
+
+  it("skips git status when reachability already found unpushed work", async () => {
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "record-status-bin");
+    const calls = join(bin, "status-calls");
+    mkdirSync(bin);
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nif [ "$5" = status ]; then printf '%s\\n' "$2" >> "$WHATFREES_STATUS_CALLS"; fi\nexec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}`, WHATFREES_STATUS_CALLS: calls },
+    });
+    const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
+    const checked = readFileSync(calls, "utf8").split("\n");
+    expect(verdict(path("unpushed"))).toBe("unsaved");
+    expect(checked).not.toContain(path("unpushed"));
+    expect(checked).toContain(path("clean"));
+  });
+
   it("does not offer recursive removal of a clone with unchecked submodules", async () => {
     const extra = join(base, "submodule-root");
     const clone = join(extra, "clone");
@@ -471,7 +543,7 @@ describe("earlier runs", () => {
   const sized = path("sized");
   let cacheHome: string;
   let cache: Cache;
-  const entry = async () => {
+  const entry = async (target = sized) => {
     const run = await runSources([worktrees], {
       budgetMs: Infinity,
       platform: ctx().platform,
@@ -480,7 +552,7 @@ describe("earlier runs", () => {
       cache: (cache = await openCache(cacheHome)),
     });
     await cache.save();
-    return run.entries.find((e) => e.path === sized)!;
+    return run.entries.find((e) => e.path === target)!;
   };
 
   beforeEach(() => {
@@ -551,6 +623,26 @@ describe("earlier runs", () => {
     }
   });
 
+  it("asks the remotes again when a shallow fetch keeps the same tip", async () => {
+    const clone = join(base, "shallow-fetch-repo");
+    const checkout = path("shallow-fetch");
+    await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
+    const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
+    const tips = await refs();
+    await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
+    age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
+    try {
+      expect((await entry(checkout)).verdict).toBe("safe");
+      await git(clone, "fetch", "-q", "--depth=1", "origin");
+      expect(await refs()).toBe(tips);
+      expect((await entry(checkout)).verdict).toBe("unsaved");
+      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+    } finally {
+      await git(clone, "worktree", "remove", checkout);
+      rmSync(clone, { recursive: true });
+    }
+  });
+
   it("never reuses liveness: a process or a recent change makes a cached place live", async () => {
     await entry();
     expect((await entry()).verdict).toBe("safe");
@@ -558,8 +650,9 @@ describe("earlier runs", () => {
     try {
       await new Promise((resolve) => sleeper.once("spawn", resolve));
       const busy = await entry();
+      expect(busy.cached).toBe(true);
       expect(busy.verdict).toBe("live");
-      expect(busy.evidence).toEqual(["A running process works inside it."]);
+      expect(busy.evidence).toContain("A running process works inside it.");
     } finally {
       sleeper.kill();
       await new Promise((resolve) => sleeper.once("exit", resolve));
@@ -567,7 +660,11 @@ describe("earlier runs", () => {
     expect((await entry()).verdict).toBe("safe");
     const recent = Date.now() / 1000;
     utimesSync(join(gitdir("sized"), "logs", "HEAD"), recent, recent);
-    expect((await entry()).verdict).toBe("live");
+    const changed = await entry();
+    expect(changed.verdict).toBe("live");
+    expect(changed.evidence).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^It changed /)]),
+    );
     age(sized, 3, gitdir("sized"));
   });
 
