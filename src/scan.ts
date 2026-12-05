@@ -88,10 +88,22 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   await cache?.save();
 
   const totals = { safe: 0, orphan: 0, ask: 0 };
-  for (const entry of run.entries)
+  for (const entry of run.entries) {
     // Ollama rows print `ls -l` to inspect a manifest; nothing the report prints frees their bytes.
-    if (entry.verdict in totals && entry.source !== "ollama")
-      totals[entry.verdict as keyof typeof totals] += entry.bytes.frees;
+    if (entry.source === "ollama") continue;
+    const { frees } = entry.bytes;
+    switch (entry.verdict) {
+      case "safe":
+        totals.safe += frees;
+        break;
+      case "orphan":
+        totals.orphan += frees;
+        break;
+      case "ask":
+        totals.ask += frees;
+        break;
+    }
+  }
 
   const min = options.min ?? 0;
   const shown = options.all

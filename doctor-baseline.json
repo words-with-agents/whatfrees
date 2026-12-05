@@ -29,11 +29,6 @@
       "fingerprint": "43389e14c7be1f53dffb846f4b77b47c306c6cff8c0e3017733f57220164b36c"
     },
     {
-      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
-      "file": "src/scan.ts",
-      "fingerprint": "8baf6fc77f47e1ffde25c2be4d4c386035035e1c068b9b327091e4adeafed76e"
-    },
-    {
       "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
       "file": "src/cli.ts",
       "fingerprint": "d532a7ec62c7af19a497064328c7c2f33a9340bb42699bbc965d44c68078f587"
@@ -67,11 +62,6 @@
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
       "file": "src/measure/walk.ts",
       "fingerprint": "4677acd6a37001347d9e400b497431c51fdc80d591403b570832ad9c0a8ca396"
-    },
-    {
-      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
-      "file": "src/scan.ts",
-      "fingerprint": "f161620d039c7924c54e3117c28dfe451bfe9e900dd23f455d1eaa3de598fb0b"
     },
     {
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
