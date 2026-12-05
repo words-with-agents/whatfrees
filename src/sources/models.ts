@@ -122,15 +122,13 @@ function ollamaModels(ctx: SourceContext): Found[] {
   return out;
 }
 
-function ollama(): Source {
-  return defineSource({
-    id: "ollama",
-    description: "Models Ollama pulled, sized from their manifests.",
-    platforms: ["linux", "darwin"],
-    detect: (ctx) => ollamaRoots(ctx).some((root) => existsSync(join(root, "manifests"))),
-    entries: ollamaModels,
-  });
-}
+export const ollama = defineSource({
+  id: "ollama",
+  description: "Models Ollama pulled, sized from their manifests.",
+  platforms: ["linux", "darwin"],
+  detect: (ctx) => ollamaRoots(ctx).some((root) => existsSync(join(root, "manifests"))),
+  entries: ollamaModels,
+});
 
 function lmStudio(ctx: SourceContext): Place[] {
   const roots = [
@@ -190,7 +188,7 @@ function huggingFace(ctx: SourceContext): Place[] {
 
 export function modelSources(): Source[] {
   return [
-    ollama(),
+    ollama,
     placeSource({
       id: "lm-studio",
       description: "Models LM Studio downloaded.",

@@ -8,6 +8,7 @@ import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
 import { sources as registry, type Platform, type Source } from "./sources.ts";
+import { ollama } from "./sources/models.ts";
 import { checkPath } from "./sources/worktrees.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
@@ -76,21 +77,25 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const cache =
     options.cache === false ? undefined : await openCache(cacheDir(env, platform, home));
 
-  const run = await runSourcesWithOutcome(pick(options.sources ?? registry, options.only), {
-    budgetMs,
-    platform,
-    home,
-    env,
-    roots,
-    ...(cache === undefined ? {} : { cache }),
-    ...(options.exact ? { refresh: true } : {}),
-  });
+  const run = await runSourcesWithOutcome(
+    pick(options.sources ?? registry, options.only),
+    {
+      budgetMs,
+      platform,
+      home,
+      env,
+      roots,
+      ...(cache === undefined ? {} : { cache }),
+      ...(options.exact ? { refresh: true } : {}),
+    },
+    ollama,
+  );
   await cache?.save();
 
   const totals = { safe: 0, orphan: 0, ask: 0 };
   for (const entry of run.entries) {
     // Ollama rows print `ls -l` to inspect a manifest; nothing the report prints frees their bytes.
-    if (entry.source === "ollama") continue;
+    if (run.inspection.has(entry)) continue;
     const { frees } = entry.bytes;
     switch (entry.verdict) {
       case "safe":

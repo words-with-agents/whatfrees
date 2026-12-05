@@ -136,7 +136,7 @@ beforeAll(async () => {
   db.exec(`pragma journal_mode = wal;
     create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
     create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
-    insert into projection_threads values ('old', 'Legacy record', '${path("clean")}', null, null);`);
+    insert into projection_threads values ('n', 'Legacy record', '${path("clean")}', null, null);`);
   const insert = db.prepare(
     "insert into orchestration_v2_projection_threads values (?, ?, ?, ?, json_object('worktreePath', ?))",
   );
@@ -600,6 +600,38 @@ describe("check", () => {
       expect(result.evidence.join(" ")).toMatch(/thread state couldn't be verified/i);
     } finally {
       rmSync(journal);
+    }
+  });
+
+  it("keeps legacy-only open threads during a T3 upgrade", async () => {
+    const upgrade = join(base, "upgrade.sqlite");
+    const db = new DatabaseSync(upgrade);
+    db.exec(`create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
+      create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
+      insert into projection_threads values ('pending', 'Pending import', '${path("clean")}', null, null);`);
+    db.close();
+    expect((await t3Threads(upgrade))?.get(path("clean"))).toEqual({
+      title: "Pending import",
+      archivedAt: null,
+      deletedAt: null,
+    });
+  });
+
+  it("does not write through a library caller's writable WAL mapping", async () => {
+    const db = new DatabaseSync(database);
+    try {
+      db.exec("pragma wal_autocheckpoint = 0");
+      db.prepare(
+        "insert into orchestration_v2_projection_threads values (?, ?, null, null, json_object('worktreePath', ?))",
+      ).run("same-process", "Committed in WAL", path("clean"));
+      const sidecars = [database, `${database}-wal`, `${database}-shm`];
+      const contents = () => sidecars.map((file) => readFileSync(file));
+      const before = contents();
+      expect((await t3Threads(database))?.get(path("clean"))?.title).toBe("Committed in WAL");
+      expect(contents()).toEqual(before);
+    } finally {
+      db.exec("delete from orchestration_v2_projection_threads where thread_id = 'same-process'");
+      db.close();
     }
   });
 

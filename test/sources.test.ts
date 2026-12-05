@@ -368,7 +368,7 @@ describe("running sources", () => {
     );
   });
 
-  it("leaves Ollama's inspection-only rows out of the totals", async () => {
+  it("counts cleanup from a custom source named ollama", async () => {
     const ollama = defineSource({
       id: "ollama",
       platforms: ["linux", "darwin"],
@@ -377,7 +377,7 @@ describe("running sources", () => {
     });
     const report = await scan({ sources: [ollama], cache: false });
     expect(report.entries).toHaveLength(1);
-    expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
+    expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: report.entries[0]!.bytes.frees });
   });
 
   it("hides live entries and those under --min unless asked for all, and counts them in the totals", async () => {

@@ -247,7 +247,8 @@ async function sized(
 export async function runSourcesWithOutcome(
   list: readonly Source[],
   options: RunOptions,
-): Promise<RunResult & { timedOut: boolean }> {
+  inspectionSource?: Source,
+): Promise<RunResult & { timedOut: boolean; inspection: Set<Entry> }> {
   const start = performance.now();
   const deadline = start + options.budgetMs;
   const controller = new AbortController();
@@ -271,6 +272,7 @@ export async function runSourcesWithOutcome(
   });
 
   const skipped: Skipped[] = [];
+  const inspection = new Set<Entry>();
   const running = list.filter((source) => source.platforms.includes(options.platform));
   // Under a budget, walks of entries that can wait end once every source has the walks it needs,
   // so the run ends when its work is done; `--exact` walks them to the end.
@@ -303,6 +305,7 @@ export async function runSourcesWithOutcome(
           controller.signal,
         );
         const result = await sized(source, found, pool, options, walk);
+        if (source === inspectionSource) for (const entry of result.entries) inspection.add(entry);
         return { entries: result.entries, timedOut: sourceTimedOut || result.timedOut };
       } catch (error) {
         skipped.push(
@@ -333,5 +336,5 @@ export async function runSourcesWithOutcome(
     timedOut ||
     entries.some((e) => e.bytes.precision === "lower-bound" || e.bytes.precision === "unmeasured");
   skipped.sort((a, b) => a.source.localeCompare(b.source));
-  return { entries, skipped, partial, timedOut };
+  return { entries, skipped, partial, timedOut, inspection };
 }

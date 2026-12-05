@@ -2,10 +2,10 @@
 // git metadata, last change and the stamps that tell whether an earlier run's facts still hold,
 // plus T3 Code's thread records. `discover` reads it all in worker threads, so a slow disk stalls
 // them instead of the event loop, and the caller can cut them off at its deadline.
+import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { availableParallelism } from "node:os";
-import { pathToFileURL } from "node:url";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 /** Children of a leftover whose mtimes count as its last use; a bigger folder's own mtime covers the rest. */
@@ -342,45 +342,75 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
  * How the database can be read without writing to it or its sidecars, and what must still hold
  * after the read for it to count. With no sidecars, nothing else has it open: an immutable read sees
  * all of it, as long as the file itself doesn't change meanwhile. While T3 Code runs, a WAL and its
- * `-shm` exist; `readonly_shm` maps that `-shm` read-only, so SQLite's own locks keep the read on
- * every committed transaction and nothing is written. Any other set, such as a hot rollback
- * journal, could only be read by writing.
+ * `-shm` exist; a separate process maps that `-shm` read-only rather than borrowing a writable
+ * mapping from a library caller. A hot rollback journal cannot be read safely.
  */
 function readState(file: string): string | undefined {
-  const found = ["-wal", "-shm", "-journal"].filter((suffix) => lstat(file + suffix) !== undefined);
-  if (found.join() === "-wal,-shm") {
-    // SQLite deletes the WAL when it opens an empty main file, so that read would write.
-    return lstat(file)?.size ? "wal" : undefined;
-  }
-  if (found.length > 0) return undefined;
   const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isFile()) return undefined;
-  return ["immutable", stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  if (!stat?.isFile() || stat.size === 0n) return undefined;
+  const wal = lstat(file + "-wal");
+  const shm = lstat(file + "-shm");
+  if (lstat(file + "-journal") || Boolean(wal) !== Boolean(shm)) return undefined;
+  if (wal && (!wal.isFile() || !shm?.isFile())) return undefined;
+  return [
+    wal ? "wal" : "immutable",
+    stat.dev,
+    stat.ino,
+    stat.size,
+    stat.mtimeNs,
+    stat.ctimeNs,
+  ].join(":");
 }
 
-function databaseUri(file: string, state: string): URL {
+const THREAD_READER = `
+  const { DatabaseSync } = require('node:sqlite');
+  const { lstatSync } = require('node:fs');
+  const { pathToFileURL } = require('node:url');
+  const [file, mode] = process.argv.slice(1);
   const uri = pathToFileURL(file);
-  if (state === "wal") {
-    uri.searchParams.set("mode", "ro");
-    uri.searchParams.set("readonly_shm", "1");
-  } else uri.searchParams.set("immutable", "1");
-  return uri;
+  if (mode === 'wal') {
+    if (!lstatSync(file).size || !lstatSync(file + '-wal').isFile() || !lstatSync(file + '-shm').isFile())
+      throw new Error('WAL state changed');
+    uri.search = 'mode=ro&readonly_shm=1';
+  } else uri.search = 'immutable=1';
+  const db = new DatabaseSync(uri.href, { readOnly: true });
+  try {
+    db.exec('begin');
+    const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
+    const v2 = tables.has('orchestration_v2_projection_threads');
+    const legacy = tables.has('projection_threads');
+    if (!v2 && !legacy) throw new Error('Unknown T3 schema');
+    const fields = 'title, deleted_at as deletedAt, archived_at as archivedAt';
+    const rows = v2 ? db.prepare("select json_extract(payload_json, '$.worktreePath') as path, " + fields +
+      ' from orchestration_v2_projection_threads where path is not null').all() : [];
+    const legacyRows = legacy ? db.prepare('select worktree_path as path, ' + fields +
+      ' from projection_threads where worktree_path is not null' + (v2 ?
+        ' and not exists (select 1 from orchestration_v2_projection_threads as current where current.thread_id = projection_threads.thread_id)' : '')).all() : [];
+    process.send(rows.concat(legacyRows));
+  } finally {
+    db.close();
+  }
+  process.disconnect();
+`;
+
+type ThreadRow = { path: string } & Thread;
+
+function readThreads(file: string, mode: string): Promise<ThreadRow[] | undefined> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["-e", THREAD_READER, "--", file, mode], {
+      signal: AbortSignal.timeout(2000),
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: {},
+    });
+    let rows: ThreadRow[] | undefined;
+    child.once("message", (message) => {
+      // SAFETY: the reader sends the rows selected by the two queries above.
+      if (Array.isArray(message)) rows = message as ThreadRow[];
+    });
+    child.once("error", () => resolve(undefined));
+    child.once("close", (code) => resolve(code === 0 ? rows : undefined));
+  });
 }
-
-/** How long a read waits for T3 Code to finish a checkpoint. */
-const BUSY_MS = 2000;
-
-/** T3 Code's thread table, then the one it used before; their worktree path, from what each stores. */
-const THREAD_QUERIES = [
-  [
-    "orchestration_v2_projection_threads",
-    "select json_extract(payload_json, '$.worktreePath') as path, title, deleted_at as deletedAt, archived_at as archivedAt from orchestration_v2_projection_threads where path is not null",
-  ],
-  [
-    "projection_threads",
-    "select worktree_path as path, title, deleted_at as deletedAt, archived_at as archivedAt from projection_threads where worktree_path is not null",
-  ],
-] as const;
 
 function isOpen(thread: Thread): boolean {
   return thread.deletedAt === null && thread.archivedAt === null;
@@ -393,38 +423,19 @@ export function t3Database(home: string): string | undefined {
 /** Threads by physical worktree path; undefined when the database can't be read. */
 export async function t3Threads(file: string): Promise<Map<string, Thread> | undefined> {
   try {
-    const { DatabaseSync } = await import("node:sqlite");
     const state = readState(file);
     if (state === undefined) return undefined;
-    const db = new DatabaseSync(databaseUri(file, state).href, {
-      readOnly: true,
-      timeout: BUSY_MS,
-    });
+    const rows = await readThreads(file, state.startsWith("wal:") ? "wal" : "immutable");
+    if (rows === undefined || readState(file) !== state) return undefined;
     const threads = new Map<string, Thread>();
-    try {
-      const tables = new Set(
-        db
-          .prepare("select name from sqlite_schema where type = 'table'")
-          .all()
-          .map((row) => row.name),
-      );
-      const query = THREAD_QUERIES.find(([table]) => tables.has(table))?.[1];
-      if (query === undefined) return undefined;
-      // SAFETY: the select names these columns, and T3 Code declares title as not null.
-      const rows = db.prepare(query).all() as unknown as ({ path: string } & Thread)[];
-      // Threads share worktrees, so each path is resolved once.
-      const keys = new Map<string, string>();
-      for (const { path, ...thread } of rows) {
-        let key = keys.get(path);
-        if (key === undefined) keys.set(path, (key = physicalPath(path) ?? resolve(path)));
-        const previous = threads.get(key);
-        if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
-      }
-    } finally {
-      db.close();
+    const keys = new Map<string, string>();
+    for (const { path, ...thread } of rows) {
+      let key = keys.get(path);
+      if (key === undefined) keys.set(path, (key = physicalPath(path) ?? resolve(path)));
+      const previous = threads.get(key);
+      if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
     }
-    // T3 Code started, stopped or wrote during an immutable read, which may have missed it.
-    return readState(file) === state ? threads : undefined;
+    return threads;
   } catch {
     // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
     return undefined;

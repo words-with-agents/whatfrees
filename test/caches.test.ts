@@ -3,15 +3,18 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 import { openCache } from "../src/cache.ts";
+import { scan } from "../src/scan.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources, sources, type Platform } from "../src/sources.ts";
 import { WHOLE_TREE } from "./fixture.ts";
@@ -409,11 +412,16 @@ describe("one source per cache, on a fixture home", () => {
       files: [
         ".android/avd/Pixel_7.avd/userdata.img",
         "custom/phone/userdata.img",
+        "custom/linked/data/userdata.img",
+        "data/unrelated.img",
         "avds/Ambiguous.avd/userdata.img",
       ],
       env: (m) => {
         mkdirSync(join(m.home, "avds"));
         writeFileSync(join(m.home, "avds/Pixel_7.ini"), `path=${m.home}/custom/phone\n`);
+        mkdirSync(join(m.home, "custom/linked/child"), { recursive: true });
+        symlinkSync(join(m.home, "custom/linked/child"), join(m.home, "jump"));
+        writeFileSync(join(m.home, "avds/Linked.ini"), `path=${m.home}/jump/../data\n`);
         writeFileSync(
           join(m.home, "avds/Ambiguous.ini"),
           `path=${m.home}/avds/Ambiguous.avd\npath=${m.home}/custom/phone\n`,
@@ -427,6 +435,11 @@ describe("one source per cache, on a fixture home", () => {
           `${h}/custom/phone`,
           "ask",
           `env ANDROID_AVD_HOME=${h}/avds avdmanager delete avd -n Pixel_7`,
+        ],
+        [
+          realpathSync.native(`${h}/custom/linked/data`),
+          "ask",
+          `env ANDROID_AVD_HOME=${h}/avds avdmanager delete avd -n Linked`,
         ],
       ],
     },
@@ -630,6 +643,22 @@ describe("ollama", () => {
       }),
     );
   }
+
+  it("keeps built-in inspection rows out of reclaimable totals", async () => {
+    const m = machine();
+    manifest(m, "registry.ollama.ai/library/phi/latest", [["sha256:weights", 5000]]);
+    vi.stubEnv("HOME", m.home);
+    vi.stubEnv("OLLAMA_MODELS", undefined);
+    try {
+      const result = await scan({ only: ["ollama"], cache: false });
+      expect(
+        result.entries.find((entry) => entry.what === "Ollama model phi:latest")?.bytes.frees,
+      ).toBe(5100);
+      expect(result.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("sizes each model from its manifest and keeps layers other models use", async () => {
     const m = machine();

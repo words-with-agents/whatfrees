@@ -2,7 +2,7 @@
 // pieces. The first group downloads again on demand (`safe`); what a person installed on purpose
 // and may still use, such as an emulator image, is `ask`.
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAllowed, type Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
@@ -216,8 +216,12 @@ function avdPath(root: string, name: string): string | undefined {
     const config = readFileSync(join(root, `${name}.ini`), "utf8");
     const paths = [...config.matchAll(/^\s*path\s*=([^\r\n]*)/gm)];
     const registered = paths[0]?.[1]?.trim();
-    if (paths.length === 1 && registered && isAbsolute(registered) && resolve(registered) !== "/")
-      return resolve(registered);
+    if (paths.length !== 1 || !registered || !isAbsolute(registered)) return undefined;
+    const physical = realpathSync.native(registered);
+    if (physical === "/" || !lstatSync(registered).isDirectory()) return undefined;
+    const lexical = resolve(registered);
+    if (lexical === registered) return lexical;
+    return physical;
   } catch {
     // No readable AVD registration.
   }
