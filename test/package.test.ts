@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { emptyMachine, exampleSource, fingerprint, makeDisk } from "./fixture.ts";
+import { emptyMachine, exampleSource, fingerprint, makeDisk, WHOLE_TREE } from "./fixture.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
@@ -95,7 +95,7 @@ describe("the packed package", () => {
       const lib = (await import(
         pathToFileURL(join(unpacked, "package/dist/index.mjs")).href
       )) as typeof import("../src/index.ts");
-      const cacheFile = join(cache, "whatfrees/measure.json");
+      const cacheFile = join(cache, "whatfrees/records-v3.json");
       const previous = process.env.XDG_CACHE_HOME;
       process.env.XDG_CACHE_HOME = cache;
       try {
@@ -132,6 +132,49 @@ describe("the packed package", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  it("starts a bundled app once, with the walker from its own entry", async () => {
+    const pkgDir = join(unpacked, "package");
+    expect(existsSync(join(pkgDir, "dist/measure/walk-host.mjs"))).toBe(true);
+    const app = join(pkgDir, "bundled-app.mjs");
+    writeFileSync(
+      app,
+      `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { scan } from "whatfrees";
+const [log, tree] = process.argv.slice(2);
+appendFileSync(log, "started\\n");
+mkdirSync(tree, { recursive: true });
+writeFileSync(tree + "/blob", Buffer.alloc(64 * 1024, 1));
+const source = { id: "fixture", platforms: ["linux", "darwin"], detect: () => true,
+  entries: () => [{ what: "tree", path: tree, verdict: "ask", command: ["rm", "-rf", "--", tree] }] };
+const report = await scan({ sources: [source], cache: false, budget: 5 });
+console.log(JSON.stringify(report.entries[0].bytes));
+`,
+    );
+    const { build } = await import("vite-plus");
+    // One file holding the app and the library, as an app bundler would emit it.
+    await build({
+      logLevel: "silent",
+      configFile: false,
+      root: pkgDir,
+      build: {
+        ssr: "bundled-app.mjs",
+        outDir: "bundled",
+        rollupOptions: { output: { codeSplitting: false } },
+      },
+      ssr: { noExternal: true },
+    });
+    expect(readdirSync(join(pkgDir, "bundled"))).toEqual(["bundled-app.js"]);
+    const log = join(unpacked, "bundled.log");
+    const out = execFileSync(
+      process.execPath,
+      [join(pkgDir, "bundled/bundled-app.js"), log, join(unpacked, "bundled-tree")],
+      { encoding: "utf8" },
+    );
+    expect(readFileSync(log, "utf8")).toBe("started\n");
+    expect(JSON.parse(out)).toMatchObject({ precision: WHOLE_TREE });
+    expect(JSON.parse(out).frees).toBeGreaterThanOrEqual(64 * 1024);
   }, 60_000);
 
   it("holds the bin", () => {

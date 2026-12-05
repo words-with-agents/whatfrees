@@ -1,13 +1,16 @@
-// What earlier runs measured, kept by path with the stamp it was measured under, and what sources
-// learned that is expensive to ask again. A stamp that no longer matches means measure again.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import type { Bytes } from "./schema.ts";
-import type { Facts } from "./source.ts";
+// What earlier runs measured, kept by path with the stamp it was measured under, what sources
+// learned that is expensive to ask again, and the last entry each source reported for each place.
+// A stamp that no longer matches means measure or ask again; a record is what to show until then.
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { Bytes, Entry } from "./schema.ts";
+import type { Facts, Recorded } from "./source.ts";
 
-const FILE = "measure.json";
+/** A new name with each format, so two versions of whatfrees on one machine keep their own. */
+const FILE = "records-v3.json";
 const VERSION = 3;
-/** Older records go first when either map grows past this. */
+/** Older records go first when a map grows past this. */
 const MAX_RECORDS = 5000;
 
 export interface Sized {
@@ -22,13 +25,35 @@ interface Stored<T> {
 }
 
 export interface Cache extends Facts {
+  /** The entry an earlier run reported under `id`. */
+  record(id: string): Recorded | undefined;
+  /** Whether an earlier run left any record. */
+  hasRecords(): boolean;
+  /** Every entry an earlier run reported for `source`. */
+  records(source: string): Recorded[];
+  /**
+   * Keeps what `source` reported this run. A source that ran to the end replaces its records, so
+   * a place gone since drops out; one cut short adds to them.
+   */
+  setRecords(source: string, recorded: readonly Recorded[], complete: boolean): void;
   /** The size measured under `stamp`. */
   get(path: string, stamp: string): Sized | undefined;
   /** The last size measured, whatever its stamp. */
   last(path: string): Sized | undefined;
   set(path: string, stamp: string, bytes: Bytes): void;
-  /** Writes the file if anything changed. A cache that can't be written costs only speed. */
-  save(): Promise<void>;
+  /**
+   * Writes the file if anything changed, through `write` when given one. A cache that can't be
+   * written costs only speed.
+   */
+  save(write?: (file: string, text: string) => Promise<void>): Promise<void>;
+}
+
+/** Writes `text` to a temporary file and renames it over `file`, so no reader sees half of it. */
+export function writeAtomically(file: string, text: string): void {
+  const temp = `${file}.${process.pid}.tmp`;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(temp, text);
+  renameSync(temp, file);
 }
 
 /** `$XDG_CACHE_HOME/whatfrees` when set, otherwise `~/Library/Caches/whatfrees` on macOS and `~/.cache/whatfrees` elsewhere. */
@@ -43,10 +68,17 @@ export function cacheDir(
     : join(home, ".cache", "whatfrees");
 }
 
+interface StoredRecord {
+  entry: Entry;
+  /** `Date.now()` of the check. */
+  checkedAt: number;
+}
+
 interface File {
   version?: number;
   sizes?: Record<string, Stored<Sized>>;
   facts?: Record<string, Stored<unknown>>;
+  records?: Record<string, StoredRecord>;
 }
 
 // Read and written asynchronously, so a busy disk holds up no other work in the scan.
@@ -71,8 +103,15 @@ export async function openCache(dir: string): Promise<Cache> {
   const data = await load(file);
   const sizes = new Map(Object.entries(data.sizes ?? {}));
   const facts = new Map(Object.entries(data.facts ?? {}));
+  const records = new Map(Object.entries(data.records ?? {}));
   let changed = false;
+  const recorded = ({ entry, checkedAt }: StoredRecord): Recorded => ({
+    entry,
+    checkedAt: new Date(checkedAt),
+  });
   const put = <T>(map: Map<string, Stored<T>>, key: string, stamp: string, value: T) => {
+    const before = map.get(key);
+    if (before?.stamp === stamp && JSON.stringify(before.value) === JSON.stringify(value)) return;
     // Re-inserting moves the key to the end, so the oldest records are the ones dropped.
     map.delete(key);
     map.set(key, { stamp, value });
@@ -94,16 +133,41 @@ export async function openCache(dir: string): Promise<Cache> {
     setFact(key, stamp, value) {
       put(facts, key, stamp, value);
     },
-    async save() {
+    lastFact: (key) => facts.get(key)?.value,
+    record(id) {
+      const hit = records.get(id);
+      return hit === undefined ? undefined : recorded(hit);
+    },
+    hasRecords: () => records.size > 0,
+    records: (source) =>
+      [...records.values()].filter((r) => r.entry.source === source).map(recorded),
+    setRecords(source, list, complete) {
+      const ids = new Set(list.map(({ entry }) => entry.id));
+      if (complete)
+        for (const [id, r] of records)
+          if (r.entry.source === source && !ids.has(id)) {
+            records.delete(id);
+            changed = true;
+          }
+      for (const { entry, checkedAt } of list) {
+        // A record shown again unchecked is the same check; leaving it spares rewriting the file.
+        if (records.get(entry.id)?.checkedAt === checkedAt.getTime()) continue;
+        records.delete(entry.id);
+        records.set(entry.id, { entry, checkedAt: checkedAt.getTime() });
+        changed = true;
+      }
+    },
+    async save(write = async (file, text) => writeAtomically(file, text)) {
       if (!changed) return;
-      const temp = `${file}.${process.pid}.tmp`;
+      const text = JSON.stringify({
+        version: VERSION,
+        sizes: newest(sizes),
+        facts: newest(facts),
+        records: newest(records),
+      });
       try {
-        await mkdir(dir, { recursive: true });
-        await writeFile(
-          temp,
-          JSON.stringify({ version: VERSION, sizes: newest(sizes), facts: newest(facts) }),
-        );
-        await rename(temp, file);
+        await write(file, text);
+        changed = false;
       } catch {
         // A read-only or full cache directory must not fail the report; the next run walks again.
       }

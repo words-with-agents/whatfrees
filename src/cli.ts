@@ -12,4 +12,7 @@ if (argv.length === 1 && argv[0] === "--version") {
 } else {
   const { main } = await import("./main.ts");
   process.exitCode = await main(argv);
+  // A walker thread or git the deadline let go may still wait on a slow disk. The answer is out, so
+  // the process ends once stdout has taken it instead of waiting for them.
+  process.stdout.write("", () => process.exit());
 }

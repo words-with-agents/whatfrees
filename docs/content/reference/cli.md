@@ -17,11 +17,11 @@ whatfrees check <path>    re-check one path right before deleting it
 | --- | --- | --- |
 | `--only <ids>` | all sources | Run only these sources, comma-separated. Repeatable. An unknown id is a usage error |
 | `--root <dir>` | none | Also look in this folder. Repeatable. See [Sources](/guide/sources#agent-worktrees) |
-| `--budget <s>` | `5` | Seconds for the whole scan. `0` asks owners and walks nothing |
+| `--budget <s>` | `5`, or `2` with records | Seconds for the whole scan, counted from the start of the process. Once a run has left records, the default is `2` and what isn't checked again shows as last known. `0` asks owners and walks nothing |
 | `--min <size>` | `50MB` | Hide entries that free less. Takes `200MB`, `1.5G`, `200 MiB` or plain bytes, in powers of 1024 |
-| `--exact` | off | Walk every tree to the end, whatever the budget. Skips the size cache |
+| `--exact` | off | Walk every tree to the end and check every place again, whatever the budget. Reads nothing from the cache, then writes what it found |
 | `--all` | off | Also show entries that are in use or under `--min` |
-| `--no-cache` | off | Don't read or write the size cache |
+| `--no-cache` | off | Don't read or write the cache |
 | `--json` | off | Print the `whatfrees/report@1` document |
 | `--help`, `-h` | | Print the usage |
 | `--version` | | Print the version. It answers before anything else loads |
@@ -57,7 +57,7 @@ For `check`, exit code 0 alone does not clear a path for automatic deletion. An 
 
 | Variable | Effect |
 | --- | --- |
-| `XDG_CACHE_HOME` | Where the size cache goes. See [Installation](/guide/installation#where-the-size-cache-goes) |
+| `XDG_CACHE_HOME` | Where the cache goes. See [Installation](/guide/installation#where-the-cache-goes) |
 | `CODEX_HOME` | Where whatfrees looks for Codex's `worktrees` folder |
 | `CLAUDE_CONFIG_DIR` | Where whatfrees reads `.claude.json` to find Claude Code's projects |
 

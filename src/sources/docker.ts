@@ -4,7 +4,6 @@
 // machine is skipped: deleting there frees nothing on this disk.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { get } from "node:http";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, SkipSource, type SourceContext } from "../source.ts";
@@ -127,6 +126,8 @@ function builderNotPinned(ctx: SourceContext, endpoint: Endpoint): string | unde
 }
 
 function getJson(socketPath: string, path: string, signal: AbortSignal): Promise<unknown> {
+  // Loaded on use: importing node:http by name loads its fetch and WebSocket too, 15 ms at start.
+  const { get } = process.getBuiltinModule("node:http");
   return new Promise((resolve, reject) => {
     get({ socketPath, path, signal }, (res) => {
       if (res.statusCode !== 200) {

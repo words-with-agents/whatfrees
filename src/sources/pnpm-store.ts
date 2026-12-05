@@ -59,6 +59,30 @@ function stores(ctx: SourceContext): Map<string, string> {
   return stores;
 }
 
+/** Content folders walked out of a store's 256: files land in them by hash, so each holds a like share. */
+const SAMPLE = 16;
+
+/**
+ * Every 16th of the store's content folders (`00`, `10`, … `f0`), when it has the 256 that file
+ * hashes spread over evenly; a store with fewer is walked whole.
+ */
+function sample(files: string): Found["sample"] {
+  let buckets: string[];
+  try {
+    buckets = readdirSync(files).filter((name) => /^[0-9a-f]{2}$/.test(name));
+  } catch {
+    // Unreadable: the walk reports that.
+    return undefined;
+  }
+  if (buckets.length < SAMPLE * 2) return undefined;
+  buckets.sort();
+  const step = buckets.length / SAMPLE;
+  const paths = Array.from({ length: SAMPLE }, (_, i) =>
+    join(files, buckets[Math.floor(i * step)]!),
+  );
+  return { paths, scale: buckets.length / SAMPLE };
+}
+
 /** The store each pnpm major uses under `--store-dir`; it appends the version unless the path ends in it. */
 const pnpmFor = new Map([
   ["v3", "pnpm 7 to 9"],
@@ -75,6 +99,8 @@ export const pnpmStore = defineSource({
   entries(ctx): Found[] {
     return Array.from(stores(ctx), ([path, version]) => {
       const virtualStore = isDir(join(path, "links"));
+      // A sample of `files` says nothing about the virtual store's slots beside it.
+      const some = virtualStore ? undefined : sample(join(path, "files"));
       return {
         key: path,
         what: `pnpm ${version} store`,
@@ -92,6 +118,7 @@ export const pnpmStore = defineSource({
           `Run it with ${pnpmFor.get(version) ?? `the pnpm whose store is ${version}`}; another pnpm prunes an empty store nested inside this one.`,
         ],
         command: ["pnpm", "store", "prune", "--store-dir", path],
+        ...(some === undefined ? {} : { sample: some }),
       };
     });
   },

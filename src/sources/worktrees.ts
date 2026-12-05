@@ -1,10 +1,19 @@
 // Agent worktrees and what agents leave next to them. Git and the agents' own records answer
 // first: a checkout is `live` when a process works in it or it changed in the last day, `unsaved`
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
+import { createHash } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
-import { defineSource, type Found, type Platform, type SourceContext } from "../source.ts";
+import {
+  ago,
+  defineSource,
+  type Facts,
+  type Found,
+  type Platform,
+  type Recorded,
+  type SourceContext,
+} from "../source.ts";
 import {
   agentRoots,
   discover,
@@ -19,6 +28,7 @@ import {
   t3Threads,
   type Git,
   type Place,
+  type Probes,
   type Seen,
   type Thread,
 } from "./agent-roots.ts";
@@ -34,6 +44,12 @@ const GIT_TIMEOUT_MS = 5000;
 const REV_LIST_TIMEOUT_MS = 30_000;
 /** The share of the budget discovery may take; on a warm disk it needs a small part of it. */
 const DISCOVERY_SHARE = 0.4;
+/**
+ * A `git status` the budget stopped is asked again only when the checkout's folder, index or HEAD
+ * moves, when a run gives git at least twice the time it ran for, or once this long has passed.
+ * Retrying it at the same budget would only time out again and hold back every checkout behind it.
+ */
+const SLOW_RETRY_MS = DAY;
 
 interface Context {
   platform: Platform;
@@ -49,14 +65,22 @@ interface State {
   verdict?: Verdict;
   /** Waits for fresh git checks because liveness didn't decide it. */
   asksGit?: boolean;
+  /** The budget ran out before git answered for it. */
+  outOfTime?: boolean;
+  /** `Date.now()` of the clean `git status` an earlier run got, reused because nothing moved since. */
+  cleanAt?: number;
 }
 
 export interface Assessment {
   verdict: Verdict;
+  /** `unchecked` because the budget ran out before git answered. */
+  outOfTime: boolean;
   evidence: string[];
   command: Argv;
   what: string;
   lastUsed: Date | null;
+  /** When the clean `git status` a `safe` verdict rests on ran, in an earlier run. */
+  checkedAt?: Date;
 }
 
 /** How long ago `ms` was, such as `3 days`. */
@@ -79,21 +103,32 @@ function stashes(common: string): Map<string, number> {
 
 type Gate = ReturnType<typeof limiter>;
 
-class GitBudgetSpent extends Error {}
+class GitBudgetSpent extends Error {
+  /** How long git ran before the budget stopped it; 0 when it never started. */
+  ranMs = 0;
+}
 
-/** Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`. */
+/**
+ * Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`.
+ * `first` calls go ahead of the queue: one answers for every checkout of a repository.
+ */
 function git(
   cwd: string,
   args: readonly string[],
   ctx: Context,
   gate: Gate,
   until: number,
-  { input, timeoutMs = GIT_TIMEOUT_MS }: { input?: string; timeoutMs?: number } = {},
+  {
+    input,
+    timeoutMs = GIT_TIMEOUT_MS,
+    first = false,
+  }: { input?: string; timeoutMs?: number; first?: boolean } = {},
 ): Promise<string> {
   return gate(async () => {
     const remaining = until - performance.now();
     const budgetLimited = remaining <= timeoutMs;
     const left = Math.floor(Math.min(timeoutMs, remaining));
+    const began = performance.now();
     try {
       if (left <= 0) throw new GitBudgetSpent();
       return await run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
@@ -107,12 +142,16 @@ function git(
     } catch (error) {
       if (error instanceof GitBudgetSpent || (budgetLimited && error instanceof ProcessTimeout)) {
         ctx.reportTimeout?.();
-        throw new GitBudgetSpent("the budget ran out");
+        const spent = new GitBudgetSpent("the budget ran out");
+        if (error instanceof ProcessTimeout) spent.ranMs = performance.now() - began;
+        throw spent;
       }
       throw error;
     }
-  });
+  }, first);
 }
+
+const ranOut = (error: unknown) => error instanceof GitBudgetSpent;
 
 /** Why a checkout's unpushed commits are unknown: the budget, or what git said. */
 function unlisted(error: unknown): string {
@@ -126,8 +165,10 @@ function unlisted(error: unknown): string {
  * Marks every checkout of one repository whose work no remote has: a stash made on its branch, a
  * HEAD no remote branch reaches, or, for a clone, any local branch ahead of the remotes. One
  * `rev-list` answers for all the repository's HEADs: it prints a HEAD exactly when it is unpushed.
- * A HEAD that is a remote branch's tip needs no walk. Reachability is checked fresh because
- * shallow fetches can change the commit graph without moving any refs.
+ * A HEAD that is a remote branch's tip needs no walk. With `facts`, an earlier answer for a HEAD
+ * is reused while the remote tips, the shallow boundary and the grafts are exactly as they were:
+ * whether a commit reaches another is fixed by the commit graph, and only those change it. Replace
+ * refs could too, so the walk ignores them; a remote never sees them either.
  */
 async function markUnpushed(
   group: State[],
@@ -135,6 +176,7 @@ async function markUnpushed(
   gate: Gate,
   until: number,
   startStatus: (state: State) => void,
+  facts: Facts | undefined,
 ): Promise<void> {
   const { common, main } = group[0]!.seen.git!;
   const stashed = stashes(common);
@@ -163,6 +205,7 @@ async function markUnpushed(
     // A ref this reader doesn't know, such as a reftable repository's: git resolves it.
     const out = await git(main, ["cat-file", "--batch-check=%(objectname)"], ctx, gate, until, {
       input: `${unresolved.join("\n")}\n`,
+      first: true,
     });
     out.split("\n").forEach((line, i) => {
       if (i < unresolved.length && sha.test(line)) ids.set(unresolved[i]!, line);
@@ -183,6 +226,7 @@ async function markUnpushed(
         ctx,
         gate,
         until,
+        { first: true },
       );
       for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
       enumerated = true;
@@ -190,14 +234,20 @@ async function markUnpushed(
       // If Git couldn't enumerate the tips, try the walk without the shortcut.
     }
   }
-  const asked = worktreeIds.filter((id) => !tips.has(id));
+  const stamp = enumerated && facts !== undefined ? reachStamp(common, tips) : undefined;
+  // SAFETY: this function is the only writer of facts under this key.
+  const known = stamp && (facts!.fact(reachKey(common), stamp) as Reach | undefined);
+  const pushedHeads = new Set(known ? known.pushed : []);
+  const unpushedHeads = new Set(known ? known.unpushed : []);
+  const answered = (id: string) => tips.has(id) || pushedHeads.has(id) || unpushedHeads.has(id);
+  const asked = worktreeIds.filter((id) => !answered(id));
   const batch =
     asked.length === 0
       ? undefined
       : git(
           main,
           enumerated
-            ? ["rev-list", "--ignore-missing", "--stdin"]
+            ? ["-c", "core.useReplaceRefs=false", "rev-list", "--ignore-missing", "--stdin"]
             : ["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"],
           ctx,
           gate,
@@ -205,6 +255,7 @@ async function markUnpushed(
           {
             input: `${[...asked, ...Array.from(tips, (id) => `^${id}`)].join("\n")}\n`,
             timeoutMs: REV_LIST_TIMEOUT_MS,
+            first: true,
           },
         );
   if (batch !== undefined) {
@@ -215,21 +266,28 @@ async function markUnpushed(
         verdict === undefined &&
         seen.place.kind === "worktree" &&
         id !== undefined &&
-        tips.has(id)
+        (tips.has(id) || pushedHeads.has(id))
       )
         startStatus(state);
     }
   }
   // Why git couldn't answer for the HEADs it was asked about; the tips stand without it.
   let failed: string | undefined;
-  const unpushed = new Set<string>();
   if (batch !== undefined) {
     try {
-      const listed = await batch;
-      for (const id of listed.split("\n")) unpushed.add(id);
+      const listed = new Set((await batch).split("\n"));
+      for (const id of asked) (listed.has(id) ? unpushedHeads : pushedHeads).add(id);
     } catch (error) {
       failed = unlisted(error);
+      if (ranOut(error)) for (const s of group) s.outOfTime = true;
     }
+  }
+  if (stamp !== undefined && failed === undefined) {
+    const heads = new Set(worktreeIds);
+    facts!.setFact(reachKey(common), stamp, {
+      pushed: [...pushedHeads].filter((id) => heads.has(id)).sort(),
+      unpushed: [...unpushedHeads].filter((id) => heads.has(id)).sort(),
+    } satisfies Reach);
   }
   for (const s of group) {
     const id = ids.get(s.seen.git!.head);
@@ -237,10 +295,10 @@ async function markUnpushed(
     if (id === undefined) {
       s.verdict ??= "unchecked";
       s.evidence.push("git couldn't resolve its HEAD.");
-    } else if (kind === "worktree" && failed !== undefined && !tips.has(id)) {
+    } else if (kind === "worktree" && failed !== undefined && !answered(id)) {
       s.verdict ??= "unchecked";
       s.evidence.push(failed);
-    } else if (kind === "worktree" && unpushed.has(id)) {
+    } else if (kind === "worktree" && unpushedHeads.has(id)) {
       s.verdict = "unsaved";
       s.evidence.push(
         `Its HEAD ${id.slice(0, 7)} is on no remote branch; if it was squash-merged, its pull request says so.`,
@@ -265,6 +323,7 @@ async function markUnpushed(
       } catch (error) {
         s.verdict = "unchecked";
         s.evidence.push(unlisted(error));
+        if (ranOut(error)) s.outOfTime = true;
       }
       const linked = list(join(common, "worktrees")).length;
       if (linked > 0) {
@@ -275,11 +334,55 @@ async function markUnpushed(
   }
 }
 
+/** Which worktree HEADs of a repository `rev-list` found on no remote branch, and which it found on one. */
+interface Reach {
+  pushed: string[];
+  unpushed: string[];
+}
+
+const reachKey = (common: string) => `worktrees:reach:${common}`;
+
+/** What reachability rests on besides the commits themselves: the remote tips, the shallow boundary and the grafts. */
+function reachStamp(common: string, tips: ReadonlySet<string>): string {
+  const file = (name: string) => {
+    const st = lstat(join(common, name));
+    return st === undefined ? "-" : `${st.ino}:${st.mtimeMs}:${st.size}`;
+  };
+  const hash = createHash("sha1");
+  for (const tip of [...tips].sort()) hash.update(tip);
+  return `${hash.digest("hex")}:${file("shallow")}:${file(join("info", "grafts"))}`;
+}
+
 /** What a fresh `git status` and the checkout's index say. */
 interface Status {
   verdict?: Verdict;
   evidence: string[];
+  outOfTime?: boolean;
+  /** How long git ran before the budget stopped it. */
+  ranMs?: number;
+  /** `Date.now()` of the clean answer, when it came from an earlier run. */
+  cleanAt?: number;
 }
+
+/** A `git status` answer kept for the next runs, valid while the checkout's stamp holds. */
+interface KeptStatus {
+  verdict?: Verdict;
+  evidence: string[];
+  /** `Date.now()` when git answered. */
+  at: number;
+}
+
+const statusKey = (path: string) => `worktrees:status:${path}`;
+
+/** A `git status` the budget stopped, kept under the checkout's stamp. */
+interface SlowStatus {
+  /** `Date.now()` when it was stopped. */
+  at: number;
+  /** How long it had run. */
+  ranMs: number;
+}
+
+const slowKey = (path: string) => `worktrees:slow-status:${path}`;
 
 async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Promise<Status> {
   const path = seen.place.path;
@@ -331,6 +434,8 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
     }
   } catch (error) {
     result.verdict = "unchecked";
+    result.outOfTime = ranOut(error);
+    if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
     result.evidence.push(
       error instanceof GitBudgetSpent
         ? `The budget ran out before ${operation} answered.`
@@ -382,9 +487,23 @@ interface AssessOptions {
   threads: ReadonlyMap<string, Thread> | undefined;
   /** `performance.now()` by which every git call must be done; checkouts left are `unchecked`. */
   gitDeadline?: number;
+  /** What git said in earlier runs; left out, git answers for every checkout. */
+  facts?: Facts;
+  /**
+   * Bytes a place freed when last checked, so git checks the biggest first; undefined for a place
+   * no run has checked, which goes before them all, since it has no record to show instead.
+   */
+  sizeOf?: (path: string) => number | undefined;
 }
 
-/** Verdicts for many places at once, based on fresh liveness, Git status and reachability. */
+const PROBES = "worktrees:probes";
+
+/**
+ * Verdicts for many places at once. Liveness and reachability are always fresh. With `facts`,
+ * `git status` is reused while the checkout's folder, index and HEAD hold. That stamp misses a
+ * tracked file edited in place, so `whatfrees check`, which passes no facts, runs git status again
+ * right before a delete.
+ */
 async function assess(
   seen: readonly Seen[],
   ctx: Context,
@@ -392,7 +511,7 @@ async function assess(
 ): Promise<Assessment[]> {
   const now = Date.now();
   const gate = limiter();
-  const { busy, threads } = options;
+  const { busy, threads, facts } = options;
   const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
   const isT3 = (place: Place) => t3Root !== undefined && place.path.startsWith(t3Root + sep);
 
@@ -409,15 +528,66 @@ async function assess(
   });
 
   const deadline = options.gitDeadline ?? Infinity;
-  const pending = states.filter((s) => s.asksGit);
+  const window = deadline - performance.now();
+  // Places never checked first, then the biggest: git's gate is first come, first served, so when
+  // the budget runs out what's left has a record to show and frees least.
+  const sizeOf = options.sizeOf ?? (() => 0);
+  const size = new Map(states.map((s) => [s, sizeOf(s.seen.place.path) ?? Number.MAX_VALUE]));
+  const pending = states.filter((s) => s.asksGit).sort((a, b) => size.get(b)! - size.get(a)!);
   const statuses = new Map<State, Promise<Status>>();
   const startStatus = (state: State) => {
-    if (!statuses.has(state)) statuses.set(state, status(state.seen, ctx, gate, deadline));
+    if (statuses.has(state)) return;
+    const { seen: s } = state;
+    // SAFETY: this function is the only writer of facts under this key.
+    const hit = facts?.fact(statusKey(s.place.path), s.sizeStamp) as KeptStatus | undefined;
+    if (hit !== undefined) {
+      statuses.set(
+        state,
+        Promise.resolve({
+          ...(hit.verdict === undefined ? { cleanAt: hit.at } : { verdict: hit.verdict }),
+          evidence: [
+            ...hit.evidence,
+            `git status ${hit.verdict === undefined ? "was clean" : "said so"} ${ago(hit.at, now)}; its folder, index and HEAD haven't changed since.`,
+          ],
+        }),
+      );
+      return;
+    }
+    // SAFETY: this function is the only writer of facts under this key.
+    const slow = facts?.fact(slowKey(s.place.path), s.sizeStamp) as SlowStatus | undefined;
+    if (slow !== undefined && now - slow.at < SLOW_RETRY_MS && window < slow.ranMs * 2) {
+      statuses.set(
+        state,
+        Promise.resolve({
+          verdict: "unchecked",
+          evidence: [
+            `git status ran ${(slow.ranMs / 1000).toFixed(1)} s without an answer on ${new Date(slow.at).toISOString()}, and its folder, index and HEAD haven't changed since; scans retry it with twice that time or after a day.`,
+            `whatfrees check ${s.place.path} runs it again without a budget.`,
+          ],
+        }),
+      );
+      return;
+    }
+    const asked = status(s, ctx, gate, deadline).then((answer) => {
+      if (answer.verdict !== "unchecked")
+        facts?.setFact(statusKey(s.place.path), s.sizeStamp, {
+          ...(answer.verdict === undefined ? {} : { verdict: answer.verdict }),
+          evidence: answer.evidence,
+          at: Date.now(),
+        } satisfies KeptStatus);
+      else if (answer.ranMs !== undefined)
+        facts?.setFact(slowKey(s.place.path), s.sizeStamp, {
+          at: Date.now(),
+          ranMs: Math.round(answer.ranMs),
+        } satisfies SlowStatus);
+      return answer;
+    });
+    statuses.set(state, asked);
   };
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
       try {
-        await markUnpushed(group, ctx, gate, deadline, startStatus);
+        await markUnpushed(group, ctx, gate, deadline, startStatus, facts);
         for (const state of group) if (state.verdict === undefined) startStatus(state);
       } catch (error) {
         for (const state of group) {
@@ -432,9 +602,11 @@ async function assess(
   )) {
     if (s.verdict !== undefined) continue;
     if (answer.verdict !== undefined) s.verdict = answer.verdict;
+    if (answer.outOfTime) s.outOfTime = true;
+    if (answer.cleanAt !== undefined) s.cleanAt = answer.cleanAt;
     s.evidence.push(...answer.evidence);
   }
-  return states.map(({ seen: s, evidence, verdict }) => {
+  return states.map(({ seen: s, evidence, verdict, outOfTime, cleanAt }) => {
     const { place, git, gitIssue, touched } = s;
     const thread = threads?.get(place.path);
     if (place.kind === "leftover") {
@@ -465,16 +637,24 @@ async function assess(
       verdict = "ask";
       evidence.push("git has it locked, so someone asked to keep it.");
     }
+    const checkedAt =
+      verdict === undefined && cleanAt !== undefined ? new Date(cleanAt) : undefined;
     if (verdict === undefined) {
       verdict = "safe";
-      evidence.push(`Clean, pushed and untouched for ${age(touched, now)}.`);
+      evidence.push(
+        checkedAt === undefined
+          ? `Clean, pushed and untouched for ${age(touched, now)}.`
+          : `Pushed and untouched for ${age(touched, now)}, and clean when git status last ran; whatfrees check runs it again right before a delete.`,
+      );
     }
     return {
       verdict,
+      outOfTime: verdict === "unchecked" && outOfTime === true,
       evidence,
       command: commandFor(place, git, verdict),
       what: describe(s),
       lastUsed: touched > 0 ? new Date(touched) : null,
+      ...(checkedAt === undefined ? {} : { checkedAt }),
     };
   });
 }
@@ -495,41 +675,89 @@ export const worktrees = defineSource({
     "Worktrees of T3 Code, Claude Code, Codex, Conductor, Cursor and --root, what agents leave next to them, and T3 Code's database.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => ctx.roots.length > 0 || agentRoots(ctx, []).length > 0,
+  // A run with other `--root`s shows no records of places under the earlier ones.
+  scope(ctx) {
+    const dirs = agentRoots(ctx, ctx.roots).map(({ dir }) => dir + sep);
+    return (entry) =>
+      entry.id === "worktrees:t3-database" ||
+      (entry.path !== undefined && dirs.some((dir) => entry.path!.startsWith(dir)));
+  },
   async entries(ctx: SourceContext): Promise<Found[]> {
     const start = performance.now();
     const end = ctx.deadline ?? Infinity;
     const t3 = physicalPath(join(ctx.home, ".t3", "worktrees")) !== undefined;
     const env = { CODEX_HOME: ctx.env.CODEX_HOME, CLAUDE_CONFIG_DIR: ctx.env.CLAUDE_CONFIG_DIR };
+    // SAFETY: this source is the only writer of facts under this key.
+    const probes = ctx.facts?.lastFact(PROBES) as Probes | undefined;
+    // Places no run has read go first, then the ones read longest ago, so each run reads others.
+    const rank = (path: string) => ctx.records?.last(path)?.checkedAt.getTime() ?? 0;
     const [found, busy] = await Promise.all([
       discover(
-        { home: ctx.home, env, roots: ctx.roots, threads: t3 },
+        { home: ctx.home, env, roots: ctx.roots, threads: t3, ...(probes ? { probes } : {}) },
         start + (end - start) * DISCOVERY_SHARE,
+        rank,
       ),
       busyDirs(ctx.platform, ctx.signal),
     ]);
+    // A listing cut short keeps the earlier probes of the folders it didn't reach.
+    ctx.facts?.setFact(PROBES, "1", found.complete ? found.probes : { ...probes, ...found.probes });
     if (!found.complete) ctx.reportTimeout?.();
     const unread = found.places.filter((place) => !found.seen.has(place.path));
     const now = performance.now();
+    // What an earlier run said about a place, for one the budget doesn't reach this time.
+    const recorded = (path: string): Recorded | undefined => {
+      const record = ctx.records?.last(path);
+      return record?.entry.verdict === "unchecked" ? undefined : record;
+    };
+    // The runner dates a record's entry and makes `safe` `ask`; its command follows suit.
+    const fromRecord = (
+      place: Place,
+      git: Git | undefined,
+      { entry, checkedAt }: Recorded,
+    ): Found => ({
+      what: entry.what,
+      path: place.path,
+      verdict: entry.verdict,
+      evidence: entry.evidence,
+      command: commandFor(place, git, entry.verdict === "safe" ? "ask" : entry.verdict),
+      lastUsed: entry.lastUsed === null ? null : new Date(entry.lastUsed),
+      checkedAt,
+    });
     // git gets half of what's left; the walker sizes entries in the rest.
     const assessed = await assess([...found.seen.values()], ctx, {
       busy,
       threads: found.threads,
       gitDeadline: now + (end - now) / 2,
+      ...(ctx.facts === undefined ? {} : { facts: ctx.facts }),
+      sizeOf: (path) => recorded(path)?.entry.bytes.frees,
     });
     const entries = [...found.seen.values()]
       .map((s, i) => ({ s, a: assessed[i]! }))
       .sort((x, y) => walkOrder[x.a.verdict] - walkOrder[y.a.verdict])
-      .map(({ s, a }): Found => ({
-        what: a.what,
-        path: s.place.path,
-        verdict: a.verdict,
-        evidence: a.evidence,
-        command: a.command,
-        lastUsed: a.lastUsed,
-        stamp: s.sizeStamp,
-      }));
+      .map(({ s, a }): Found => {
+        const record = a.outOfTime ? recorded(s.place.path) : undefined;
+        if (record !== undefined)
+          return { ...fromRecord(s.place, s.git, record), stamp: s.sizeStamp };
+        return {
+          what: a.what,
+          path: s.place.path,
+          verdict: a.verdict,
+          evidence: a.evidence,
+          command: a.command,
+          lastUsed: a.lastUsed,
+          stamp: s.sizeStamp,
+          ...(a.checkedAt === undefined ? {} : { unchangedSince: a.checkedAt }),
+        };
+      });
     for (const place of unread) {
       const live = busy.has(place.path);
+      const record = live ? undefined : recorded(place.path);
+      // Matches no earlier run, so the walker measures it again or reports its last size as old.
+      const stamp = `unread:${performance.timeOrigin}`;
+      if (record !== undefined) {
+        entries.push({ ...fromRecord(place, undefined, record), stamp });
+        continue;
+      }
       entries.push({
         what: `${place.kind === "leftover" ? "path" : place.kind} in ${place.agent}'s worktrees`,
         path: place.path,
@@ -541,9 +769,40 @@ export const worktrees = defineSource({
         ],
         command: ["whatfrees", "check", place.path],
         lastUsed: null,
-        // Matches no earlier run, so the walker measures it again or reports its last size as old.
-        stamp: `unread:${performance.timeOrigin}`,
+        stamp,
       });
+    }
+    // A listing cut short leaves out places it never reached; their records stand in for them.
+    if (!found.complete) {
+      const listed = new Set(found.places.map((place) => place.path));
+      for (const record of ctx.records?.all() ?? []) {
+        const path = record.entry.path;
+        if (path === undefined || listed.has(path) || record.entry.id.endsWith(":t3-database"))
+          continue;
+        if (record.entry.verdict === "unchecked") continue;
+        entries.push(
+          busy.has(path)
+            ? {
+                what: record.entry.what,
+                path,
+                verdict: "live",
+                evidence: ["A running process works inside it."],
+                command: ["whatfrees", "check", path],
+                lastUsed: null,
+                stamp: `unread:${performance.timeOrigin}`,
+              }
+            : {
+                what: record.entry.what,
+                path,
+                verdict: record.entry.verdict,
+                evidence: record.entry.evidence,
+                command: ["whatfrees", "check", path],
+                lastUsed: record.entry.lastUsed === null ? null : new Date(record.entry.lastUsed),
+                checkedAt: record.checkedAt,
+                stamp: `unread:${performance.timeOrigin}`,
+              },
+        );
+      }
     }
     if (found.database !== undefined)
       entries.push({
