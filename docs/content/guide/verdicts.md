@@ -49,7 +49,7 @@ A checkout in T3 Code's folder that would be `safe` or `orphan` becomes `ask` wh
 
 whatfrees found a reason for a person to decide:
 
-- `git status` lists ignored files, which git doesn't track and nothing else keeps. Ignored `node_modules`, `dist`, `.nuxt`, `.output` and `.turbo` folders don't count: an install or a build makes them again.
+- `git status` lists ignored files. Even in a folder named `dist` or `node_modules`, ignored files can contain local-only work.
 - A standalone clone has worktrees elsewhere that would break, or submodules that `git status` didn't inspect.
 - git has it locked, so someone asked to keep it.
 - A folder in an agent's worktree folder that isn't a git checkout. There isn't enough evidence to remove it.

@@ -1,5 +1,6 @@
 // Real repositories, worktrees and leftovers in a temporary home, one per verdict.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -93,7 +94,7 @@ beforeAll(async () => {
   for (const dir of ["node_modules/pkg", "dist"])
     mkdirSync(join(path("built"), dir), { recursive: true });
   writeFileSync(join(path("built"), "node_modules", "pkg", "index.js"), "x\n");
-  writeFileSync(join(path("built"), "dist", "index.mjs"), "x\n");
+  writeFileSync(join(path("built"), "dist", "manual-notes.txt"), "keep this locally\n");
   writeFileSync(join(path("dirty"), "file.txt"), "changed\n");
   writeFileSync(join(path("untracked"), "notes.md"), "new\n");
 
@@ -272,7 +273,7 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
       "project/dirty": "unsaved",
       "project/untracked": "unsaved",
       "project/ignored": "ask",
-      "project/built": "safe",
+      "project/built": "ask",
       "project/unpushed": "unsaved",
       "project/stashed": "unsaved",
       "project/gone": "orphan",
@@ -287,9 +288,7 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(evidence("project/dirty")).toMatch(/git status lists 1 .*file\.txt/);
     expect(evidence("project/untracked")).toMatch(/notes\.md/);
     expect(evidence("project/ignored")).toMatch(/ignored.*\.env/);
-    expect(evidence("project/built")).toMatch(
-      /2 ignored build output folders.*: dist\/, node_modules\//,
-    );
+    expect(evidence("project/built")).toMatch(/2 ignored.*: dist\/, node_modules\//);
     expect(evidence("project/clean")).toMatch(/No T3 Code thread names it/);
     expect(evidence("project/unpushed")).toMatch(/on no remote branch/);
     expect(evidence("project/stashed")).toMatch(/1 stash entry .* stashed/);
@@ -338,7 +337,14 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
       join(root, "old-logs"),
     ]);
     expect(byPath.get(path("dirty"))!.command).toEqual(["whatfrees", "check", path("dirty")]);
+    expect(byPath.get(path("built"))!.command).toEqual(["whatfrees", "check", path("built")]);
     expect(byPath.get(path("busy"))!.command).toEqual(["whatfrees", "check", path("busy")]);
+  });
+
+  it("keeps local-only files in ignored output directories out of safe cleanup", async () => {
+    const result = await checkPath(path("built"), ctx());
+    expect(result.verdict).toBe("ask");
+    expect(result.evidence.join(" ")).toMatch(/ignored.*dist\//);
   });
 
   it("ends within the budget when git hangs, leaving what git didn't answer unchecked", async () => {
@@ -525,21 +531,26 @@ describe("check", () => {
         add.run("d", "Only in WAL", gone);
         db.exec("begin immediate");
         add.run("e", "Not committed", clean);
-        process.stdout.write("ready\\n");
-        process.stdin.on("end", () => {
+        process.on("disconnect", () => {
           db.exec("rollback");
           db.exec("delete from orchestration_v2_projection_threads where thread_id = 'd'");
           db.close();
-        }).resume();`,
+        });
+        process.send("ready");`,
         database,
         path("gone"),
         path("clean"),
       ],
-      { stdio: ["pipe", "pipe", "inherit"] },
+      { stdio: ["ignore", "ignore", "inherit", "ipc"] },
     );
-    const exited = new Promise((resolve) => writer.once("exit", resolve));
+    const exited = once(writer, "exit");
     try {
-      await new Promise((resolve) => writer.stdout!.once("data", resolve));
+      await Promise.race([
+        once(writer, "message"),
+        exited.then(([code, signal]) => {
+          throw new Error(`T3 fixture exited before it was ready (${signal ?? code}).`);
+        }),
+      ]);
       const dir = join(database, "..");
       const files = () => readdirSync(dir).sort();
       const contents = () => files().map((name) => readFileSync(join(dir, name)));
@@ -558,8 +569,8 @@ describe("check", () => {
 
       expect({ metadata: fingerprint(dir), contents: contents() }).toEqual(before);
     } finally {
-      writer.stdin!.end();
-      await exited;
+      if (writer.connected) writer.disconnect();
+      expect(await exited).toEqual([0, null]);
     }
   });
 

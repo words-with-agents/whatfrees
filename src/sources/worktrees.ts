@@ -275,18 +275,6 @@ async function markUnpushed(
   }
 }
 
-/** Folders an install or a build writes again, so losing them loses nothing. */
-const BUILD_OUTPUT = new Set(["node_modules", "dist", ".nuxt", ".output", ".turbo"]);
-
-/**
- * Whether an ignored `git status` record is a whole build output folder. git prints an ignored
- * folder once, with a trailing slash, when the folder itself matches an ignore rule.
- */
-function isBuildOutput(record: string): boolean {
-  const path = record.slice(3);
-  return path.endsWith("/") && BUILD_OUTPUT.has(basename(path));
-}
-
 /** What a fresh `git status` and the checkout's index say. */
 interface Status {
   verdict?: Verdict;
@@ -316,14 +304,11 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
     const records = out.split("\0").filter((line) => /^.. /.test(line));
     const ignored = records.filter((line) => line.startsWith("!! "));
     const changed = records.filter((line) => !line.startsWith("!! "));
-    const rebuilt = ignored.filter(isBuildOutput);
-    const kept = ignored.filter((line) => !isBuildOutput(line));
     if (changed.length > 0) result.verdict = "unsaved";
-    else if (kept.length > 0) result.verdict = "ask";
+    else if (ignored.length > 0) result.verdict = "ask";
     for (const [label, items] of [
       ["changed or untracked", changed],
-      ["ignored", kept],
-      ["ignored build output folders, which an install or build makes again", rebuilt],
+      ["ignored", ignored],
     ] as const) {
       if (items.length === 0) continue;
       const shown = items
@@ -373,7 +358,7 @@ function describe(seen: Seen): string {
 function commandFor(place: Place, git: Git | undefined, verdict: Verdict): Argv {
   const check = ["whatfrees", "check"] as const;
   if (verdict === "safe" && place.kind === "worktree" && git !== undefined)
-    // No --force; Git can still refuse a worktree that gained ignored files since.
+    // No --force; Git can still refuse a worktree that gained tracked changes or untracked files.
     return [
       ...check,
       "--require=safe",
