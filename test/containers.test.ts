@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,7 +18,7 @@ import { scan } from "../src/index.ts";
 import { parseSize } from "../src/sources/containers.ts";
 import { docker } from "../src/sources/docker.ts";
 
-const base = mkdtempSync(join(tmpdir(), "whatfrees-containers-"));
+const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-containers-"));
 const bin = join(base, "bin");
 const empty = join(base, "empty");
 const home = join(base, "home");

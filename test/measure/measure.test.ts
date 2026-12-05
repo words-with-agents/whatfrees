@@ -2,10 +2,12 @@ import {
   closeSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   rmSync,
+  statfsSync,
   symlinkSync,
   writeFileSync,
   writeSync,
@@ -14,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
+import { WHOLE_TREE } from "../fixture.ts";
 import { diskUsage, measure } from "../../src/measure.ts";
 
 // tmpfs frees blocks the moment a file is deleted and few other writers share
@@ -88,7 +91,7 @@ async function assertFreesWhatDeletingFrees(
     const [measured] = await measure([tree], { workers });
     const freed = freedByDeleting(tree);
     rmSync(base, { recursive: true });
-    expect(measured!.precision).toBe("exact");
+    expect(measured!.precision).toBe(WHOLE_TREE);
     expect(measured!.apparent).toBe(measured!.frees + measured!.shared);
     if (Math.abs(measured!.frees - freed) <= Math.max(0.01 * freed, 64 * KB)) return;
     misses.push(`measured ${measured!.frees}, freed ${freed}`);
@@ -107,7 +110,7 @@ describe("measure", () => {
 
   // `cp -c` makes an APFS clone, which shares blocks with its source. Only macOS has it.
   it.skipIf(process.platform !== "darwin")(
-    "does not claim exact bytes for an APFS clone that frees almost nothing",
+    "says upper-bound for an APFS clone, which frees almost nothing",
     async () => {
       const base = join(scratch, `clone-${fixtures++}`);
       const tree = join(base, "tree");
@@ -118,13 +121,12 @@ describe("measure", () => {
       const freed = freedByDeleting(tree);
       rmSync(base, { recursive: true });
       console.log(
-        `clone: whatfrees frees ${measured!.frees} (${measured!.precision}), statfs delta ${freed}`,
+        `clone: whatfrees frees ${measured!.frees} (${measured!.precision}), statfs delta ${freed}, fs type ${statfsSync(scratch).type}`,
       );
       expect(freed).toBeLessThan(1024 * KB);
-      // An exact answer must match the delta; otherwise the precision has to say it is not exact.
-      expect(
-        measured!.precision !== "exact" || Math.abs(measured!.frees - freed) <= 64 * KB,
-      ).toBe(true);
+      // The blocks are all there for stat, so the claim is an upper bound, never exact.
+      expect(measured!.precision).toBe("upper-bound");
+      expect(measured!.frees).toBeGreaterThanOrEqual(freed);
     },
   );
 
@@ -136,7 +138,9 @@ describe("measure", () => {
     expect(measured!.shared).toBeGreaterThanOrEqual(700 * KB);
     expect(measured!.shared).toBeLessThan(720 * KB);
     // plain + deep + one copy of twice + sparse block + 100 small files, plus directories.
-    const owned = (300 + 500 + 400) * KB;
+    // Where the file system doesn't keep holes (APFS), the sparse file takes its whole length.
+    const sparse = lstatSync(join(tree, "sparse.bin")).blocks * 512;
+    const owned = (300 + 500 + 400) * KB + sparse;
     expect(measured!.frees).toBeGreaterThanOrEqual(owned);
     expect(measured!.frees).toBeLessThan(owned + 1024 * KB);
     expect(measured!.files).toBe(2 + 1 + 2 + 1 + 1 + 100);
@@ -170,7 +174,7 @@ describe("measure", () => {
       join(tree, "kept.bin"),
     ]);
     rmSync(base, { recursive: true });
-    expect(plain!.precision).toBe("exact");
+    expect(plain!.precision).toBe(WHOLE_TREE);
     expect(plain!.frees).toBeGreaterThanOrEqual(300 * KB);
     expect(plain!.frees).toBeLessThan(310 * KB);
     expect(symlink!.frees).toBeLessThan(8 * KB);
@@ -209,7 +213,7 @@ describe("measure", () => {
     const [exact] = await measure([base], { workers: 0 });
     const [cut] = await measure([base], { workers: 0, deadlineMs: 2 });
     rmSync(base, { recursive: true });
-    expect(exact!.precision).toBe("exact");
+    expect(exact!.precision).toBe(WHOLE_TREE);
     expect(cut!.precision).toBe("lower-bound");
     expect(cut!.files).toBeLessThan(exact!.files);
     expect(cut!.frees).toBeLessThanOrEqual(exact!.frees);

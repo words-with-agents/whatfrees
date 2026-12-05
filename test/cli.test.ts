@@ -1,6 +1,6 @@
 // Needs `pnpm build` first: it runs the built bin as an agent would.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -8,7 +8,7 @@ import type { CheckResult, Report } from "../src/schema.ts";
 import { emptyMachine } from "./fixture.ts";
 
 const cli = join(import.meta.dirname, "../dist/cli.mjs");
-const home = mkdtempSync(join(tmpdir(), "whatfrees-cli-"));
+const home = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-cli-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {

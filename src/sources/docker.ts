@@ -210,7 +210,7 @@ function fromCli(body: unknown): Df {
 }
 
 /** A socket nobody listens on: Docker isn't running, which isn't an error. */
-const isGone = (error: unknown) => ["ECONNREFUSED", "ENOENT"].includes(errorCode(error));
+const isGone = (error: unknown) => ["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(errorCode(error));
 
 async function read(ctx: SourceContext): Promise<Found[]> {
   const hasCli = onPath(ctx, "docker");

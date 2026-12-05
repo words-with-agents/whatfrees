@@ -71,3 +71,6 @@ export function emptyMachine(home: string): Record<string, string> {
     DOCKER_HOST: `unix://${join(home, "run/missing-docker.sock")}`,
   };
 }
+
+/** The precision of a whole tree read to the end: macOS volumes are APFS, whose clones may share blocks. */
+export const WHOLE_TREE = process.platform === "darwin" ? "upper-bound" : "exact";

@@ -60,7 +60,7 @@ function matchesLeaf(bytes: Bytes, stat: Stats): boolean {
   const apparent = stat.blocks * 512;
   const shared = stat.nlink > 1 ? apparent : 0;
   return (
-    bytes.precision === "exact" &&
+    (bytes.precision === "exact" || bytes.precision === "upper-bound") &&
     bytes.apparent === apparent &&
     bytes.shared === shared &&
     bytes.frees === apparent - shared
@@ -103,7 +103,7 @@ async function sized(
       shared: m.shared,
       precision: m.precision,
     };
-    if (m.precision === "exact" && mtimeMs !== undefined)
+    if ((m.precision === "exact" || m.precision === "upper-bound") && mtimeMs !== undefined)
       options.cache?.set(item.path!, mtimeMs, bytes);
     const evidence =
       m.error === undefined
