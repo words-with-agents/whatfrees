@@ -1,6 +1,6 @@
 import { lstatSync, type Stats } from "node:fs";
 import { shellCommand } from "./command.ts";
-import { measureWithOutcome } from "./measure/index.ts";
+import { completePrecision, measureWithOutcome } from "./measure/index.ts";
 import type { Bytes, Entry, Skipped } from "./schema.ts";
 import { SkipSource } from "./source.ts";
 import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sources.ts";
@@ -35,7 +35,12 @@ function toEntry(source: Source, found: Found, bytes: Bytes, cached: boolean): E
     ...(found.path === undefined ? {} : { path: found.path }),
     bytes,
     verdict: found.verdict,
-    evidence: found.evidence ?? [],
+    evidence: [
+      ...(found.evidence ?? []),
+      ...(found.bytes === undefined && bytes.precision === "upper-bound"
+        ? ["APFS clones share blocks, so deleting it may free less than this."]
+        : []),
+    ],
     command: shellCommand(found.command),
     // The schema names it `then`; a string is never awaited as a thenable.
     // oxlint-disable-next-line unicorn/no-thenable
@@ -60,7 +65,7 @@ function matchesLeaf(bytes: Bytes, stat: Stats): boolean {
   const apparent = stat.blocks * 512;
   const shared = stat.nlink > 1 ? apparent : 0;
   return (
-    bytes.precision === "exact" &&
+    (bytes.precision === "exact" || bytes.precision === "upper-bound") &&
     bytes.apparent === apparent &&
     bytes.shared === shared &&
     bytes.frees === apparent - shared
@@ -81,7 +86,8 @@ async function sized(
     else {
       const stat = options.cache === undefined ? undefined : statLeaf(item.path);
       const hit = stat === undefined ? undefined : options.cache?.get(item.path, stat.mtimeMs);
-      if (hit && stat && matchesLeaf(hit, stat)) entries.push(toEntry(source, item, hit, true));
+      if (hit && stat && matchesLeaf(hit, stat))
+        entries.push(toEntry(source, item, { ...hit, precision: completePrecision() }, true));
       else walk.push({ found: item, path: item.path, mtimeMs: stat?.mtimeMs });
     }
   }
@@ -103,7 +109,7 @@ async function sized(
       shared: m.shared,
       precision: m.precision,
     };
-    if (m.precision === "exact" && mtimeMs !== undefined)
+    if ((m.precision === "exact" || m.precision === "upper-bound") && mtimeMs !== undefined)
       options.cache?.set(item.path!, mtimeMs, bytes);
     const evidence =
       m.error === undefined

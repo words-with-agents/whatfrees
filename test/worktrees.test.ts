@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -19,7 +20,7 @@ import type { Found, SourceContext } from "../src/source.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 
-const base = mkdtempSync(join(tmpdir(), "whatfrees-worktrees-"));
+const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-worktrees-"));
 const home = join(base, "home");
 const root = join(home, ".t3", "worktrees");
 const repo = join(base, "repo");

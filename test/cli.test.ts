@@ -1,6 +1,6 @@
 // Needs `pnpm build` first: it runs the built bin as an agent would.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -8,7 +8,7 @@ import type { CheckResult, Report } from "../src/schema.ts";
 import { emptyMachine } from "./fixture.ts";
 
 const cli = join(import.meta.dirname, "../dist/cli.mjs");
-const home = mkdtempSync(join(tmpdir(), "whatfrees-cli-"));
+const home = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-cli-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
@@ -44,7 +44,7 @@ describe("exit codes", () => {
     const { status, stdout } = run("check", home, "--json");
     expect(status).toBe(1);
     const result = JSON.parse(stdout) as CheckResult;
-    expect(result).toMatchObject({
+    expect(result, stdout).toMatchObject({
       schema: "whatfrees/check@1",
       path: home,
       verdict: "live",
@@ -86,13 +86,22 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
     };
     try {
       const report = dockerReport();
-      expect(report).toMatch(/^Frees 95 MB safe, 0 B orphan, 0 B ask\./m);
-      expect(report).toMatch(/^95 MB safe Idle, non-shared Docker build cache\./m);
+      expect(report).toMatch(/^Reported sizes: 95 MB safe, 0 B orphan, 0 B ask\./m);
+      expect(report).toContain("Totals are not guaranteed disk savings.");
+      // Docker's bytes on macOS sit in a VM disk, so they are an upper bound there.
+      const mac = process.platform === "darwin" ? "≤" : "";
+      expect(report).toMatch(
+        new RegExp(`^${mac}95 MB safe Idle, non-shared Docker build cache\\.`, "m"),
+      );
       expect(report).toContain(
         `run: docker --config ${env.DOCKER_CONFIG} --context box builder prune -a -f`,
       );
       env.BUILDX_BUILDER = "other";
       expect(dockerReport()).toMatch(/^≤95 MB ask Idle, non-shared Docker build cache\./m);
+      const hidden = dockerReport("--min", "1GB");
+      expect(hidden).toMatch(/^Reported sizes: 0 B safe, 0 B orphan, 95 MB ask\./m);
+      expect(hidden).toContain("Totals are not guaranteed disk savings.");
+      expect(hidden).not.toContain("Idle, non-shared Docker build cache");
       env.DOCKER_HOST = "tcp://10.0.0.2:2375";
       expect(dockerReport()).toContain(
         "skipped: docker (Docker runs on tcp://10.0.0.2:2375; its bytes aren't on this disk.)",
@@ -111,7 +120,7 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
   it("leads an agent's view with the verdict, then the totals", () => {
     const lines = run("--format", "agent").stdout.split("\n");
     expect(lines[0]).toMatch(/^whatfrees: ok\./);
-    expect(lines[1]).toMatch(/^Frees 0 B safe, 0 B orphan, 0 B ask\./);
+    expect(lines[1]).toMatch(/^Reported sizes: 0 B safe, 0 B orphan, 0 B ask\./);
   });
 
   it("prints a usage failure as JSON with --json", () => {

@@ -35,7 +35,8 @@ The first line says how the run went and how long it took. The second gives the 
 
 ```text
 whatfrees: ok. no problems in 3 entries (0.1 s).
-Frees 20 MB safe, 29 MB orphan, 4.8 MB ask. / has 180 GB free of 916 GB.
+Reported sizes: 20 MB safe, 29 MB orphan, 4.8 MB ask. / has 180 GB free of 916 GB.
+Totals are not guaranteed disk savings.
 ```
 
 Then one line per entry: the size, the verdict, what it is, why, and the command. A `Partial:` line appears when sizes are lower bounds or missing, and a `skipped:` line for each source with no answer. Last come the `next:` lines.

@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 import { walkDirs, walkerSource } from "./walk.ts";
 import type { WalkResult, WalkTask } from "./walk.ts";
 
-export type Precision = "exact" | "lower-bound" | "unmeasured";
+export type Precision = "exact" | "lower-bound" | "upper-bound" | "unmeasured";
 
 export interface Measured {
   path: string;
@@ -14,7 +14,7 @@ export interface Measured {
   apparent: number;
   /** Bytes of hard-linked files that also have links outside the path, so deleting it keeps them. */
   shared: number;
-  /** `exact` when the whole tree was read, `lower-bound` when the deadline or an unreadable directory cut it short, `unmeasured` when it was never reached. */
+  /** `exact` when the whole tree was read, `lower-bound` when the deadline or an unreadable directory cut it short, `upper-bound` when the tree is whole but may hold APFS clones, `unmeasured` when it was never reached. */
   precision: Precision;
   /** Entries that are not directories: files, symlinks, sockets. */
   files: number;
@@ -134,12 +134,16 @@ function collect(roots: Root[], walked: WalkResult): void {
   }
 }
 
+export function completePrecision(): "exact" | "upper-bound" {
+  return process.platform === "darwin" ? "upper-bound" : "exact";
+}
+
 function result(root: Root): Measured {
   const precision: Precision = !root.started
     ? "unmeasured"
     : root.short || root.cut || root.pending > 0
       ? "lower-bound"
-      : "exact";
+      : completePrecision();
   const base = { path: root.path, ...(root.error === undefined ? {} : { error: root.error }) };
   if (precision === "unmeasured")
     return { ...base, frees: 0, apparent: 0, shared: 0, precision, files: 0 };

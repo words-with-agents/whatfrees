@@ -101,11 +101,12 @@ function entryLine(entry: Entry): string {
 function reportText(report: Report): string {
   const { safe, orphan, ask } = report.totals;
   const lines = [
-    `Frees ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
+    `Reported sizes: ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
       report.disk
         .map((d) => ` ${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}.`)
         .join(""),
   ];
+  if (safe + orphan + ask > 0) lines.push("Totals are not guaranteed disk savings.");
   if (report.partial) lines.push("Partial: some sizes are lower bounds or missing.");
   for (const s of report.skipped)
     lines.push(

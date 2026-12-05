@@ -36,6 +36,8 @@ The verdict is `ask` and the size is `unmeasured`: link counts don't tell what `
 
 The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
+Image sizes are Docker's unique-byte estimates, not upper bounds: pruning can also free a layer shared only by the images it removes. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
+
 | Entry | Verdict | Command |
 | --- | --- | --- |
 | Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |

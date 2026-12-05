@@ -1,15 +1,24 @@
-import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { openCache } from "../src/cache.ts";
 import { scan } from "../src/index.ts";
 import { main } from "../src/main.ts";
 import * as scanModule from "../src/scan.ts";
 import type { Report } from "../src/schema.ts";
 import { defineSource, type Found } from "../src/sources.ts";
-import { exampleSource, makeDisk } from "./fixture.ts";
+import { exampleSource, makeDisk, WHOLE_TREE } from "./fixture.ts";
 
-const base = mkdtempSync(join(tmpdir(), "whatfrees-sources-"));
+const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-sources-"));
 const disk = makeDisk(base);
 const cacheHome = join(base, "cache");
 const previous = process.env.XDG_CACHE_HOME;
@@ -68,7 +77,7 @@ describe("running sources", () => {
       "folder live-repo",
     ]);
     const [repro, odd] = report.entries;
-    expect(repro!.bytes.precision).toBe("exact");
+    expect(repro!.bytes.precision).toBe(WHOLE_TREE);
     // The hard link into `outside` stays on disk, so it is shared, not freed.
     expect(repro!.bytes.shared).toBeGreaterThanOrEqual(32 * 1024);
     expect(repro!.bytes.apparent).toBe(repro!.bytes.frees + repro!.bytes.shared);
@@ -232,7 +241,54 @@ describe("running sources", () => {
     expect(lstatSync(leaf).mtimeMs).toBe(mtime);
     const linked = await scan({ sources });
     expect(linked.entries[0]!.cached).toBeUndefined();
-    expect(linked.entries[0]!.bytes).toMatchObject({ precision: "exact", frees: 0 });
+    expect(linked.entries[0]!.bytes).toMatchObject({ precision: WHOLE_TREE, frees: 0 });
+  });
+
+  it("uses current filesystem precision for a leaf cached by an older version", async () => {
+    const parent = mkdtempSync(join(base, "legacy-leaf-"));
+    const leaf = join(parent, "file");
+    writeFileSync(leaf, Buffer.alloc(4096, 1));
+    const stat = lstatSync(leaf);
+    const allocated = stat.blocks * 512;
+    const cache = openCache(join(cacheHome, "whatfrees"));
+    cache.set(leaf, stat.mtimeMs, {
+      frees: allocated,
+      apparent: allocated,
+      shared: 0,
+      precision: "exact",
+    });
+    cache.save();
+    const sources = [exampleSource(parent)];
+    const cold = await scan({ sources, cache: false });
+    const warm = await scan({ sources });
+    expect(warm.entries).toEqual(cold.entries.map((entry) => ({ ...entry, cached: true })));
+  });
+
+  it("does not assign APFS evidence to a source's own bound on a path", async () => {
+    const source = exampleSource(base, {
+      entries: () => [
+        owned({
+          path: base,
+          bytes: { frees: 1000, apparent: 1000, shared: 0, precision: "upper-bound" },
+          evidence: ["The owner reported a bound."],
+        }),
+      ],
+    });
+    const report = await scan({ sources: [source], cache: false });
+    expect(report.entries[0]!.evidence).toEqual(["The owner reported a bound."]);
+  });
+
+  it("qualifies totals even when the contributing bound is hidden", async () => {
+    const source = exampleSource(base, {
+      entries: () => [
+        owned({ bytes: { frees: 1000, apparent: 1000, shared: 0, precision: "upper-bound" } }),
+      ],
+    });
+    const report = await scan({ sources: [source], cache: false, min: 2000 });
+    expect(report.entries).toEqual([]);
+    const output = await cliReport(report);
+    expect(output).toContain("Reported sizes: 1000 B safe, 0 B orphan, 0 B ask.");
+    expect(output).toContain("Totals are not guaranteed disk savings.");
   });
 
   it.each([false, true])("remeasures nested changes with exact: %s", async (exact) => {
@@ -247,7 +303,7 @@ describe("running sources", () => {
 
     const after = await scan({ sources, exact });
     expect(after.entries[0]!.cached).toBeUndefined();
-    expect(after.entries[0]!.bytes.precision).toBe("exact");
+    expect(after.entries[0]!.bytes.precision).toBe(WHOLE_TREE);
     expect(after.entries[0]!.bytes.frees - before.entries[0]!.bytes.frees).toBeGreaterThanOrEqual(
       1024 * 1024,
     );
