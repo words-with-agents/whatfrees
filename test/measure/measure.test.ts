@@ -1,10 +1,8 @@
 import {
   closeSync,
-  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   rmSync,
   statfsSync,
@@ -13,16 +11,17 @@ import {
   writeSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { WHOLE_TREE } from "../fixture.ts";
+import { makeScratch } from "../scratch.ts";
 import { diskUsage, measure } from "../../src/measure.ts";
 
-// tmpfs frees blocks the moment a file is deleted and few other writers share
-// it, so the free-space delta is exact there. Elsewhere the test retries.
-const scratch = mkdtempSync(join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "whatfrees-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+// The free-space delta is exact on a file system no one else writes to: tmpfs, or an APFS volume
+// of its own on macOS. The test still retries.
+const volume = makeScratch();
+const scratch = volume.dir;
+afterAll(() => volume.dispose(), 120_000);
 
 const KB = 1024;
 let fixtures = 0;

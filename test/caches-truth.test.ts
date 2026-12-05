@@ -2,19 +2,22 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeEach, expect, it } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
+import { makeScratch } from "./scratch.ts";
 import { runSources, sources } from "../src/sources.ts";
 
-// tmpfs gives exact block counts; on a disk with other writers the delta is noisier.
-const scratch = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
+// A file system of its own gives exact block counts; a disk with other writers moves the delta.
+const volume = makeScratch();
+const scratch = volume.dir;
 let base: string;
 beforeEach(() => {
-  base = mkdtempSync(join(scratch, "whatfrees-truth-"));
+  base = mkdtempSync(join(scratch, "truth-"));
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => volume.dispose(), 120_000);
 
 it("npm: reported frees matches the disk usage of the cache that npm removes", async () => {
   const home = join(base, "home");
@@ -78,6 +81,8 @@ it("pnpm: the frees whatfrees reports is what `pnpm store prune` gives back", as
   const project = join(root, "project");
   const pkg = join(root, "pkg");
   mkdirSync(pkg, { recursive: true });
+  mkdirSync(join(root, "home"));
+  mkdirSync(join(root, "tmp"));
   mkdirSync(project);
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "tiny", version: "1.0.0" }));
   writeFileSync(join(pkg, "blob.bin"), randomBytes(200_000));
@@ -92,6 +97,8 @@ it("pnpm: the frees whatfrees reports is what `pnpm store prune` gives back", as
   );
   const env = {
     ...process.env,
+    HOME: join(root, "home"),
+    TMPDIR: join(root, "tmp"),
     // pnpm's caches stay in the fixture; Corepack keeps reading the pnpm it already has.
     COREPACK_HOME:
       process.env.COREPACK_HOME ??
