@@ -199,6 +199,28 @@ describe("running sources", () => {
     expect(startedEntries).toBe(false);
   });
 
+  it("ends once what could go is measured, walking a live entry only until then unless exact", async () => {
+    const path = join(disk.leftovers, "old-repro");
+    const live = exampleSource(disk.leftovers, {
+      entries: () => [
+        {
+          what: "folder old-repro",
+          path,
+          verdict: "live",
+          command: ["whatfrees", "check", path],
+        },
+      ],
+    });
+    const budgeted = await scan({ sources: [live], all: true, cache: false });
+    expect(budgeted.entries[0]!.bytes.precision).toBe("unmeasured");
+    expect(budgeted.partial).toBe(true);
+    expect(budgeted.next).not.toContainEqual(
+      expect.objectContaining({ command: "whatfrees --budget 10" }),
+    );
+    const exact = await scan({ sources: [live], all: true, exact: true });
+    expect(exact.entries[0]!.bytes.precision).toBe(WHOLE_TREE);
+  });
+
   it("keeps incomplete measurements partial without blaming the budget", async () => {
     const { bytes: _bytes, ...unknownSize } = owned();
     const source = exampleSource(disk.leftovers, { entries: () => [unknownSize] });
@@ -226,20 +248,22 @@ describe("running sources", () => {
     const leaf = join(parent, "file");
     writeFileSync(leaf, Buffer.alloc(4096, 1));
     const sources = [exampleSource(parent)];
+    const reused = (report: Report) => report.entries.map((e) => e.bytes.measuredAt !== undefined);
     const first = await scan({ sources });
-    expect(first.entries.some((e) => e.cached)).toBe(false);
+    expect(reused(first)).toEqual([false]);
     const second = await scan({ sources });
-    expect(second.entries.every((e) => e.cached)).toBe(true);
-    expect(second.entries.map((e) => e.bytes)).toEqual(first.entries.map((e) => e.bytes));
-    const uncached = await scan({ sources, cache: false });
-    expect(uncached.entries.some((e) => e.cached)).toBe(false);
-    const exact = await scan({ sources, exact: true });
-    expect(exact.entries.some((e) => e.cached)).toBe(false);
+    expect(reused(second)).toEqual([true]);
+    expect(second.entries.map(({ bytes: { measuredAt: _measuredAt, ...bytes } }) => bytes)).toEqual(
+      first.entries.map((e) => e.bytes),
+    );
+    expect(reused(await scan({ sources, cache: false }))).toEqual([false]);
+    expect(reused(await scan({ sources, exact: true }))).toEqual([false]);
 
     const mtime = lstatSync(leaf).mtimeMs;
     linkSync(leaf, join(base, "outside-leaf-link"));
     expect(lstatSync(leaf).mtimeMs).toBe(mtime);
     const linked = await scan({ sources });
+    expect(linked.entries[0]!.bytes.measuredAt).toBeUndefined();
     expect(linked.entries[0]!.cached).toBeUndefined();
     expect(linked.entries[0]!.bytes).toMatchObject({ precision: WHOLE_TREE, frees: 0 });
   });
@@ -250,18 +274,52 @@ describe("running sources", () => {
     writeFileSync(leaf, Buffer.alloc(4096, 1));
     const stat = lstatSync(leaf);
     const allocated = stat.blocks * 512;
-    const cache = openCache(join(cacheHome, "whatfrees"));
-    cache.set(leaf, stat.mtimeMs, {
+    const cache = await openCache(join(cacheHome, "whatfrees"));
+    cache.set(leaf, `leaf:${stat.mtimeMs}`, {
       frees: allocated,
       apparent: allocated,
       shared: 0,
       precision: "exact",
     });
-    cache.save();
+    await cache.save();
     const sources = [exampleSource(parent)];
     const cold = await scan({ sources, cache: false });
     const warm = await scan({ sources });
-    expect(warm.entries).toEqual(cold.entries.map((entry) => ({ ...entry, cached: true })));
+    expect(warm.entries).toEqual(
+      cold.entries.map((entry) => ({
+        ...entry,
+        cached: true,
+        bytes: { ...entry.bytes, measuredAt: expect.any(String) },
+      })),
+    );
+  });
+
+  it("applies current source precision to an already measured leaf", async () => {
+    const parent = mkdtempSync(join(base, "leaf-precision-"));
+    const path = join(parent, "file");
+    writeFileSync(path, Buffer.alloc(4096, 1));
+    let precision: Found["precision"];
+    const sources = [
+      exampleSource(parent, {
+        entries: () => [
+          {
+            what: "file",
+            path,
+            verdict: "ask",
+            command: ["ls", "-l", "--", path],
+            ...(precision === undefined ? {} : { precision }),
+          },
+        ],
+      }),
+    ];
+    const cold = await scan({ sources });
+    expect(cold.entries[0]!.bytes.precision).toBe(WHOLE_TREE);
+    precision = "upper-bound";
+    const warm = await scan({ sources });
+    expect(warm.entries[0]).toMatchObject({
+      cached: true,
+      bytes: { precision, frees: cold.entries[0]!.bytes.frees },
+    });
   });
 
   it("does not assign APFS evidence to a source's own bound on a path", async () => {
@@ -302,11 +360,24 @@ describe("running sources", () => {
     expect(lstatSync(root).mtimeMs).toBe(mtime);
 
     const after = await scan({ sources, exact });
+    expect(after.entries[0]!.bytes.measuredAt).toBeUndefined();
     expect(after.entries[0]!.cached).toBeUndefined();
     expect(after.entries[0]!.bytes.precision).toBe(WHOLE_TREE);
     expect(after.entries[0]!.bytes.frees - before.entries[0]!.bytes.frees).toBeGreaterThanOrEqual(
       1024 * 1024,
     );
+  });
+
+  it("leaves Ollama's inspection-only rows out of the totals", async () => {
+    const ollama = defineSource({
+      id: "ollama",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [owned({ key: "model", verdict: "ask" })],
+    });
+    const report = await scan({ sources: [ollama], cache: false });
+    expect(report.entries).toHaveLength(1);
+    expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
   });
 
   it("hides live entries and those under --min unless asked for all, and counts them in the totals", async () => {

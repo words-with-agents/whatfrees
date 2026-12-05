@@ -24,7 +24,8 @@ const dockerCleanup = [
 
 /**
  * The commands whatfrees may print. `<path>` is an absolute, normalized path other than `/`;
- * `<name>` is one word that isn't an option.
+ * `<target>` is a `<path>` that every `<target>` in the command repeats; `<name>` is one word that
+ * isn't an option; `&&` joins two commands and is the one word printed unquoted.
  */
 export const ALLOWED_COMMANDS: readonly string[] = [
   "rm -rf -- <path>",
@@ -32,15 +33,20 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "git -C <path> worktree remove --force <path>",
   "git -C <path> worktree prune",
   "pnpm store prune",
+  "pnpm store prune --store-dir <path>",
   "pnpm store path",
   "npm cache clean --force",
+  "npm cache clean --force --cache <path>",
   "yarn cache clean",
   "bun pm cache rm",
   "uv cache prune",
   "uv cache clean",
+  "uv cache clean --cache-dir <path>",
   "pip cache purge",
   "go clean -cache",
   "go clean -modcache",
+  "env GOCACHE=<path> go clean -cache",
+  "env GOMODCACHE=<path> go clean -modcache",
   "brew cleanup --prune=all",
   "npx playwright uninstall --all",
   ...["docker", "podman"].flatMap((tool) => [
@@ -51,31 +57,56 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   ...["--host <name>", "--config <path> --context <name>"].flatMap((endpoint) =>
     dockerCleanup.map((command) => `docker ${endpoint} ${command}`),
   ),
+  "cargo cache --autoclean",
+  "hf cache rm -y <name>",
+  "hf cache rm -y <name> --cache-dir <path>",
   "xcrun simctl delete unavailable",
+  "xcrun simctl delete <uuid>",
   "sdkmanager --uninstall <name>",
+  "sdkmanager --uninstall <name> --sdk_root=<path>",
+  "avdmanager delete avd -n <name>",
+  "env ANDROID_AVD_HOME=<path> avdmanager delete avd -n <name>",
   "ollama rm <name>",
+  "ls -l -- <path>",
   "whatfrees check <path>",
+  "whatfrees check --require=safe <target> && git -C <path> worktree remove <target>",
+  "whatfrees check --require=safe <target> && rm -rf -- <target>",
+  "whatfrees check --require=orphan <target> && rm -rf -- <target>",
 ];
 
 const patterns = ALLOWED_COMMANDS.map((pattern) => pattern.split(" "));
 
 function fits(token: string, word: string): boolean {
+  if (token === "<target>") return fits("<path>", word);
+  if (token.endsWith("=<path>")) {
+    const prefix = token.slice(0, -"<path>".length);
+    return word.startsWith(prefix) && fits("<path>", word.slice(prefix.length));
+  }
   if (token === "<path>")
     return isAbsolute(word) && normalize(word) === word && word !== "/" && !word.endsWith("/");
   if (token === "<name>") return word !== "" && !word.startsWith("-");
+  if (token === "<uuid>") return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(word);
   return token === word;
+}
+
+function matching(argv: readonly string[]): string[] | undefined {
+  return patterns.find(
+    (pattern) =>
+      pattern.length === argv.length &&
+      pattern.every((token, i) => fits(token, argv[i]!)) &&
+      new Set(argv.filter((_, i) => pattern[i] === "<target>")).size <= 1,
+  );
 }
 
 /** Whether `argv` matches one of `ALLOWED_COMMANDS`. */
 export function isAllowed(argv: readonly string[]): boolean {
-  return patterns.some(
-    (pattern) =>
-      pattern.length === argv.length && pattern.every((token, i) => fits(token, argv[i]!)),
-  );
+  return matching(argv) !== undefined;
 }
 
 /** The shell line for `argv`; throws when the command isn't in `ALLOWED_COMMANDS`. */
 export function shellCommand(argv: Argv): string {
-  if (!isAllowed(argv)) throw new Error(`whatfrees doesn't print this command: ${argv.join(" ")}`);
-  return argv.map(quote).join(" ");
+  const pattern = matching(argv);
+  if (pattern === undefined)
+    throw new Error(`whatfrees doesn't print this command: ${argv.join(" ")}`);
+  return argv.map((word, i) => (pattern[i] === "&&" ? word : quote(word))).join(" ");
 }

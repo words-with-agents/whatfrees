@@ -33,7 +33,7 @@ git status lists 2 changed or untracked: a.txt, big.bin.
 | 1 | Anything else: the path is `live`, `unsaved`, `ask` or `unchecked`, or doesn't exist |
 | 2 | Usage error, such as a missing path |
 
-For automatic worktree cleanup, require both exit code 0 and a `safe` verdict. An `orphan` can also exit with 0: that confirms the verdict, not that the files are backed up. Leave it for a person to inspect and approve.
+For automatic worktree cleanup, use `whatfrees check --require=safe <path>`: it exits with 1 if the new verdict is not `safe`. Without this option, an `orphan` can also exit with 0: that confirms the verdict, not that the files are backed up. Leave it for a person to inspect and approve. A printed orphan removal command uses `--require=orphan` to confirm that the verdict still matches.
 
 ## What it re-runs
 

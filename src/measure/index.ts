@@ -1,4 +1,5 @@
-import { lstatSync, statfsSync } from "node:fs";
+import { lstatSync, statfsSync, type Stats } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import { walkDirs, walkerSource } from "./walk.ts";
@@ -52,30 +53,192 @@ export async function measure(
   paths: readonly string[],
   options: MeasureOptions = {},
 ): Promise<Measured[]> {
-  return (await measureWithOutcome(paths, options)).measured;
+  const { deadlineMs = Infinity, workers = 4, signal } = options;
+  const pool = createWalkPool({
+    workers,
+    deadline: performance.now() + deadlineMs,
+    ...(signal === undefined ? {} : { signal }),
+  });
+  try {
+    return (await pool.measure(paths)).measured;
+  } finally {
+    pool.close();
+  }
 }
 
-export async function measureWithOutcome(
-  paths: readonly string[],
-  options: MeasureOptions,
-): Promise<{ measured: Measured[]; timedOut: boolean }> {
-  const { deadlineMs = Infinity, workers = 4, signal } = options;
-  signal?.throwIfAborted();
-  const roots: Root[] = [];
-  const queue: WalkTask[] = [];
-  for (const path of paths) {
-    const root = openRoot(resolve(path));
-    if (root.pending > 0) queue.push({ root: roots.length, dev: root.dev, dirs: [root.path] });
-    roots.push(root);
-  }
+export interface WalkPoolOptions {
+  /** Walker threads, started when there is something to walk. 0 walks in the calling thread. */
+  workers?: number;
+  /** `performance.now()` time when every walk stops; what's unread by then stays a lower bound. */
+  deadline?: number;
+  signal?: AbortSignal;
+}
 
-  if (queue.length > 0 && deadlineMs > 0) {
-    if (workers > 0) await walkInPool(roots, queue, workers, deadlineMs, signal);
-    else walkHere(roots, queue, deadlineMs, signal);
-  }
+export interface WalkPool {
+  /**
+   * Measures `paths` with the pool's walkers, alongside whatever else they walk. `later` paths
+   * wait until no other path is waiting.
+   */
+  measure(
+    paths: readonly string[],
+    options?: { later?: boolean },
+  ): Promise<{ measured: Measured[]; timedOut: boolean }>;
+  /** Ends every walk now, as the deadline would: what's unread stays a lower bound. */
+  stop(): void;
+  /** Stops the walkers; measurements still running come back as lower bounds. */
+  close(): void;
+}
+
+interface Job {
+  later: boolean;
+  /** Tasks of these roots queued or being walked. */
+  pending: number;
+  settle(): void;
+  fail(error: unknown): void;
+}
+
+/** One set of walker threads for a whole scan, so sources share them instead of each starting its own. */
+export function createWalkPool(options: WalkPoolOptions = {}): WalkPool {
+  const { workers: size = 4, deadline = Infinity, signal } = options;
+  const shared = new SharedArrayBuffer(8);
+  const control = new Int32Array(shared);
+  const roots: Root[] = [];
+  const owner: Job[] = [];
+  const jobs = new Set<Job>();
+  const queue: WalkTask[] = [];
+  const later: WalkTask[] = [];
+  const pool: Worker[] = [];
+  const idle: Worker[] = [];
+  let busy = 0;
+  let stopped = false;
+  let endedEarly = false;
+  let grace: NodeJS.Timeout | undefined;
+
+  const shutDown = () => {
+    stopped = true;
+    Atomics.store(control, 0, 1);
+    clearTimeout(timer);
+    clearTimeout(grace);
+    signal?.removeEventListener("abort", abort);
+    for (const worker of pool) void worker.terminate();
+    for (const job of jobs) job.settle();
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    Atomics.store(control, 0, 1);
+    queue.length = 0;
+    later.length = 0;
+    // A walker stuck in a slow read is dropped; its tree stays a lower bound.
+    grace = setTimeout(shutDown, 50);
+    if (busy === 0) shutDown();
+  };
+  const abort = () => {
+    for (const job of jobs) job.fail(signal?.reason);
+    shutDown();
+  };
+  const finished = (job: Job) => {
+    if (job.pending === 0) job.settle();
+  };
+  const dispatch = () => {
+    // Every walker starts with the first task: idle ones take halves of the trees others walk.
+    const waiting = () => queue.length + later.length;
+    if (waiting() > 0 && !stopped) while (pool.length < size) idle.push(spawn());
+    while (waiting() > 0 && idle.length > 0 && !stopped) {
+      busy++;
+      idle.pop()!.postMessage(queue.length > 0 ? queue.shift() : later.shift());
+    }
+    Atomics.store(control, 1, waiting() === 0 ? idle.length : 0);
+    if (stopped && busy === 0) shutDown();
+  };
+  const spawn = () => {
+    const worker = new Worker(walkerSource, { eval: true, workerData: shared });
+    worker.on("error", (error) => {
+      for (const job of jobs) job.fail(error);
+      shutDown();
+    });
+    worker.on(
+      "message",
+      (message: { type: "split"; task: WalkTask } | { type: "done"; result: WalkResult }) => {
+        const job = owner[(message.type === "split" ? message.task : message.result).root]!;
+        if (message.type === "split") {
+          roots[message.task.root]!.pending++;
+          job.pending++;
+          (job.later ? later : queue).unshift(message.task);
+        } else {
+          busy--;
+          collect(roots, message.result);
+          job.pending--;
+          idle.push(worker);
+          finished(job);
+        }
+        dispatch();
+      },
+    );
+    pool.push(worker);
+    return worker;
+  };
+
+  const timer = Number.isFinite(deadline)
+    ? setTimeout(stop, Math.max(0, deadline - performance.now()))
+    : undefined;
+  // The pool's deadline must not hold the process open once nothing is being walked.
+  timer?.unref();
+  signal?.addEventListener("abort", abort, { once: true });
+
   return {
-    measured: roots.map(result),
-    timedOut: roots.some((root) => root.cut || root.pending > 0),
+    async measure(paths, { later: isLater = false } = {}) {
+      signal?.throwIfAborted();
+      // With walkers, roots open asynchronously so a slow disk doesn't stall the event loop; the
+      // calling-thread walk blocks it anyway, and opens them as it goes.
+      const opened =
+        size > 0
+          ? await Promise.all(
+              paths.map(async (path) =>
+                openRoot(resolve(path), await lstat(resolve(path)).catch(asError)),
+              ),
+            )
+          : paths.map((path) => openRoot(resolve(path), lstatOrError(resolve(path))));
+      signal?.throwIfAborted();
+      const first = roots.length;
+      const { promise, resolve: settle, reject } = Promise.withResolvers<void>();
+      const job: Job = {
+        later: isLater,
+        pending: 0,
+        settle: () => {
+          jobs.delete(job);
+          settle();
+        },
+        fail: (error) => {
+          jobs.delete(job);
+          reject(error);
+        },
+      };
+      const tasks: WalkTask[] = [];
+      for (const [i, root] of opened.entries()) {
+        roots.push(root);
+        owner.push(job);
+        if (root.pending > 0) tasks.push({ root: first + i, dev: root.dev, dirs: [root.path] });
+      }
+      if (tasks.length > 0 && !stopped && performance.now() < deadline) {
+        if (size > 0) {
+          jobs.add(job);
+          job.pending = tasks.length;
+          (isLater ? later : queue).push(...tasks);
+          dispatch();
+          await promise;
+        } else walkHere(roots, tasks, deadline - performance.now(), signal);
+      }
+      return {
+        measured: opened.map(result),
+        timedOut: !endedEarly && opened.some((root) => root.cut || root.pending > 0),
+      };
+    },
+    stop() {
+      if (!stopped && performance.now() < deadline) endedEarly = true;
+      stop();
+    },
+    close: shutDown,
   };
 }
 
@@ -85,7 +248,19 @@ export function diskUsage(path: string): { free: number; total: number } {
   return { free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize };
 }
 
-function openRoot(path: string): Root {
+// SAFETY: only Node's fs calls throw here, and they throw ErrnoExceptions.
+const asError = (error: unknown) => error as NodeJS.ErrnoException;
+
+function lstatOrError(path: string): Stats | NodeJS.ErrnoException {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    return asError(error);
+  }
+}
+
+/** Starts a root from its lstat, or from the error lstat threw. */
+function openRoot(path: string, st: Stats | NodeJS.ErrnoException): Root {
   const root: Root = {
     path,
     dev: 0,
@@ -97,11 +272,8 @@ function openRoot(path: string): Root {
     short: false,
     cut: false,
   };
-  let st;
-  try {
-    st = lstatSync(path);
-  } catch (error) {
-    root.error = (error as NodeJS.ErrnoException).code;
+  if (st instanceof Error) {
+    root.error = st.code;
     return root;
   }
   root.dev = st.dev;
@@ -184,71 +356,4 @@ function walkHere(
     );
   }
   signal?.throwIfAborted();
-}
-
-function walkInPool(
-  roots: Root[],
-  queue: WalkTask[],
-  size: number,
-  deadlineMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  const shared = new SharedArrayBuffer(8);
-  const control = new Int32Array(shared);
-  const pool = Array.from(
-    { length: size },
-    () => new Worker(walkerSource, { eval: true, workerData: shared }),
-  );
-  const idle: Worker[] = [];
-  let busy = 0;
-
-  return new Promise<void>((done, fail) => {
-    let timer: NodeJS.Timeout | undefined;
-    let grace: NodeJS.Timeout | undefined;
-    const finish = (error?: unknown) => {
-      clearTimeout(timer);
-      clearTimeout(grace);
-      signal?.removeEventListener("abort", abort);
-      for (const worker of pool) void worker.terminate();
-      if (error === undefined) done();
-      else fail(error);
-    };
-    const stop = () => {
-      Atomics.store(control, 0, 1);
-      // A walker stuck in a slow read is dropped; its tree stays a lower bound.
-      grace = setTimeout(finish, 200);
-      if (busy === 0) finish();
-    };
-    const abort = () => finish(signal?.reason);
-    const dispatch = () => {
-      while (idle.length > 0 && queue.length > 0 && Atomics.load(control, 0) === 0) {
-        busy++;
-        idle.pop()!.postMessage(queue.shift());
-      }
-      Atomics.store(control, 1, queue.length === 0 ? idle.length : 0);
-      if (busy === 0) finish();
-    };
-
-    for (const worker of pool) {
-      worker.on("error", finish);
-      worker.on(
-        "message",
-        (message: { type: "split"; task: WalkTask } | { type: "done"; result: WalkResult }) => {
-          if (message.type === "split") {
-            roots[message.task.root]!.pending++;
-            queue.unshift(message.task);
-          } else {
-            busy--;
-            collect(roots, message.result);
-            idle.push(worker);
-          }
-          dispatch();
-        },
-      );
-      idle.push(worker);
-    }
-    if (Number.isFinite(deadlineMs)) timer = setTimeout(stop, Math.max(0, deadlineMs));
-    signal?.addEventListener("abort", abort, { once: true });
-    dispatch();
-  });
 }

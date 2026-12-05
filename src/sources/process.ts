@@ -15,6 +15,8 @@ export interface RunOptions {
   env?: Readonly<Record<string, string | undefined>>;
 }
 
+export class ProcessTimeout extends Error {}
+
 /** Runs a command and resolves with its stdout; rejects when it exits non-zero, times out or is aborted. */
 export function run(
   command: string,
@@ -24,15 +26,33 @@ export function run(
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      timeout: options.timeoutMs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.env === undefined ? {} : { env: options.env }),
     });
+    let timedOut = false;
+    const timer =
+      options.timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = child.kill();
+          }, options.timeoutMs)
+        : undefined;
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
-    child.on("error", reject);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    // A killed command may leave a child of its own holding stdout open, and "close" waits for it.
+    child.on("exit", (_, signal) => {
+      clearTimeout(timer);
+      if (signal === null) return;
+      child.stdout!.destroy();
+      child.stderr!.destroy();
+      const message = `${command} ${args.join(" ")}: killed by ${signal}`;
+      reject(timedOut ? new ProcessTimeout(message) : new Error(message));
+    });
     child.on("close", (code, signal) => {
       if (code === 0) resolve(Buffer.concat(out).toString("utf8"));
       else {
@@ -41,7 +61,11 @@ export function run(
         reject(new Error(`${command} ${args.join(" ")}: ${message || why}`));
       }
     });
-    if (options.input !== undefined) child.stdin!.end(options.input);
+    if (options.input !== undefined) {
+      // A child that exits before reading its input closes the pipe; its exit status tells.
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(options.input);
+    }
   });
 }
 

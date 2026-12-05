@@ -37,16 +37,23 @@ describe("the allow-list", () => {
   it("holds only known verbs", () => {
     const verbs = new Set(ALLOWED_COMMANDS.map((c) => c.split(" ").slice(0, 2).join(" ")));
     expect([...verbs].sort()).toEqual([
+      "avdmanager delete",
       "brew cleanup",
       "bun pm",
+      "cargo cache",
       "docker --config",
       "docker --host",
       "docker builder",
       "docker container",
       "docker image",
       "docker volume",
+      "env ANDROID_AVD_HOME=<path>",
+      "env GOCACHE=<path>",
+      "env GOMODCACHE=<path>",
       "git -C",
       "go clean",
+      "hf cache",
+      "ls -l",
       "npm cache",
       "npx playwright",
       "ollama rm",
@@ -104,5 +111,47 @@ describe("the allow-list", () => {
     expect(shellCommand(["git", "-C", "/repo", "worktree", "remove", "/repo wt"])).toBe(
       "git -C /repo worktree remove '/repo wt'",
     );
+  });
+
+  it("chains a re-check before a removal of the same path, with && unquoted", () => {
+    const path = "/home/me/.t3/worktrees/p/it's";
+    expect(
+      shellCommand([
+        "whatfrees",
+        "check",
+        "--require=safe",
+        path,
+        "&&",
+        "git",
+        "-C",
+        "/repo",
+        "worktree",
+        "remove",
+        path,
+      ]),
+    ).toBe(
+      `whatfrees check --require=safe ${quote(path)} && git -C /repo worktree remove ${quote(path)}`,
+    );
+    for (const verdict of ["safe", "orphan"]) {
+      const guard = ["whatfrees", "check", `--require=${verdict}`, "/a"] as const;
+      expect(shellCommand([...guard, "&&", "rm", "-rf", "--", "/a"])).toBe(
+        `whatfrees check --require=${verdict} /a && rm -rf -- /a`,
+      );
+      expect(isAllowed([...guard, "&&", "rm", "-rf", "--", "/b"])).toBe(false);
+      expect(isAllowed([...guard, ";", "rm", "-rf", "--", "/a"])).toBe(false);
+    }
+    expect(isAllowed(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/a"])).toBe(false);
+    expect(isAllowed(["docker", "volume", "rm", "&&"])).toBe(true);
+    expect(shellCommand(["docker", "volume", "rm", "&&"])).toBe("docker volume rm '&&'");
+  });
+
+  it("validates paths inside flags and environment assignments", () => {
+    expect(shellCommand(["env", "GOCACHE=/home/me/go cache", "go", "clean", "-cache"])).toBe(
+      "env 'GOCACHE=/home/me/go cache' go clean -cache",
+    );
+    expect(isAllowed(["env", "GOCACHE=/", "go", "clean", "-cache"])).toBe(false);
+    expect(
+      isAllowed(["sdkmanager", "--uninstall", "platforms;android-34", "--sdk_root=relative"]),
+    ).toBe(false);
   });
 });

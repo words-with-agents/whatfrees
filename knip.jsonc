@@ -13,6 +13,8 @@
         "test/**/*.test.ts",
       ],
       "project": ["src/**/*.ts!", "test/**/*.ts"],
+      // macOS system tools that test/scratch.ts runs.
+      "ignoreBinaries": ["hdiutil", "diskutil"],
     },
     "docs": {
       // Loaded by Nuxt and ViteHub by folder convention, which knip does not follow:

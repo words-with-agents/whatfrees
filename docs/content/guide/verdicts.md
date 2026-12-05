@@ -43,13 +43,13 @@ This verdict does not mean the files are backed up. In particular, Git cannot in
 - A worktree whose `.git` file points to a folder that is gone. Its repository no longer knows it, so git can't tell what it holds.
 - A regular file in an agent's worktree folder that hasn't changed for 30 days.
 
-A checkout in T3 Code's folder that would be `safe` or `orphan` becomes `ask` when its T3 Code thread is open or can't be read. See [Sources](/guide/sources#agent-worktrees).
+A checkout in T3 Code's folder that would be `safe` or `orphan` becomes `ask` when its T3 Code thread is open or T3 Code's database can't be read. A checkout no thread names is judged by git alone. See [Sources](/guide/sources#agent-worktrees).
 
 ## ask
 
 whatfrees found a reason for a person to decide:
 
-- `git status` lists only ignored files, which git doesn't track and nothing else keeps.
+- `git status` lists ignored files. Even in a folder named `dist` or `node_modules`, ignored files can contain local-only work.
 - A standalone clone has worktrees elsewhere that would break, or submodules that `git status` didn't inspect.
 - git has it locked, so someone asked to keep it.
 - A folder in an agent's worktree folder that isn't a git checkout. There isn't enough evidence to remove it.
