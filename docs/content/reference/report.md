@@ -87,7 +87,7 @@ This report has two entries, cut to fit.
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | The document's version |
 | `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
-| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. Ollama models are left out: their command only inspects a manifest. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
+| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. Dated `safe` entries are left out, as are Ollama models: their command only inspects a manifest. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
 | `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
 | `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
 | `budget` | `{ ms, spent }` | The budget in milliseconds, `null` with `--exact`, and the time spent |
@@ -134,7 +134,7 @@ This report has two entries, cut to fit.
 | `cached` | `true` | The size came from the size cache. Optional |
 | `checkedAt` | string | An ISO 8601 time. Set when the verdict comes from an earlier run's check: because the budget ran out, when a record that was `safe` comes out `ask`, or because a worktree's clean `git status` still holds, when `safe` means clean when `git status` last ran. The evidence dates it. Optional |
 
-The text report hides entries that are `live`, and entries that free less than `--min`. The JSON report applies the same filter. Pass `--all` for both.
+The text report hides entries that are `live` without `checkedAt`, and entries that free less than `--min`. A dated `live` entry is not known to be in use now. The JSON report applies the same filter. Pass `--all` for both.
 
 ## Bytes
 

@@ -5,6 +5,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { writeAtomically } from "../cache.ts";
+import { by } from "../deadline.ts";
 import { walkDirs, walkerSource } from "./walk.ts";
 import type { WalkResult, WalkTask } from "./walk.ts";
 
@@ -252,25 +253,18 @@ const hostEntry = join(dirname(self), `walk-host${extname(self)}`);
 type Walks = Awaited<ReturnType<WalkPool["measure"]>>;
 type HostOrder =
   | { type: "measure"; call: number; paths: readonly string[]; later: boolean }
-  | { type: "write"; call: number; file: string; text: string }
+  | { type: "write"; call: number; file: string; text: string; until: number }
   | { type: "stop" };
 type HostReply =
   | { call: number; result: Walks }
-  | { call: number; taken: true }
   | { call: number; written: true }
   | { call: number; error: string };
-
-/** A file write the child has been asked for: it has the text once `taken`, the file once `written`. */
-interface Write {
-  taken: PromiseWithResolvers<void>;
-  written: PromiseWithResolvers<void>;
-}
 
 export interface WalkHost extends WalkPool {
   /**
    * Writes `text` to `file` atomically. It waits until the write is done or until `until`
-   * (`performance.now()` time), whichever comes first; a write still going on then finishes
-   * after this process has exited.
+   * (`performance.now()` time), whichever comes first. Budgeted writes need a usable child;
+   * any write the child starts before the deadline can finish independently.
    */
   write(file: string, text: string, until: number): Promise<void>;
 }
@@ -287,7 +281,12 @@ export interface WalkHost extends WalkPool {
 export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): WalkHost {
   const { workers = 4, deadline = Infinity } = options;
   if (workers === 0 || performance.now() >= deadline || !existsSync(hostEntry))
-    return { ...createWalkPool(options), write: async (file, text) => writeAtomically(file, text) };
+    return {
+      ...createWalkPool(options),
+      async write(file, text, until) {
+        if (!Number.isFinite(until)) writeAtomically(file, text);
+      },
+    };
   // The child's clock starts at its own launch, so the deadline travels as wall-clock time.
   // It holds none of this process's output, so whoever reads that sees its end at once.
   const child: ChildProcess = spawn(
@@ -296,7 +295,7 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
     { stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "advanced" },
   );
   const calls = new Map<number, PromiseWithResolvers<Walks> & { paths: readonly string[] }>();
-  const writes = new Map<number, Write>();
+  const writes = new Map<number, PromiseWithResolvers<void>>();
   let next = 0;
   let closed = false;
   const unread = (paths: readonly string[]): Walks => ({
@@ -310,23 +309,18 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
     })),
     timedOut: true,
   });
-  const failWrite = ({ taken, written }: Write, error: Error) => {
-    taken.reject(error);
-    written.reject(error);
-  };
   const fail = (error: Error) => {
     for (const call of calls.values()) call.reject(error);
-    for (const write of writes.values()) failWrite(write, error);
+    for (const write of writes.values()) write.reject(error);
     calls.clear();
     writes.clear();
   };
   child.on("message", (reply: HostReply) => {
     const write = writes.get(reply.call);
     if (write !== undefined) {
-      if ("taken" in reply) return write.taken.resolve();
       writes.delete(reply.call);
-      if ("error" in reply) failWrite(write, new Error(reply.error));
-      else write.written.resolve();
+      if ("error" in reply) write.reject(new Error(reply.error));
+      else write.resolve();
       return;
     }
     const call = calls.get(reply.call);
@@ -352,22 +346,11 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
     },
     stop: () => order({ type: "stop" }),
     async write(file, text, until) {
-      if (closed || !child.connected) return writeAtomically(file, text);
-      const write = {
-        taken: Promise.withResolvers<void>(),
-        written: Promise.withResolvers<void>(),
-      };
-      write.written.promise.catch(() => {});
+      if (closed || !child.connected || performance.now() >= until) return;
+      const write = Promise.withResolvers<void>();
       writes.set(next, write);
-      order({ type: "write", call: next++, file, text });
-      // Once the child has the text, the write no longer needs this process.
-      await write.taken.promise;
-      let timer: NodeJS.Timeout | undefined;
-      const late = new Promise<void>((done) => {
-        if (Number.isFinite(until))
-          timer = setTimeout(done, Math.max(0, until - performance.now()));
-      });
-      await Promise.race([write.written.promise, late]).finally(() => clearTimeout(timer));
+      order({ type: "write", call: next++, file, text, until: performance.timeOrigin + until });
+      await by(write.promise, until, undefined);
     },
     close() {
       if (closed) return;
@@ -377,7 +360,6 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
       // Its walkers may be inside a read that won't return soon; nothing waits for them. A child
       // still writing ends its walks and exits once the file is in place.
       if (writes.size === 0) child.kill("SIGKILL");
-      else child.send({ type: "stop" } satisfies HostOrder);
       if (child.connected) child.disconnect();
       child.unref();
     },
@@ -387,26 +369,19 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
 /** The child side of `createWalkHost`: one pool, walking what the parent sends and writing files. */
 export function serveWalks(workers: number, deadline: number): void {
   const pool = createWalkPool({ workers, deadline: deadline - performance.timeOrigin });
-  let writing = Promise.resolve();
-  const reply = (message: HostReply, sent?: () => void) => {
-    if (process.connected) process.send!(message, undefined, {}, sent);
-    else sent?.();
+  const reply = (message: HostReply) => {
+    if (process.connected) process.send!(message, undefined, {}, () => {});
   };
   process.on("message", (order: HostOrder) => {
     if (order.type === "stop") return pool.stop();
     if (order.type === "write") {
-      // Written after the parent hears it was taken, since the write blocks this thread.
-      writing = new Promise((done) =>
-        reply({ call: order.call, taken: true }, () => {
-          try {
-            writeAtomically(order.file, order.text);
-            reply({ call: order.call, written: true });
-          } catch (error) {
-            reply({ call: order.call, error: String(error) });
-          }
-          done();
-        }),
-      );
+      try {
+        if (performance.timeOrigin + performance.now() < order.until)
+          writeAtomically(order.file, order.text);
+        reply({ call: order.call, written: true });
+      } catch (error) {
+        reply({ call: order.call, error: String(error) });
+      }
       return;
     }
     pool.measure(order.paths, { later: order.later }).then(
@@ -415,7 +390,7 @@ export function serveWalks(workers: number, deadline: number): void {
     );
   });
   // The scan that started it has its answer; a file it was given still gets written.
-  process.on("disconnect", () => void writing.then(() => process.exit()));
+  process.on("disconnect", () => process.exit());
 }
 
 /** Free and total bytes of the file system holding `path`. `free` is what an unprivileged process may still write. */

@@ -3,6 +3,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { shellCommand } from "./command.ts";
 import type { Sized } from "./cache.ts";
+import { by } from "./deadline.ts";
 import {
   completePrecision,
   createWalkHost,
@@ -246,15 +247,6 @@ function byValue(a: ToWalk, b: ToWalk): number {
 const canWait = (item: Found) =>
   item.verdict === "live" || item.verdict === "unchecked" || item.checkedAt !== undefined;
 
-/** Resolves with `fallback` at `deadline` (a `performance.now()` time) unless `work` settles first. */
-function by<T>(work: Promise<T>, deadline: number, fallback: T): Promise<T> {
-  if (!Number.isFinite(deadline)) return work;
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => resolve(fallback), Math.max(0, deadline - performance.now()));
-    work.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-}
-
 type Walked = Omit<Measured, "precision"> & { precision: Measured["precision"] | "estimate" };
 
 /**
@@ -446,10 +438,9 @@ export async function runSourcesWithOutcome(
       };
       // Only records of places this run covers stand in for it, such as worktrees under its roots.
       let scope: ((entry: Entry) => boolean) | undefined;
+      const includes = (entry: Entry) => (scope ??= source.scope?.(ctx) ?? (() => true))(entry);
       const inScope = (recorded: Recorded | undefined) =>
-        recorded !== undefined && (scope ??= source.scope?.(ctx) ?? (() => true))(recorded.entry)
-          ? recorded
-          : undefined;
+        recorded !== undefined && includes(recorded.entry) ? recorded : undefined;
       const records = (): Recorded[] =>
         cache && !refresh ? cache.records(source.id).filter((r) => inScope(r)) : [];
       try {
@@ -492,12 +483,14 @@ export async function runSourcesWithOutcome(
             }),
             timedOut: true,
             complete: false,
+            includes,
           };
         }
         return {
           entries: result.entries,
           timedOut: sourceTimedOut || result.timedOut,
           complete: !sourceTimedOut,
+          includes,
         };
       } catch (error) {
         const earlier = error instanceof BudgetSpent ? records() : [];
@@ -542,10 +535,11 @@ export async function runSourcesWithOutcome(
         checkedAt: at ?? new Date(now),
       });
     }
-    cache?.setRecords(running[i]!.id, kept, result.complete);
+    if ("includes" in result)
+      cache?.setRecords(running[i]!.id, kept, result.complete, result.includes);
   }
   // The walkers' process writes the cache, so a slow disk holds the report at most SAVE_MS past
-  // the deadline; the write itself always finishes. With no time to walk there's no such process,
+  // the deadline; an accepted write can finish independently. With no time to walk there's no process,
   // and a write here could take seconds on a busy disk: the next run with a budget writes instead.
   if (options.budgetMs > 0)
     await cache?.save((file, text) => pool.write(file, text, deadline + SAVE_MS));

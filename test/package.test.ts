@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { emptyMachine, exampleSource, fingerprint, makeDisk, WHOLE_TREE } from "./fixture.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -45,6 +45,110 @@ describe("the packed package", () => {
     const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
   });
+
+  it.each(["fifo", "slow-open"])(
+    "returns despite %s cache access and a stalled disk query",
+    (mode) => {
+      const home = join(unpacked, `blocked-home-${mode}`);
+      const cache = join(unpacked, `blocked-cache-${mode}`);
+      mkdirSync(home);
+      mkdirSync(join(cache, "whatfrees"), { recursive: true });
+      if (mode === "fifo") execFileSync("mkfifo", [join(cache, "whatfrees", "records-v3.json")]);
+      const preload = join(unpacked, `slow-disk-${mode}.cjs`);
+      writeFileSync(
+        preload,
+        `
+      const fs = require('node:fs');
+      const open = fs.promises.open;
+      if (${mode === "slow-open"}) fs.promises.open = (file, ...args) => file.endsWith('records-v3.json')
+        ? new Promise(() => {}) : open(file, ...args);
+      fs.promises.statfs = () => new Promise(() => {});
+      fs.statfsSync = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+      require('node:module').syncBuiltinESMExports();
+    `,
+      );
+      const bin = join(unpacked, "package/dist/cli.mjs");
+      const out = execFileSync(
+        process.execPath,
+        ["--require", preload, bin, "--only", "docker", "--json", "--budget", "0.1"],
+        {
+          encoding: "utf8",
+          env: { ...emptyMachine(home), XDG_CACHE_HOME: cache },
+          timeout: 2400,
+        },
+      );
+      expect(JSON.parse(out)).toMatchObject({ disk: [], partial: true });
+    },
+  );
+
+  it.each(["expired", "late", "accepted"])(
+    "does not block on a %s cache write",
+    async (mode) => {
+      const cache = join(unpacked, `write-cache-${mode}`);
+      const records = join(cache, "whatfrees", "records-v3.json");
+      const handled = join(cache, "handled");
+      const preload = join(unpacked, `write-${mode}.cjs`);
+      mkdirSync(cache);
+      writeFileSync(
+        preload,
+        `
+      const fs = require('node:fs');
+      const stall = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      const write = fs.writeFileSync;
+      const mode = ${JSON.stringify(mode)};
+      if (!process.send) fs.writeFileSync = () => stall(3400);
+      if (process.send && mode === 'late') process.prependListener('message', (message) => {
+        if (message.type !== 'write') return;
+        stall(1600);
+        process.on('exit', () => write(${JSON.stringify(handled)}, 'handled'));
+      });
+      if (process.send && mode === 'accepted') fs.writeFileSync = (...args) => {
+        stall(3200);
+        return write(...args);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `,
+      );
+      const entry = pathToFileURL(join(unpacked, "package/dist/index.mjs")).href;
+      const out = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+      import { scan } from ${JSON.stringify(entry)};
+      const report = await scan({
+        budget: ${mode === "expired" ? "0.001, startedAt: performance.now() - 10" : "0.5"},
+        sources: [{ id: 'fixture', platforms: [process.platform], detect: () => true, entries: () => [{
+          key: 'entry', what: 'fixture', verdict: 'ask', command: ['whatfrees', 'check', '/tmp'],
+          bytes: { frees: 1, apparent: 1, shared: 0, precision: 'exact' },
+        }] }],
+      });
+      console.log(JSON.stringify(report.entries));
+    `,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+            XDG_CACHE_HOME: cache,
+          },
+          timeout: 2400,
+        },
+      );
+      expect(JSON.parse(out)).toMatchObject([{ id: "fixture:entry" }]);
+      if (mode === "accepted") {
+        await vi.waitFor(() => expect(existsSync(records)).toBe(true), { timeout: 4300 });
+        expect(readFileSync(records, "utf8")).toContain("fixture:entry");
+      } else {
+        if (mode === "late")
+          await vi.waitFor(() => expect(existsSync(handled)).toBe(true), { timeout: 2400 });
+        expect(existsSync(records)).toBe(false);
+      }
+    },
+    8000,
+  );
 
   it("rejects an orphan under a safe-only cleanup guard without changing plain check", () => {
     const home = join(unpacked, "guard-home");

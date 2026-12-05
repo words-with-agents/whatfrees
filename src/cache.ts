@@ -1,8 +1,8 @@
 // What earlier runs measured, kept by path with the stamp it was measured under, what sources
 // learned that is expensive to ask again, and the last entry each source reported for each place.
 // A stamp that no longer matches means measure or ask again; a record is what to show until then.
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { constants, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Bytes, Entry } from "./schema.ts";
 import type { Facts, Recorded } from "./source.ts";
@@ -35,7 +35,12 @@ export interface Cache extends Facts {
    * Keeps what `source` reported this run. A source that ran to the end replaces its records, so
    * a place gone since drops out; one cut short adds to them.
    */
-  setRecords(source: string, recorded: readonly Recorded[], complete: boolean): void;
+  setRecords(
+    source: string,
+    recorded: readonly Recorded[],
+    complete: boolean,
+    inScope?: (entry: Entry) => boolean,
+  ): void;
   /** The size measured under `stamp`. */
   get(path: string, stamp: string): Sized | undefined;
   /** The last size measured, whatever its stamp. */
@@ -84,7 +89,14 @@ interface File {
 // Read and written asynchronously, so a busy disk holds up no other work in the scan.
 async function load(file: string): Promise<File> {
   try {
-    const data: unknown = JSON.parse(await readFile(file, "utf8"));
+    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    let data: unknown;
+    try {
+      if (!(await handle.stat()).isFile()) return {};
+      data = JSON.parse(await handle.readFile("utf8"));
+    } finally {
+      await handle.close();
+    }
     if (typeof data !== "object" || data === null || !("version" in data)) return {};
     // SAFETY: `save` writes the file with this version; another version starts empty.
     return data.version === VERSION ? (data as File) : {};
@@ -141,11 +153,11 @@ export async function openCache(dir: string): Promise<Cache> {
     hasRecords: () => records.size > 0,
     records: (source) =>
       [...records.values()].filter((r) => r.entry.source === source).map(recorded),
-    setRecords(source, list, complete) {
+    setRecords(source, list, complete, inScope) {
       const ids = new Set(list.map(({ entry }) => entry.id));
       if (complete)
         for (const [id, r] of records)
-          if (r.entry.source === source && !ids.has(id)) {
+          if (r.entry.source === source && !ids.has(id) && (inScope?.(r.entry) ?? true)) {
             records.delete(id);
             changed = true;
           }

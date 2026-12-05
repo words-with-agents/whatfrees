@@ -5,7 +5,7 @@ navigation.order: 3
 icon: i-lucide-gauge
 ---
 
-A scan has a budget of 5 seconds, or 2 once an earlier run left records to fall back on. It ends within a second of it, counted from the moment `whatfrees` starts. Four habits keep it there.
+A scan has a budget of 5 seconds, or 2 once an earlier run left records to fall back on. The clock starts when `whatfrees` starts. The CLI aims to report within a second of that budget: owners get at least 150 ms from startup, slow sizes get another 400 ms after the owners' deadline, and disk stats and cache writes have their own limits. Startup, synchronous source work and writing the output are not interrupted by the timers.
 
 ## Owners first
 
@@ -25,14 +25,14 @@ What no owner sized, a pool of four worker threads walks. It never follows a sym
 
 The likeliest deletions go first: `orphan`, then `safe`, `ask`, `unchecked`, `unsaved`, and `live` last. `git status` gets half of what is left of the budget, and sizing gets the rest.
 
-The pnpm store is sized from 16 of its 256 content folders, scaled up, with precision `estimate`. `--exact` reads all of it.
+The pnpm store is sized from 16 of its 256 content folders, scaled up, with precision `estimate`. `--exact` and stores with a global virtual store (`links/`) use the whole tree instead.
 
 When the deadline comes, a tree still being read returns what was counted so far. Its `precision` is `lower-bound`, and the text report prints it as `≥4.2 GB`. A tree the walker never reached is `unmeasured`. The report sets `partial` to `true`, and its `next` list suggests a longer budget.
 
 | Flag | Effect |
 | --- | --- |
 | `--budget 10` | Ten seconds for the whole scan, records or not |
-| `--budget 0` | Owners answer, nothing is walked or stat'ed. Owners get a short floor even then |
+| `--budget 0` | Owners get a short time to answer, but no trees are walked |
 | `--exact` | No deadline, and nothing read from the cache or the records. Every tree is read to the end and every place checked again |
 
 ## Bytes that come back
@@ -58,11 +58,11 @@ Each run keeps what it reported for each place, with the time of the check. The 
 - `checkedAt` holds the time of the check, and the evidence ends with `Checked 3 h ago; the budget ran out before whatfrees checked again.`
 - A record that was `safe` comes out `ask`, since what made it safe may have changed. `whatfrees check` tells whether it still is.
 - A place with no record yet stays `unchecked`.
-- Liveness is never taken from a record: a checkout in use now is `live` whatever it was before.
+- A dated `live` record stays visible with its check command. Only a checkout known to be in use now is hidden by default.
 
 A source still working past the budget is let go 0.4 s after it, and reports what it found with the sizes it had, or its records.
 
-A clean `git status` is reused while the checkout's folder, index and `HEAD` hold, so a scan's `safe` means clean when `git status` last ran, and `checkedAt` dates that run. `whatfrees check` never reads a record or a cached `git status`. A tracked file rewritten in place moves no stamp a scan watches, so a scan can still show the checkout as clean; `check` runs `git status` again and catches it.
+A clean `git status` is reused while the checkout's folder, index and `HEAD` hold, so a scan's `safe` means clean when `git status` last ran, and `checkedAt` dates that run. Dated `safe` rows do not count toward `totals.safe`. `whatfrees check` never reads a record or a cached `git status`. A tracked file rewritten in place moves no stamp a scan watches, so a scan can still show the checkout as clean; `check` runs `git status` again and catches it.
 
 A `git status` the budget stopped is kept with its date and the time it ran. Scans don't ask it again until the checkout's folder, index or `HEAD` moves, a run gives git twice that time, or a day passes; until then the checkout is `unchecked`, and its evidence names `whatfrees check <path>`.
 
@@ -82,6 +82,6 @@ One file, `records-v3.json`, holds three things:
 - **Answers that are slow to get**, such as `git status` and which folders hold checkouts, by the stamp they were given under.
 - **Records**, the last entry each source reported for each place.
 
-The file is written whole to a temporary name and renamed over the old one, so a run cut short never leaves half a cache. The walker process writes it: the report waits for the write at most half a second past the budget, and the write finishes after `whatfrees` exits. `--budget 0` reads the cache but doesn't write it.
+Budgeted scans stop waiting for the cache read 150 ms after startup and for disk stats 150 ms after the budget. The file is written whole to a temporary name and renamed over the old one. A budgeted scan skips the write when no walker process is available. The report waits for the write no more than half a second past the budget; a write the walker starts by then can finish after `whatfrees` exits. `--budget 0` can read the cache but doesn't write it.
 
 See [Installation](/guide/installation#where-the-cache-goes) for the folder. `--exact` writes the cache but reads none of it. `--no-cache` neither reads nor writes it.

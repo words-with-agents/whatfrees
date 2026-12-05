@@ -1,9 +1,10 @@
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync } from "node:fs";
+import { stat, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { cacheDir, openCache } from "./cache.ts";
 import { quote } from "./command.ts";
-import { diskUsage } from "./measure.ts";
+import { by } from "./deadline.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
@@ -17,6 +18,9 @@ export const DEFAULT_BUDGET = 5;
  * doesn't check again in that time it shows as last known, dated.
  */
 export const WARM_BUDGET = 2;
+
+const CACHE_READ_MS = 150;
+const DISK_GRACE_MS = 150;
 
 export interface ScanOptions {
   /** Source ids to run; all of them when left out. */
@@ -36,7 +40,7 @@ export interface ScanOptions {
   cache?: boolean;
   /** Leave out entries that free fewer bytes than this. The totals still count them. */
   min?: number;
-  /** Keep the entries `min` and the `live` verdict would leave out. */
+  /** Keep entries below `min` and those known to be in use now. */
   all?: boolean;
   /** Sources to choose from instead of the built-in ones. */
   sources?: readonly Source[];
@@ -48,22 +52,35 @@ function platformOf(): Platform {
 }
 
 /** One `Disk` per file system among `paths`. */
-function disks(paths: readonly string[]): Disk[] {
+async function disks(paths: readonly string[], deadline: number) {
+  const results = await Promise.all(
+    paths.map((path) =>
+      by(
+        (async () => {
+          try {
+            const { dev } = await stat(path);
+            const fs = await statfs(path);
+            return { dev, disk: { path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize } };
+          } catch {
+            // An unavailable root has no file system to report.
+            return undefined;
+          }
+        })(),
+        deadline,
+        null,
+      ),
+    ),
+  );
   const seen = new Set<number>();
   const out: Disk[] = [];
-  for (const path of paths) {
-    let dev: number;
-    try {
-      dev = statSync(path).dev;
-    } catch {
-      // A --root that doesn't exist has no file system to report.
-      continue;
-    }
+  for (const result of results) {
+    if (!result) continue;
+    const { dev, disk } = result;
     if (seen.has(dev)) continue;
     seen.add(dev);
-    out.push({ path, ...diskUsage(path) });
+    out.push(disk);
   }
-  return out;
+  return { disks: out, timedOut: results.includes(null) };
 }
 
 /** Picks the sources `only` names; throws on an id no source has. */
@@ -81,36 +98,53 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const home = homedir();
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
+  const picked = pick(options.sources ?? registry, options.only);
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
-    options.cache === false ? undefined : await openCache(cacheDir(env, platform, home));
+    options.cache === false
+      ? undefined
+      : await by(
+          openCache(cacheDir(env, platform, home)),
+          options.exact ? Infinity : start + CACHE_READ_MS,
+          null,
+        );
   const budget =
     options.budget ?? (cache?.hasRecords() && !options.exact ? WARM_BUDGET : DEFAULT_BUDGET);
   const budgetMs = options.exact ? Infinity : budget * 1000;
 
-  const run = await runSourcesWithOutcome(pick(options.sources ?? registry, options.only), {
-    budgetMs,
-    platform,
-    home,
-    env,
-    roots,
-    ...(cache === undefined ? {} : { cache }),
-    ...(options.exact ? { refresh: true } : {}),
-    start,
-  });
+  const [disk, run] = await Promise.all([
+    disks(["/", home, ...roots], start + budgetMs + DISK_GRACE_MS),
+    runSourcesWithOutcome(picked, {
+      budgetMs,
+      platform,
+      home,
+      env,
+      roots,
+      ...(cache ? { cache } : {}),
+      ...(options.exact ? { refresh: true } : {}),
+      start,
+    }),
+  ]);
 
   const totals = { safe: 0, orphan: 0, ask: 0 };
-  // Ollama rows print `ls -l` to inspect a manifest; nothing the report prints frees their bytes.
-  for (const entry of run.entries.filter((e) => e.source !== "ollama"))
-    if (entry.verdict in totals) totals[entry.verdict as keyof typeof totals] += entry.bytes.frees;
+  for (const entry of run.entries) {
+    // Ollama only inspects a manifest. A dated `safe` is not a current cleanup total.
+    if (entry.source === "ollama" || (entry.verdict === "safe" && entry.checkedAt !== undefined))
+      continue;
+    if (entry.verdict === "safe" || entry.verdict === "orphan" || entry.verdict === "ask")
+      totals[entry.verdict] += entry.bytes.frees;
+  }
 
   const min = options.min ?? 0;
   const shown = options.all
     ? run.entries
-    : run.entries.filter((entry) => entry.verdict !== "live" && entry.bytes.frees >= min);
+    : run.entries.filter(
+        (entry) =>
+          (entry.verdict !== "live" || entry.checkedAt !== undefined) && entry.bytes.frees >= min,
+      );
 
   const next: Next[] = [];
-  if (run.timedOut) {
+  if (run.timedOut || disk.timedOut || cache === null) {
     const longer = Math.max(10, budget * 2);
     next.push({
       command: `whatfrees --budget ${longer}`,
@@ -132,10 +166,10 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
 
   return {
     schema: REPORT_SCHEMA,
-    disk: disks(["/", home, ...roots]),
+    disk: disk.disks,
     totals,
     skipped: run.skipped,
-    partial: run.partial,
+    partial: run.partial || disk.timedOut || cache === null,
     budget: {
       ms: Number.isFinite(budgetMs) ? budgetMs : null,
       spent: Math.round(performance.now() - start),

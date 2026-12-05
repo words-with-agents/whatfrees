@@ -488,4 +488,26 @@ describe("running sources", () => {
       scan({ sources: [exampleSource(disk.leftovers)], only: ["nope"] }),
     ).rejects.toThrow(/No source named nope/);
   });
+
+  it("shows dated liveness even without --all", async () => {
+    const source = defineSource({
+      id: "owned",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [owned({ verdict: "live", command: ["whatfrees", "check", disk.leftovers] })],
+    });
+    const fresh = await scan({ sources: [source] });
+    expect(fresh.entries).toEqual([]);
+    const silent = { ...source, entries: () => new Promise<never>(() => {}) };
+    for (const all of [false, true]) {
+      const report = await scan({ sources: [silent], budget: 0, all });
+      expect(report.entries).toMatchObject([
+        {
+          verdict: "live",
+          checkedAt: expect.any(String),
+          command: expect.stringMatching(/^whatfrees check /),
+        },
+      ]);
+    }
+  });
 });

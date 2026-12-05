@@ -661,6 +661,7 @@ describe("check", () => {
 describe("earlier runs", () => {
   const sized = path("sized");
   let cacheHome: string;
+  let xdgCache: string;
   let cache: Cache;
   const entry = async (target = sized) => {
     const run = await runSources([worktrees], {
@@ -675,7 +676,8 @@ describe("earlier runs", () => {
   };
 
   beforeEach(() => {
-    cacheHome = mkdtempSync(join(base, "cache-"));
+    xdgCache = mkdtempSync(join(base, "cache-"));
+    cacheHome = join(xdgCache, "whatfrees");
   });
 
   beforeAll(async () => {
@@ -714,6 +716,26 @@ describe("earlier runs", () => {
       expect(Date.now() - Date.parse(warm.checkedAt!)).toBeLessThan(60_000);
       expect(await checkSafe()).toBe(1);
       expect((await check(sized)).verdict).toBe("unsaved");
+      vi.stubEnv("XDG_CACHE_HOME", xdgCache);
+      try {
+        const report = await scan({
+          budget: 2,
+          roots: [root],
+          sources: [
+            {
+              ...worktrees,
+              entries: async (context) =>
+                (await worktrees.entries({ ...context, home, env })).filter(
+                  (item) => item.path === sized,
+                ),
+            },
+          ],
+        });
+        expect(report.entries).toMatchObject([{ verdict: "safe", checkedAt: warm.checkedAt }]);
+        expect(report.totals.safe).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     } finally {
       writeFileSync(tracked, original);
     }
@@ -735,6 +757,7 @@ describe("earlier runs", () => {
       cache,
     });
     await runSources([worktrees], options([rootA]));
+    await runSources([worktrees], options([rootB]));
     const paths = (run: { entries: readonly { path?: string }[] }) =>
       run.entries.map((e) => e.path);
     // A listing cut short, and a source that never answers: both fall back on records.
@@ -748,7 +771,14 @@ describe("earlier runs", () => {
       expect(paths(run)).not.toContain(join(rootA, "leftover"));
       // Records under the agents' own roots still stand in.
       expect(paths(run)).toContain(sized);
+      const replay = await runSources([source], { ...options([rootA]), budgetMs: 200 });
+      expect(paths(replay)).toContain(join(rootA, "leftover"));
+      expect(paths(replay)).not.toContain(join(rootB, "leftover"));
     }
+    rmSync(join(rootA, "leftover"));
+    await runSources([worktrees], options([rootA]));
+    const replay = await runSources([silent], { ...options([rootA]), budgetMs: 200 });
+    expect(paths(replay)).not.toContain(join(rootA, "leftover"));
   });
 
   it("asks git status again once the checkout's folder moves", async () => {
@@ -807,25 +837,35 @@ describe("earlier runs", () => {
     }
   });
 
-  it("asks the remotes again when a shallow fetch keeps the same tip", async () => {
-    const clone = join(base, "shallow-fetch-repo");
-    const checkout = path("shallow-fetch");
-    await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
-    const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
-    const tips = await refs();
-    await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
-    age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
-    try {
-      expect((await entry(checkout)).verdict).toBe("safe");
-      await git(clone, "fetch", "-q", "--depth=1", "origin");
-      expect(await refs()).toBe(tips);
-      expect((await entry(checkout)).verdict).toBe("unsaved");
-      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
-    } finally {
-      await git(clone, "worktree", "remove", checkout);
-      rmSync(clone, { recursive: true });
-    }
-  });
+  it.each([false, true])(
+    "rechecks changed shallow boundaries with the same tip (symlink: %s)",
+    async (symlink) => {
+      const clone = join(base, "shallow-fetch-repo");
+      const checkout = path("shallow-fetch");
+      await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
+      const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
+      const tips = await refs();
+      await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
+      age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
+      try {
+        const boundary = join(clone, ".git", "shallow");
+        const target = join(clone, "shallow-target");
+        if (symlink) {
+          writeFileSync(target, await git(clone, "rev-parse", "HEAD^"));
+          symlinkSync(target, boundary);
+        }
+        expect((await entry(checkout)).verdict).toBe("safe");
+        if (symlink) writeFileSync(target, await git(clone, "rev-parse", "HEAD"));
+        else await git(clone, "fetch", "-q", "--depth=1", "origin");
+        expect(await refs()).toBe(tips);
+        expect((await entry(checkout)).verdict).toBe("unsaved");
+        expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      } finally {
+        await git(clone, "worktree", "remove", checkout);
+        rmSync(clone, { recursive: true });
+      }
+    },
+  );
 
   it("reuses an earlier rev-list answer while the remote tips hold", async () => {
     const checkout = path("pushed-behind");

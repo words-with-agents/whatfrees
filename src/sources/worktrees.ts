@@ -2,6 +2,7 @@
 // first: a checkout is `live` when a process works in it or it changed in the last day, `unsaved`
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
@@ -345,8 +346,8 @@ const reachKey = (common: string) => `worktrees:reach:${common}`;
 /** What reachability rests on besides the commits themselves: the remote tips, the shallow boundary and the grafts. */
 function reachStamp(common: string, tips: ReadonlySet<string>): string {
   const file = (name: string) => {
-    const st = lstat(join(common, name));
-    return st === undefined ? "-" : `${st.ino}:${st.mtimeMs}:${st.size}`;
+    const st = statSync(join(common, name), { throwIfNoEntry: false });
+    return st === undefined ? "-" : `${st.dev}:${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
   };
   const hash = createHash("sha1");
   for (const tip of [...tips].sort()) hash.update(tip);
