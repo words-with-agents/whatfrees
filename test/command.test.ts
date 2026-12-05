@@ -112,6 +112,38 @@ describe("the allow-list", () => {
     );
   });
 
+  it("chains a re-check before a removal of the same path, with && unquoted", () => {
+    const path = "/home/me/.t3/worktrees/p/it's";
+    expect(
+      shellCommand([
+        "whatfrees",
+        "check",
+        "--require=safe",
+        path,
+        "&&",
+        "git",
+        "-C",
+        "/repo",
+        "worktree",
+        "remove",
+        path,
+      ]),
+    ).toBe(
+      `whatfrees check --require=safe ${quote(path)} && git -C /repo worktree remove ${quote(path)}`,
+    );
+    for (const verdict of ["safe", "orphan"]) {
+      const guard = ["whatfrees", "check", `--require=${verdict}`, "/a"] as const;
+      expect(shellCommand([...guard, "&&", "rm", "-rf", "--", "/a"])).toBe(
+        `whatfrees check --require=${verdict} /a && rm -rf -- /a`,
+      );
+      expect(isAllowed([...guard, "&&", "rm", "-rf", "--", "/b"])).toBe(false);
+      expect(isAllowed([...guard, ";", "rm", "-rf", "--", "/a"])).toBe(false);
+    }
+    expect(isAllowed(["whatfrees", "check", "/a", "&&", "rm", "-rf", "--", "/a"])).toBe(false);
+    expect(isAllowed(["docker", "volume", "rm", "&&"])).toBe(true);
+    expect(shellCommand(["docker", "volume", "rm", "&&"])).toBe("docker volume rm '&&'");
+  });
+
   it("validates paths inside flags and environment assignments", () => {
     expect(shellCommand(["env", "GOCACHE=/home/me/go cache", "go", "clean", "-cache"])).toBe(
       "env 'GOCACHE=/home/me/go cache' go clean -cache",

@@ -20,7 +20,7 @@ export interface ScanOptions {
   roots?: readonly string[];
   /** Seconds for the whole scan, 5 by default. With 0, owners still answer and nothing is walked. */
   budget?: number;
-  /** Walk every tree to the end, however long it takes. */
+  /** Walk every tree to the end, however long it takes, and keep the sizes for later runs. */
   exact?: boolean;
   /** Read and write the size cache; true by default. */
   cache?: boolean;
@@ -72,8 +72,9 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
   const budgetMs = options.exact ? Infinity : (options.budget ?? DEFAULT_BUDGET) * 1000;
+  // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
-    options.cache === false || options.exact ? undefined : openCache(cacheDir(env, platform, home));
+    options.cache === false ? undefined : await openCache(cacheDir(env, platform, home));
 
   const run = await runSourcesWithOutcome(pick(options.sources ?? registry, options.only), {
     budgetMs,
@@ -82,8 +83,9 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     env,
     roots,
     ...(cache === undefined ? {} : { cache }),
+    ...(options.exact ? { refresh: true } : {}),
   });
-  cache?.save();
+  await cache?.save();
 
   const totals = { safe: 0, orphan: 0, ask: 0 };
   for (const entry of run.entries)
@@ -99,7 +101,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     const longer = Math.max(10, (options.budget ?? DEFAULT_BUDGET) * 2);
     next.push({
       command: `whatfrees --budget ${longer}`,
-      reason: "the budget ran out, so some sizes are lower bounds or missing",
+      reason: "the budget ran out, so some entries or sizes may be incomplete or missing",
     });
   }
   const hidden = run.entries.length - shown.length;

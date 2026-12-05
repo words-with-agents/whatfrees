@@ -23,6 +23,7 @@ Options:
   --exact          walk every tree to the end, whatever the budget
   --all            also show entries in use or under --min
   --no-cache       don't read or write the size cache
+  --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
   --json           print the whatfrees/report@1 document
   --version        print the version
 `;
@@ -37,6 +38,7 @@ const options = {
   exact: { type: "boolean" },
   all: { type: "boolean" },
   "no-cache": { type: "boolean" },
+  require: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
 
@@ -86,6 +88,11 @@ function entryLine(entry: Entry): string {
   const where =
     entry.path !== undefined && !entry.command.includes(quote(entry.path)) ? ` ${entry.path}` : "";
   const facts = [...entry.evidence];
+  const { measuredAt, precision } = entry.bytes;
+  if (measuredAt !== undefined && precision === "cached")
+    facts.push(`Size measured at ${measuredAt}`);
+  else if (measuredAt !== undefined && precision === "lower-bound")
+    facts.push(`At least this much, read at ${measuredAt}; --exact reads all of it`);
   if (entry.bytes.shared > 0 && entry.bytes.precision !== "owner")
     facts.push(
       `du counts ${formatBytes(entry.bytes.apparent)}; ${formatBytes(entry.bytes.shared)} stays, hard-linked from outside`,
@@ -194,6 +201,12 @@ export async function main(argv: readonly string[]): Promise<number> {
   try {
     if (parseError !== undefined || parsed === undefined)
       throw usageError(parseError instanceof Error ? parseError.message : String(parseError));
+    const required = parsed.values.require;
+    if (
+      required !== undefined &&
+      (command !== "check" || (required !== "safe" && required !== "orphan"))
+    )
+      throw usageError("--require is only for whatfrees check and accepts safe or orphan.");
     if (command === undefined) {
       const report = await scan(scanOptions(parsed.values));
       out.set(report);
@@ -230,12 +243,12 @@ export async function main(argv: readonly string[]): Promise<number> {
           "Pass the path: whatfrees check <path>.",
         );
       const result = await check(args[0]!);
+      const passed = result.deletable && (required === undefined || result.verdict === required);
       out.set(result);
       out.write(`${result.evidence.map(stop).join(" ")}\n`);
-      // `failed` exits 1: anything but a deletable path stops the agent.
       return out.end({
-        status: result.deletable ? "ok" : "failed",
-        summary: `${quote(result.path)} is ${result.verdict}: ${result.deletable ? "deletable" : "don't delete it"}`,
+        status: passed ? "ok" : "failed",
+        summary: `${quote(result.path)} is ${result.verdict}: ${passed ? "deletable" : "don't delete it"}`,
       });
     }
     throw usageError(

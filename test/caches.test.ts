@@ -587,7 +587,7 @@ it("remeasures nested changes even when a cache tree's root mtime is unchanged",
   const npm = sources.filter(({ id }) => id === "npm");
   const cacheDir = join(m.home, "whatfrees-cache");
   const scan = async () => {
-    const cache = openCache(cacheDir);
+    const cache = await openCache(cacheDir);
     const report = await runSources(npm, {
       budgetMs: Infinity,
       platform: "linux",
@@ -596,14 +596,14 @@ it("remeasures nested changes even when a cache tree's root mtime is unchanged",
       workers: 0,
       cache,
     });
-    cache.save();
+    await cache.save();
     return report.entries[0]!;
   };
   const before = await scan();
   put(join(root, "nested/b"), 1024 * 1024);
   expect(statSync(root).mtimeMs).toBe(originalMtime);
   const after = await scan();
-  expect(after.cached).toBeUndefined();
+  expect(after.bytes.measuredAt).toBeUndefined();
   expect(after.bytes.precision).toBe("exact");
   expect(after.bytes.frees - before.bytes.frees).toBeGreaterThanOrEqual(1024 * 1024);
 });

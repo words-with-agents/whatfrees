@@ -196,6 +196,13 @@ describe("measure", () => {
       expect.objectContaining({ name: "AbortError" }),
     );
   });
+
+  it("rejects when aborted while opening a walk root", async () => {
+    const controller = new AbortController();
+    const pending = measure([scratch], { signal: controller.signal, workers: 1 });
+    controller.abort();
+    await expect(pending).rejects.toThrow(expect.objectContaining({ name: "AbortError" }));
+  });
 });
 
 describe("diskUsage", () => {

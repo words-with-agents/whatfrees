@@ -40,7 +40,9 @@ export interface RunOptions {
   env: Readonly<Record<string, string | undefined>>;
   roots?: readonly string[];
   cache?: Cache;
-  /** Walker threads per source. */
+  /** Reuse nothing from `cache`, but keep what this run measures in it, as `--exact` does. */
+  refresh?: boolean;
+  /** Walker threads, shared by every source in the run. */
   workers?: number;
 }
 
