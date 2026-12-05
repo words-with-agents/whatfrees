@@ -270,11 +270,11 @@ export async function runSourcesWithOutcome(
         arrived();
       };
       try {
-        let discoveryTimedOut = false;
+        let sourceTimedOut = false;
         const sourceCtx: SourceContext = {
           ...ctx,
           reportTimeout: () => {
-            discoveryTimedOut = true;
+            sourceTimedOut = true;
           },
         };
         const found = await untilAborted(
@@ -286,7 +286,7 @@ export async function runSourcesWithOutcome(
           controller.signal,
         );
         const result = await sized(source, found, pool, options, walk);
-        return { entries: result.entries, timedOut: discoveryTimedOut || result.timedOut };
+        return { entries: result.entries, timedOut: sourceTimedOut || result.timedOut };
       } catch (error) {
         skipped.push(
           error instanceof BudgetSpent

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
 import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
@@ -162,6 +162,82 @@ describe("worktrees", () => {
       expect.objectContaining({ command: "whatfrees --budget 10" }),
     );
   });
+
+  it("reports a Git budget timeout even when the worktree size is cached", async () => {
+    const scanRoot = join(base, "status-root");
+    const checkout = join(scanRoot, "slow-status");
+    mkdirSync(scanRoot);
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+    age(checkout, 3, gitdir("slow-status"));
+
+    const bin = join(base, "status-bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+if [ "$5" = status ]; then
+  case "$WHATFREES_TEST_STATUS" in
+    timeout) exec sleep 30 ;;
+    error) echo 'fixture status error' >&2; exit 1 ;;
+  esac
+fi
+PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
+`,
+      { mode: 0o755 },
+    );
+    const options = (status: string) => ({
+      roots: [scanRoot],
+      sources: [
+        {
+          ...worktrees,
+          entries: (context: SourceContext) =>
+            worktrees.entries({
+              ...context,
+              home: join(base, "status-home"),
+              env: {
+                ...env,
+                PATH: `${bin}:${env.PATH}`,
+                WHATFREES_TEST_REAL_PATH: env.PATH,
+                WHATFREES_TEST_STATUS: status,
+              },
+            }),
+        },
+      ],
+    });
+    const retry = expect.objectContaining({ command: "whatfrees --budget 10" });
+    vi.stubEnv("XDG_CACHE_HOME", join(base, "status-cache"));
+    try {
+      const cold = await scan({ ...options("ok"), exact: true });
+      expect(cold.entries).toMatchObject([{ path: checkout, verdict: "safe" }]);
+
+      const timedOut = await scan({ ...options("timeout"), budget: 2 });
+      expect(timedOut.entries).toMatchObject([
+        {
+          path: checkout,
+          verdict: "unchecked",
+          evidence: expect.arrayContaining(["The budget ran out before git status answered."]),
+          bytes: { frees: cold.entries[0]!.bytes.frees, precision: "cached" },
+        },
+      ]);
+      expect(timedOut.partial).toBe(true);
+      expect(timedOut.next).toContainEqual(retry);
+
+      const failed = await scan({ ...options("error"), budget: 2 });
+      expect(failed.entries).toMatchObject([
+        {
+          path: checkout,
+          verdict: "unchecked",
+          evidence: expect.arrayContaining([expect.stringContaining("fixture status error")]),
+          bytes: { precision: "cached" },
+        },
+      ]);
+      expect(failed.partial).toBe(false);
+      expect(failed.next).not.toContainEqual(retry);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("gives each checkout and leftover its verdict, with the evidence behind it", async () => {
     const byPath = await found();
     const verdicts = Object.fromEntries(

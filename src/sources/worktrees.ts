@@ -29,7 +29,7 @@ import {
   type Seen,
   type Thread,
 } from "./agent-roots.ts";
-import { busyDirs, limiter, run } from "./process.ts";
+import { busyDirs, limiter, ProcessTimeout, run } from "./process.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** A checkout changed more recently than this is `live`: an agent may come back to it. */
@@ -47,6 +47,7 @@ interface Context {
   home: string;
   env: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
+  reportTimeout?: () => void;
 }
 
 interface State {
@@ -85,6 +86,8 @@ function stashes(common: string): Map<string, number> {
 
 type Gate = ReturnType<typeof limiter>;
 
+class GitBudgetSpent extends Error {}
+
 /** Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`. */
 function git(
   cwd: string,
@@ -94,16 +97,26 @@ function git(
   until: number,
   { input, timeoutMs = GIT_TIMEOUT_MS }: { input?: string; timeoutMs?: number } = {},
 ): Promise<string> {
-  return gate(() => {
-    const left = Math.floor(Math.min(timeoutMs, until - performance.now()));
-    if (left <= 0) return Promise.reject(new Error("the budget ran out"));
-    return run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
-      timeoutMs: left,
-      // No optional locks: `git status` would otherwise refresh and rewrite the checkout's index.
-      env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
-      ...(ctx.signal ? { signal: ctx.signal } : {}),
-      ...(input === undefined ? {} : { input }),
-    });
+  return gate(async () => {
+    const remaining = until - performance.now();
+    const budgetLimited = remaining <= timeoutMs;
+    const left = Math.floor(Math.min(timeoutMs, remaining));
+    try {
+      if (left <= 0) throw new GitBudgetSpent();
+      return await run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
+        timeoutMs: left,
+        // No optional locks: `git status` would otherwise refresh and rewrite the checkout's index.
+        env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        ...(input === undefined ? {} : { input }),
+      });
+    } catch (error) {
+      if (error instanceof GitBudgetSpent || (budgetLimited && error instanceof ProcessTimeout)) {
+        ctx.reportTimeout?.();
+        throw new GitBudgetSpent("the budget ran out");
+      }
+      throw error;
+    }
   });
 }
 
@@ -272,7 +285,7 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
   } catch (error) {
     result.verdict = "unchecked";
     result.evidence.push(
-      performance.now() >= until
+      error instanceof GitBudgetSpent
         ? `The budget ran out before ${operation} answered.`
         : `${operation} failed (${(error as Error).message}).`,
     );
@@ -367,7 +380,7 @@ async function assess(
         for (const s of group) {
           s.verdict ??= "unchecked";
           s.evidence.push(
-            performance.now() >= deadline
+            error instanceof GitBudgetSpent
               ? "The budget ran out before git listed its unpushed commits."
               : `git couldn't list its unpushed commits (${(error as Error).message}).`,
           );
