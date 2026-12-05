@@ -650,8 +650,9 @@ describe("earlier runs", () => {
     try {
       await new Promise((resolve) => sleeper.once("spawn", resolve));
       const busy = await entry();
+      expect(busy.cached).toBe(true);
       expect(busy.verdict).toBe("live");
-      expect(busy.evidence).toEqual(["A running process works inside it."]);
+      expect(busy.evidence).toContain("A running process works inside it.");
     } finally {
       sleeper.kill();
       await new Promise((resolve) => sleeper.once("exit", resolve));
@@ -659,7 +660,11 @@ describe("earlier runs", () => {
     expect((await entry()).verdict).toBe("safe");
     const recent = Date.now() / 1000;
     utimesSync(join(gitdir("sized"), "logs", "HEAD"), recent, recent);
-    expect((await entry()).verdict).toBe("live");
+    const changed = await entry();
+    expect(changed.verdict).toBe("live");
+    expect(changed.evidence).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^It changed /)]),
+    );
     age(sized, 3, gitdir("sized"));
   });
 
