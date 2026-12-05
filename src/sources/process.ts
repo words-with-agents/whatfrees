@@ -61,7 +61,11 @@ export function run(
         reject(new Error(`${command} ${args.join(" ")}: ${message || why}`));
       }
     });
-    if (options.input !== undefined) child.stdin!.end(options.input);
+    if (options.input !== undefined) {
+      // A child that exits before reading its input closes the pipe; its exit status tells.
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(options.input);
+    }
   });
 }
 

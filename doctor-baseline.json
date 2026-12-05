@@ -77,11 +77,6 @@
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
       "file": "src/sources/worktrees.ts",
       "fingerprint": "120da022be5787a61c9d0833d97e5872558775c0262f9493cc6da09679642b90"
-    },
-    {
-      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
-      "file": "src/sources/worktrees.ts",
-      "fingerprint": "7a7c670d1f5f1edb64c981b98af29c4a42a8dc33c3ba00d1862937f4857be215"
     }
   ]
 }

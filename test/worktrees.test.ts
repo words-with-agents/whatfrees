@@ -335,6 +335,27 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(clean.evidence.join(" ")).toMatch(/budget ran out/);
   });
 
+  it("trusts a HEAD at a remote branch's tip without asking git rev-list", async () => {
+    // git's own binary: a git found on PATH may be a wrapper that looks up PATH again.
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "no-rev-list-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor a; do [ "$a" = rev-list ] && exit 1; done\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const run = await runSources([worktrees], {
+      budgetMs: Infinity,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
+    });
+    const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
+    expect(verdict(path("clean"))).toBe("safe");
+    expect(verdict(path("unpushed"))).toBe("unchecked");
+  }, 20_000);
+
   it("does not offer recursive removal of a clone with unchecked submodules", async () => {
     const extra = join(base, "submodule-root");
     const clone = join(extra, "clone");
