@@ -210,7 +210,8 @@ function fromCli(body: unknown): Df {
 }
 
 /** A socket nobody listens on: Docker isn't running, which isn't an error. */
-const isGone = (error: unknown) => ["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(errorCode(error));
+const isGone = (error: unknown) =>
+  ["ECONNREFUSED", "ENOENT", "ENOTSOCK"].includes(errorCode(error));
 
 async function read(ctx: SourceContext): Promise<Found[]> {
   const hasCli = onPath(ctx, "docker");
@@ -221,7 +222,10 @@ async function read(ctx: SourceContext): Promise<Found[]> {
     const unpinned = builderNotPinned(ctx, endpoint);
     if (socket !== undefined) {
       try {
-        return onMac(ctx, found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned));
+        return onMac(
+          ctx,
+          found(fromApi(await getJson(socket, "/system/df", ctx.signal)), args, unpinned),
+        );
       } catch (error) {
         if (isGone(error)) continue;
         if (!hasCli || ctx.signal.aborted) throw error;

@@ -89,7 +89,9 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
       expect(report).toMatch(/^Frees 95 MB safe, 0 B orphan, 0 B ask\./m);
       // Docker's bytes on macOS sit in a VM disk, so they are an upper bound there.
       const mac = process.platform === "darwin" ? "≤" : "";
-      expect(report).toMatch(new RegExp(`^${mac}95 MB safe Idle, non-shared Docker build cache\\.`, "m"));
+      expect(report).toMatch(
+        new RegExp(`^${mac}95 MB safe Idle, non-shared Docker build cache\\.`, "m"),
+      );
       expect(report).toContain(
         `run: docker --config ${env.DOCKER_CONFIG} --context box builder prune -a -f`,
       );
