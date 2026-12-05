@@ -58,6 +58,7 @@
     "knip": "knip && knip --production --include exports,types,files --workspace .",
     "lint:words": "glosslint check README.md docs/content",
     "check": "vp check && pnpm typecheck && pnpm lint:words",
+    "bench": "pnpm build && node bench/run.mjs",
     "check:doctor": "vite-doctor . --strict --max-warnings 0 --config doctor.config.json --baseline doctor-baseline.json --new-only",
     "ready": "vp fmt && pnpm build && pnpm check && pnpm check:doctor && pnpm knip && pnpm test",
     "prepare": "vp config"

@@ -46,6 +46,8 @@ for (const entry of report.entries) {
 }
 ```
 
+Docker recommendations target the host or context that supplied the sizes. If you change a named context's endpoint, scan again before using its commands. A Docker daemon on another machine (`tcp://`, `ssh://` or a bare `host:port`) is skipped, since its bytes aren't on this disk. When Buildx may prune another builder than the one measured, the build cache keeps its size as an upper bound and asks first. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
+
 ## License
 
 MIT

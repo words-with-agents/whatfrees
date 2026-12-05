@@ -52,7 +52,7 @@ Sizes come from `st_blocks`, so a sparse file counts the blocks it uses, not the
 A report is always whole entries. A budget cut never leaves half an entry. Three fields say what is missing:
 
 - `partial` is `true` when a source or a walk didn't finish.
-- `skipped` names each source that had no answer, with `budget` or `error` as the reason.
+- `skipped` names each source that had no answer, with `budget`, `error` or `remote` as the reason.
 - Each entry's `bytes.precision` says how far to trust its size. See [the JSON report](/reference/report#precision).
 
 ## The size cache

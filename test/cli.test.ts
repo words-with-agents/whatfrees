@@ -1,19 +1,20 @@
 // Needs `pnpm build` first: it runs the built bin as an agent would.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import type { CheckResult, Report } from "../src/schema.ts";
+import { emptyMachine } from "./fixture.ts";
 
 const cli = join(import.meta.dirname, "../dist/cli.mjs");
 const home = mkdtempSync(join(tmpdir(), "whatfrees-cli-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync("node", [cli, ...args], {
+  const result = spawnSync(process.execPath, [cli, ...args], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: home, XDG_CACHE_HOME: join(home, "cache") },
+    env: emptyMachine(home),
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
@@ -62,6 +63,45 @@ describe("exit codes", () => {
 });
 
 describe("output", () => {
+  it("counts idle Docker build cache, and asks when the builder isn't pinned", () => {
+    const { DOCKER_HOST: _, ...env } = emptyMachine(home) as Record<string, string | undefined>;
+    env.DOCKER_CONFIG = join(home, "docker-config");
+    env.DOCKER_CONTEXT = "box";
+    writeFileSync(
+      join(env.PATH!, "docker"),
+      `#!/bin/sh
+[ "$1 $2 $3 $4" = "--config $DOCKER_CONFIG --context box" ] || exit 1
+echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
+`,
+      { mode: 0o755 },
+    );
+    const dockerReport = (...args: string[]) => {
+      const { status, stdout, stderr } = spawnSync(
+        process.execPath,
+        [cli, "--only", "docker", "--no-cache", "--format", "agent", ...args],
+        { encoding: "utf8", env },
+      );
+      expect(status, stderr).toBe(0);
+      return stdout;
+    };
+    try {
+      const report = dockerReport();
+      expect(report).toMatch(/^Frees 95 MB safe, 0 B orphan, 0 B ask\./m);
+      expect(report).toMatch(/^95 MB safe Idle, non-shared Docker build cache\./m);
+      expect(report).toContain(
+        `run: docker --config ${env.DOCKER_CONFIG} --context box builder prune -a -f`,
+      );
+      env.BUILDX_BUILDER = "other";
+      expect(dockerReport()).toMatch(/^≤95 MB ask Idle, non-shared Docker build cache\./m);
+      env.DOCKER_HOST = "tcp://10.0.0.2:2375";
+      expect(dockerReport()).toContain(
+        "skipped: docker (Docker runs on tcp://10.0.0.2:2375; its bytes aren't on this disk.)",
+      );
+    } finally {
+      rmSync(join(env.PATH!, "docker"));
+    }
+  });
+
   it("prints the report document with --json", () => {
     const report = JSON.parse(run("--json").stdout) as Report;
     expect(report.schema).toBe("whatfrees/report@1");

@@ -66,8 +66,11 @@ export interface Disk {
 /** A source that has nothing in the report, and why. */
 export interface Skipped {
   source: string;
-  /** `budget` when the time ran out before it answered, `error` when it failed. */
-  reason: "budget" | "error";
+  /**
+   * `budget` when the time ran out before it answered, `error` when it failed, `remote` when what
+   * it measures lives on another machine, so deleting it frees nothing on this disk.
+   */
+  reason: "budget" | "error" | "remote";
   message?: string;
 }
 

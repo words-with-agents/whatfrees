@@ -4,6 +4,7 @@ import { runSourcesWithOutcome } from "./source-runner.ts";
 import type { Cache } from "./cache.ts";
 import type { Entry, Skipped } from "./schema.ts";
 import type { Platform, Source } from "./source.ts";
+import { docker } from "./sources/docker.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
 import { worktrees } from "./sources/worktrees.ts";
 
@@ -11,6 +12,7 @@ export { ALLOWED_COMMANDS, isAllowed, quote, type Argv } from "./command.ts";
 
 export {
   defineSource,
+  SkipSource,
   type Found,
   type Platform,
   type Source,
@@ -18,7 +20,7 @@ export {
 } from "./source.ts";
 
 /** The sources `whatfrees` runs by default. */
-export const sources: readonly Source[] = [worktrees, pnpmStore];
+export const sources: readonly Source[] = [worktrees, pnpmStore, docker];
 
 export interface RunOptions {
   /** Milliseconds for the whole run; Infinity walks every tree to the end. */

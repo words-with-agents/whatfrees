@@ -107,8 +107,8 @@ This report has two entries, cut to fit.
 | Field | Meaning |
 | --- | --- |
 | `source` | The source id |
-| `reason` | `budget` when the time ran out before it answered, `error` when it failed |
-| `message` | Why it failed. Only with `error` |
+| `reason` | `budget` when the time ran out before it answered, `error` when it failed, `remote` when its data is on another machine |
+| `message` | Why it failed or was skipped. Only with `error` and `remote` |
 
 ### Next
 

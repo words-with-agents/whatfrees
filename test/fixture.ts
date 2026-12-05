@@ -52,3 +52,22 @@ export function fingerprint(dir: string): Record<string, string> {
   }
   return out;
 }
+
+/**
+ * An environment where the real sources find nothing: `home` is empty, no XDG directory points
+ * elsewhere, Docker's socket is missing, and PATH holds no container CLI or git. A test that runs
+ * the bin with it doesn't depend on the machine's Docker, Podman or worktrees.
+ */
+export function emptyMachine(home: string): Record<string, string> {
+  const bin = join(home, "empty-bin");
+  mkdirSync(bin, { recursive: true });
+  return {
+    PATH: bin,
+    HOME: home,
+    XDG_CACHE_HOME: join(home, "cache"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_DATA_HOME: join(home, ".local/share"),
+    XDG_RUNTIME_DIR: join(home, "run"),
+    DOCKER_HOST: `unix://${join(home, "run/missing-docker.sock")}`,
+  };
+}
