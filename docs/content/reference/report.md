@@ -151,7 +151,7 @@ The text report hides entries that are `live`, and entries that free less than `
 | `exact` | The whole tree was read |
 | `lower-bound` | The budget or an unreadable folder cut the walk short. The real number is at least this |
 | `upper-bound` | Part of it may be shared and wasn't checked. The real number is at most this |
-| `owner` | The tool that owns it reported the size, such as Docker or Ollama |
+| `owner` | The tool that owns it reported the size, such as Docker |
 | `unmeasured` | Nothing was read in time. All three numbers are `0` |
 
 The text report prints a lower bound as `≥4.2 GB`, an upper bound as `≤4.2 GB`, and an unmeasured entry as `unmeasured`.

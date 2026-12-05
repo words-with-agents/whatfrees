@@ -101,7 +101,7 @@ function ollamaModels(ctx: SourceContext): Found[] {
         if (users.get(digest) === 1) frees += size;
         else shared += size;
       }
-      const bytes: Bytes = { frees, apparent: frees + shared, shared, precision: "owner" };
+      const bytes: Bytes = { frees, apparent: frees + shared, shared, precision: "upper-bound" };
       out.push({
         key: model.manifest,
         what: `Ollama model ${model.name}`,
@@ -112,7 +112,7 @@ function ollamaModels(ctx: SourceContext): Found[] {
           shared > 0
             ? "Some of its layers are shared with other models and stay until they go too."
             : "`ollama pull` downloads it again.",
-          "Verify which server owns this store before removing the model there.",
+          "`ollama rm` deletes the model on the server OLLAMA_HOST selects; it frees these bytes only if that server keeps its models here.",
         ],
         command: ["ollama", "rm", model.name],
         lastUsed: model.mtime,

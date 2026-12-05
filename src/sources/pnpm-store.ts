@@ -86,7 +86,9 @@ export const pnpmStore = defineSource({
           "Counts the store files no project hard-links to, which pnpm store prune deletes.",
           "pnpm 12 keeps those a project uses through a copy or clone.",
           ...(virtualStore
-            ? ["Prune also frees global virtual store slots no project reaches, not counted here."]
+            ? [
+                "Prune also frees global virtual store slots no project reaches, not counted here, so with copies kept the size can be off either way.",
+              ]
             : []),
           `Run it with ${pnpmFor.get(version) ?? `the pnpm whose store is ${version}`}; another pnpm prunes an empty store nested inside this one.`,
         ],

@@ -643,7 +643,7 @@ describe("ollama", () => {
       frees: 5100,
       apparent: 6100,
       shared: 1000,
-      precision: "owner",
+      precision: "upper-bound",
     });
     expect(byName["Ollama model llama3:8b"]!.verdict).toBe("ask");
     expect(byName["Ollama model hf.co/someone/tiny:Q4"]!.bytes.frees).toBe(400);
