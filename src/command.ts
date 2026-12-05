@@ -67,6 +67,8 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "avdmanager delete avd -n <name>",
   "env ANDROID_AVD_HOME=<path> avdmanager delete avd -n <name>",
   "ollama rm <name>",
+  "env CCACHE_DIR=<path> ccache -C",
+  "make -C <path> clean",
   "ls -l -- <path>",
   "whatfrees check <path>",
   "whatfrees check --require=safe <target> && git -C <path> worktree remove <target>",

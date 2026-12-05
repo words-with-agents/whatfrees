@@ -1,0 +1,458 @@
+// Build output in projects: found from owners and code folders, judged by how long a rebuild
+// takes and whether anything uses it, and freed by its command to the byte.
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  linkSync,
+  lutimesSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { lstat } from "node:fs/promises";
+import { delimiter, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { diskUsage } from "../src/measure.ts";
+import type { Entry } from "../src/schema.ts";
+import { runSources, sources } from "../src/sources.ts";
+import { makeScratch } from "./scratch.ts";
+
+vi.mock("node:fs/promises", { spy: true });
+
+// A file system of its own gives exact block counts; a disk with other writers moves the delta.
+// On Linux that's /dev/shm, so vite.config.ts runs this file alone.
+const volume = makeScratch();
+const platform = process.platform === "darwin" ? "darwin" : "linux";
+const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+let base: string;
+let home: string;
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(volume.dir, "builds-")));
+  home = join(base, "home");
+  mkdirSync(home);
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => volume.dispose(), 120_000);
+
+/** Writes `size` random bytes, so the file takes real blocks whatever the file system compresses. */
+function put(path: string, size = 100_000): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, randomBytes(size));
+}
+
+function write(path: string, data: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+}
+
+/** Where a tool keeps caches and settings by default on this platform. */
+const caches = platform === "darwin" ? "Library/Caches" : ".cache";
+const settings = platform === "darwin" ? "Library/Preferences" : ".config";
+
+/** Sets the mtime of `path` and everything under it to three days ago. */
+function age(path: string): void {
+  // `readdirSync` with `recursive` follows symlinks, and a kernel `O=` folder links to its tree.
+  for (const entry of readdirSync(path, { withFileTypes: true }))
+    if (entry.isDirectory()) age(join(path, entry.name));
+    else lutimesSync(join(path, entry.name), old, old);
+  utimesSync(path, old, old);
+}
+
+const tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+
+/** An AOSP tree, an out-of-tree and an in-tree kernel build, a Gradle app, a Cargo crate and an Emscripten build. */
+function projects() {
+  const aosp = join(home, "aosp");
+  mkdirSync(join(aosp, ".repo"), { recursive: true });
+  put(join(aosp, "out/soong/build.ninja"));
+  put(join(aosp, "out/target/product/generic/system.img"), 300_000);
+
+  const linux = join(home, "src/linux");
+  mkdirSync(join(linux, ".git"), { recursive: true });
+  write(join(linux, "Kconfig"), "mainmenu\n");
+  mkdirSync(join(linux, "out-arm64"));
+  symlinkSync(linux, join(linux, "out-arm64/source"));
+  write(join(linux, "out-arm64/.config"), "CONFIG_ARM64=y\n");
+  put(join(linux, "out-arm64/vmlinux"), 250_000);
+
+  const inTree = join(home, "kernel");
+  mkdirSync(join(inTree, ".git"), { recursive: true });
+  write(join(inTree, "Kconfig"), "mainmenu\n");
+  write(join(inTree, ".config"), "CONFIG_X86=y\n");
+  write(join(inTree, "init.c"), "int main;\n");
+  put(join(inTree, "init.o"), 120_000);
+  put(join(inTree, "vmlinux"), 200_000);
+  write(join(inTree, "Makefile"), "clean:\n\trm -f vmlinux init.o\n");
+
+  const app = join(home, "AndroidStudioProjects/Emulator");
+  mkdirSync(join(app, ".git"), { recursive: true });
+  write(join(app, "settings.gradle.kts"), 'include(":app", ":core:data")\n');
+  write(join(app, "app/build.gradle.kts"), "plugins {}\n");
+  write(join(app, "core/data/build.gradle.kts"), "plugins {}\n");
+  put(join(app, ".gradle/8.10/fileHashes/fileHashes.bin"));
+  put(join(app, "app/build/outputs/apk/debug/app-debug.apk"), 200_000);
+  put(join(app, "app/.cxx/Debug/arm64-v8a/libemu.so"), 150_000);
+  put(join(app, "core/data/build/intermediates/classes.jar"));
+  // A bundle hard-linked out of the build folder: deleting the folder leaves its blocks in use.
+  put(join(app, "app/build/outputs/bundle/release/app-release.aab"), 300_000);
+  mkdirSync(join(app, "release"));
+  linkSync(
+    join(app, "app/build/outputs/bundle/release/app-release.aab"),
+    join(app, "release/app-release.aab"),
+  );
+
+  const crate = join(home, "code/tool");
+  mkdirSync(join(crate, ".git"), { recursive: true });
+  write(join(crate, "Cargo.toml"), "[package]\n");
+  write(join(crate, "target/CACHEDIR.TAG"), tag);
+  put(join(crate, "target/debug/tool"));
+
+  const wasm = join(home, "code/wasm-emu");
+  mkdirSync(join(wasm, ".git"), { recursive: true });
+  write(join(wasm, "CMakeLists.txt"), "project(emu)\n");
+  write(
+    join(wasm, "build-wasm/CMakeCache.txt"),
+    `CMAKE_TOOLCHAIN_FILE:FILEPATH=/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake\nCMAKE_HOME_DIRECTORY:INTERNAL=${wasm}\n`,
+  );
+  put(join(wasm, "build-wasm/emu.wasm"));
+  return { aosp, linux, inTree, app, crate, wasm };
+}
+
+async function scan(
+  ids: string[],
+  env: Record<string, string> = {},
+  roots: string[] = [],
+): Promise<Entry[]> {
+  const report = await runSources(
+    sources.filter((s) => ids.includes(s.id)),
+    {
+      budgetMs: Infinity,
+      platform,
+      home,
+      env: { PATH: process.env.PATH, ...env },
+      roots,
+      workers: 0,
+    },
+  );
+  expect(report.skipped).toEqual([]);
+  return report.entries;
+}
+
+const summary = (entries: Entry[]) =>
+  entries
+    .map((e) => [e.path!.slice(home.length + 1), e.verdict, e.command.replaceAll(home, "~")])
+    .sort((a, b) => a[0]!.localeCompare(b[0]!));
+
+describe("build-output", () => {
+  it("finds each project's output and asks before the ones that take hours to rebuild", async () => {
+    const p = projects();
+    for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);
+    expect(summary(await scan(["build-output"]))).toEqual([
+      [
+        "AndroidStudioProjects/Emulator/.gradle",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/Emulator/.gradle",
+      ],
+      [
+        "AndroidStudioProjects/Emulator/app/.cxx",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/Emulator/app/.cxx",
+      ],
+      [
+        "AndroidStudioProjects/Emulator/app/build",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/Emulator/app/build",
+      ],
+      [
+        "AndroidStudioProjects/Emulator/core/data/build",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/Emulator/core/data/build",
+      ],
+      ["aosp/out", "ask", "rm -rf -- ~/aosp/out"],
+      ["code/tool/target", "safe", "rm -rf -- ~/code/tool/target"],
+      ["code/wasm-emu/build-wasm", "safe", "rm -rf -- ~/code/wasm-emu/build-wasm"],
+      ["kernel", "ask", "make -C ~/kernel clean"],
+      ["src/linux/out-arm64", "ask", "rm -rf -- ~/src/linux/out-arm64"],
+    ]);
+  });
+
+  it("calls output live when a build wrote to it today or a process works inside it", async () => {
+    const p = projects();
+    const artifact = join(p.crate, "target/debug/deps/a.rlib");
+    put(artifact);
+    for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);
+    put(artifact);
+    const cwd = join(p.app, "app/build");
+    const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
+    try {
+      // The process shows up in /proc once it has started.
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const byPath = new Map((await scan(["build-output"])).map((e) => [e.path, e]));
+      expect(byPath.get(join(p.crate, "target"))?.verdict).toBe("live");
+      expect(byPath.get(join(p.crate, "target"))?.evidence).toContain(
+        "A build wrote to it in the last 24 hours.",
+      );
+      expect(byPath.get(cwd)?.verdict).toBe("live");
+      expect(byPath.get(join(p.app, "app/.cxx"))?.verdict).toBe("safe");
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("reports a timeout when the budget cuts an activity walk short", async () => {
+    const repo = join(home, "code/crate");
+    const target = join(repo, "target");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, "Cargo.toml"), "[package]\n");
+    put(join(target, "debug/tool"));
+    age(repo);
+
+    const source = sources.find((source) => source.id === "build-output")!;
+    const reportTimeout = vi.fn();
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.mocked(lstat).mockImplementation((...args) => {
+      if (args[0] === target) clock.mockReturnValue(80);
+      return actual.lstat(...args);
+    });
+    try {
+      const entries = await source.entries({
+        platform,
+        home,
+        env: { HOME: home },
+        roots: [],
+        deadline: 100,
+        signal: new AbortController().signal,
+        reportTimeout,
+      });
+      expect(entries).toMatchObject([{ path: target, verdict: "ask" }]);
+      expect(reportTimeout).toHaveBeenCalledOnce();
+    } finally {
+      vi.mocked(lstat).mockReset();
+      clock.mockRestore();
+    }
+  });
+
+  it("only offers CMake directories with a confirmed source tree outside them", async () => {
+    const repo = join(home, "code/cmake");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const native = join(repo, "native");
+    const nested = join(repo, "contains-source/src");
+    const alias = join(base, "native-alias");
+    write(join(native, "CMakeLists.txt"), "project(native)\n");
+    write(join(nested, "CMakeLists.txt"), "project(nested)\n");
+    symlinkSync(native, alias);
+    write(join(native, "CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${alias}\n`);
+    write(
+      join(repo, "contains-source/CMakeCache.txt"),
+      `CMAKE_HOME_DIRECTORY:INTERNAL=${nested}\n`,
+    );
+    write(join(repo, "build/CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
+    write(join(repo, "unverified/CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Debug\n");
+    age(repo);
+    expect(await scan(["build-output"])).toMatchObject([
+      { path: join(repo, "build"), verdict: "safe" },
+    ]);
+  });
+
+  it("matches a running process and deduplicates output reached through a symlinked root", async () => {
+    const projects = join(base, "projects");
+    const repo = join(projects, "crate");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, "Cargo.toml"), "[package]\n");
+    const cwd = join(repo, "target/debug");
+    put(join(cwd, "tool"));
+    age(repo);
+    const alias = join(base, "alias");
+    symlinkSync(projects, alias);
+    const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const aliased = await scan(["build-output"], {}, [alias]);
+      expect(aliased).toMatchObject([{ path: join(repo, "target"), verdict: "live" }]);
+      expect(await scan(["build-output"], {}, [alias, projects])).toEqual(aliased);
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("finds projects T3 Code, Claude Code and agent worktrees name, and asks when one isn't a checkout", async () => {
+    const t3 = join(base, "elsewhere/t3-project");
+    const claude = join(base, "elsewhere/claude-project");
+    const repo = join(base, "elsewhere/codex-repo");
+    const deleted = join(base, "elsewhere/deleted");
+    for (const crate of [t3, claude, repo, deleted]) {
+      write(join(crate, "Cargo.toml"), "[package]\n");
+      put(join(crate, "target/debug/bin"));
+      age(crate);
+    }
+    mkdirSync(join(t3, ".git"));
+    mkdirSync(join(deleted, ".git"));
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "--allow-empty", "-m", "init"], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@t",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@t",
+      },
+    });
+    execFileSync("git", [
+      "-C",
+      repo,
+      "worktree",
+      "add",
+      "-q",
+      join(home, ".codex/worktrees/a1/codex-repo"),
+    ]);
+    age(repo);
+
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    const db = new DatabaseSync(join(home, ".t3/userdata/statev2.sqlite"));
+    db.exec("create table projection_projects (workspace_root text not null, deleted_at text)");
+    db.prepare("insert into projection_projects values (?, null), (?, '2026-01-01')").run(
+      t3,
+      deleted,
+    );
+    db.close();
+    writeFileSync(join(home, ".claude.json"), JSON.stringify({ projects: { [claude]: {} } }));
+
+    const entries = await scan(["build-output"]);
+    expect(new Map(entries.map((e) => [e.path, e.verdict]))).toEqual(
+      new Map([
+        [join(claude, "target"), "ask"],
+        [join(repo, "target"), "safe"],
+        [join(t3, "target"), "safe"],
+      ]),
+    );
+    expect(entries.find((e) => e.path === join(claude, "target"))?.evidence[0]).toMatch(
+      /isn't a git checkout/,
+    );
+  });
+});
+
+describe("compiler caches", () => {
+  it("finds ccache, sccache and Emscripten's cache where their settings put them", async () => {
+    put(join(home, "ccache-elsewhere/a/b/entry"));
+    write(join(home, settings, "ccache/ccache.conf"), `cache_dir = ${home}/ccache-elsewhere\n`);
+    const sccache = join(caches, platform === "darwin" ? "Mozilla.sccache" : "sccache");
+    put(join(home, sccache, "a/entry"));
+    put(join(home, "emsdk/upstream/emscripten/cache/sysroot/lib/libc.a"));
+    put(join(home, "em-cache/sysroot/lib/libc.a"));
+    put(join(home, "em-configured/sysroot/lib/libc.a"));
+    write(join(home, ".emscripten"), `CACHE = '${home}/em-configured'\n`);
+    const entries = await scan(["ccache", "sccache", "emscripten-cache"], {
+      EM_CACHE: join(home, "em-cache"),
+    });
+    expect(summary(entries)).toEqual(
+      [
+        ["ccache-elsewhere", "ask", "rm -rf -- ~/ccache-elsewhere"],
+        ["em-cache", "ask", "rm -rf -- ~/em-cache"],
+        ["em-configured", "ask", "rm -rf -- ~/em-configured"],
+        ["emsdk/upstream/emscripten/cache", "safe", "rm -rf -- ~/emsdk/upstream/emscripten/cache"],
+        [sccache, "safe", `rm -rf -- ~/${sccache}`],
+      ].sort((a, b) => a[0]!.localeCompare(b[0]!)),
+    );
+    for (const dir of ["ccache-elsewhere", "em-cache", "em-configured"])
+      expect(entries.find((entry) => entry.path === join(home, dir))?.evidence.join(" ")).toContain(
+        "rm -rf removes everything in it",
+      );
+  });
+
+  it("keeps settings that live in the ccache folder by asking for ccache -C", async () => {
+    put(join(home, ".ccache/a/b/entry"));
+    writeFileSync(join(home, ".ccache/ccache.conf"), "max_size = 50G\n");
+    const [entry] = await scan(["ccache"]);
+    expect(entry).toMatchObject({
+      path: join(home, ".ccache"),
+      verdict: "ask",
+      command: `env CCACHE_DIR=${home}/.ccache ccache -C`,
+      bytes: { precision: "upper-bound" },
+    });
+  });
+
+  it("does not offer ccache -C when ccache could expand a literal dollar sign in its path", async () => {
+    const cache = join(home, "$CACHE/a");
+    put(join(cache, "a/b/entry"));
+    write(join(cache, "ccache.conf"), "max_size = 50G\n");
+    expect(await scan(["ccache"], { CCACHE_DIR: cache })).toEqual([]);
+  });
+});
+
+const hasCcache = (process.env.PATH ?? "")
+  .split(delimiter)
+  .some((dir) => dir && existsSync(join(dir, "ccache")));
+
+describe("what each command frees", () => {
+  /** Runs `entry`'s command and returns the bytes the file system got back. */
+  function free(entry: Entry, env: Record<string, string> = {}): number {
+    const before = diskUsage(base).free;
+    execFileSync("sh", ["-c", entry.command], { env: { ...process.env, ...env }, stdio: "ignore" });
+    return diskUsage(base).free - before;
+  }
+  const near = (gained: number, reported: number) =>
+    expect(Math.abs(gained - reported)).toBeLessThanOrEqual(64 * 1024);
+
+  it("frees what it reports for AOSP, kernel, Gradle, Cargo and CMake output", async () => {
+    const p = projects();
+    for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);
+    const entries = await scan(["build-output"]);
+    expect(entries).toHaveLength(9);
+    const build = entries.find((e) => e.path === join(p.app, "app/build"))!;
+    expect(build.bytes.shared).toBeGreaterThanOrEqual(300_000);
+    expect(build.bytes.frees).toBeLessThan(300_000);
+    for (const entry of entries) {
+      const reported = entry.bytes.frees;
+      expect(reported, entry.path).toBeGreaterThan(90_000);
+      const gained = free(entry);
+      if (entry.command.startsWith("make ")) {
+        // `make clean` keeps the sources the size counts.
+        expect(gained).toBeGreaterThan(300_000);
+        expect(gained).toBeLessThanOrEqual(reported);
+      } else {
+        expect(entry.bytes.precision).toBe(platform === "darwin" ? "upper-bound" : "exact");
+        near(gained, reported);
+        expect(existsSync(entry.path!)).toBe(false);
+      }
+    }
+  });
+
+  it("frees what it reports for ccache", async () => {
+    put(join(home, caches, "ccache/a/b/entry"), 400_000);
+    write(join(home, caches, "ccache/a/stats"), "0\n");
+    const [entry] = await scan(["ccache"]);
+    expect(entry!.verdict).toBe("safe");
+    near(free(entry!), entry!.bytes.frees);
+  });
+
+  it.skipIf(!hasCcache)(
+    "frees all but ccache's folders, statistics and settings with ccache -C",
+    async () => {
+      const cache = join(home, ".ccache");
+      mkdirSync(cache);
+      writeFileSync(join(cache, "ccache.conf"), "compression = false\n");
+      const sources = join(base, "c");
+      for (let i = 0; i < 3; i++) {
+        const bytes = [...randomBytes(100_000)].join(",");
+        write(join(sources, `f${i}.c`), `const unsigned char d[] = {${bytes}};\n`);
+        execFileSync("ccache", ["cc", "-c", `f${i}.c`, "-o", `f${i}.o`], {
+          cwd: sources,
+          env: { ...process.env, CCACHE_DIR: cache },
+        });
+      }
+      const [entry] = await scan(["ccache"]);
+      expect(entry).toMatchObject({ verdict: "ask", bytes: { precision: "upper-bound" } });
+      const gained = free(entry!, { HOME: home });
+      expect(gained).toBeGreaterThan(250_000);
+      expect(gained).toBeLessThanOrEqual(entry!.bytes.frees);
+    },
+  );
+});
