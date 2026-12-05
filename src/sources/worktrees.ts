@@ -94,14 +94,21 @@ type Gate = ReturnType<typeof limiter>;
 
 class GitBudgetSpent extends Error {}
 
-/** Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`. */
+/**
+ * Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`.
+ * `first` calls go ahead of the queue: one answers for every checkout of a repository.
+ */
 function git(
   cwd: string,
   args: readonly string[],
   ctx: Context,
   gate: Gate,
   until: number,
-  { input, timeoutMs = GIT_TIMEOUT_MS }: { input?: string; timeoutMs?: number } = {},
+  {
+    input,
+    timeoutMs = GIT_TIMEOUT_MS,
+    first = false,
+  }: { input?: string; timeoutMs?: number; first?: boolean } = {},
 ): Promise<string> {
   return gate(async () => {
     const remaining = until - performance.now();
@@ -124,7 +131,7 @@ function git(
       }
       throw error;
     }
-  });
+  }, first);
 }
 
 const ranOut = (error: unknown) => error instanceof GitBudgetSpent;
@@ -178,6 +185,7 @@ async function markUnpushed(
     // A ref this reader doesn't know, such as a reftable repository's: git resolves it.
     const out = await git(main, ["cat-file", "--batch-check=%(objectname)"], ctx, gate, until, {
       input: `${unresolved.join("\n")}\n`,
+      first: true,
     });
     out.split("\n").forEach((line, i) => {
       if (i < unresolved.length && sha.test(line)) ids.set(unresolved[i]!, line);
@@ -198,6 +206,7 @@ async function markUnpushed(
         ctx,
         gate,
         until,
+        { first: true },
       );
       for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
       enumerated = true;
@@ -220,6 +229,7 @@ async function markUnpushed(
           {
             input: `${[...asked, ...Array.from(tips, (id) => `^${id}`)].join("\n")}\n`,
             timeoutMs: REV_LIST_TIMEOUT_MS,
+            first: true,
           },
         );
   if (batch !== undefined) {
@@ -413,8 +423,11 @@ interface AssessOptions {
   gitDeadline?: number;
   /** What git said in earlier runs; left out, git answers for every checkout. */
   facts?: Facts;
-  /** Bytes a place freed when last measured, so git checks the biggest first. */
-  sizeOf?: (path: string) => number;
+  /**
+   * Bytes a place freed when last checked, so git checks the biggest first; undefined for a place
+   * no run has checked, which goes before them all, since it has no record to show instead.
+   */
+  sizeOf?: (path: string) => number | undefined;
 }
 
 const PROBES = "worktrees:probes";
@@ -449,10 +462,10 @@ async function assess(
   });
 
   const deadline = options.gitDeadline ?? Infinity;
-  // The biggest places first: git's gate is first come, first served, so when the budget runs out
-  // what's left is what frees least.
+  // Places never checked first, then the biggest: git's gate is first come, first served, so when
+  // the budget runs out what's left has a record to show and frees least.
   const sizeOf = options.sizeOf ?? (() => 0);
-  const size = new Map(states.map((s) => [s, sizeOf(s.seen.place.path)]));
+  const size = new Map(states.map((s) => [s, sizeOf(s.seen.place.path) ?? Number.MAX_VALUE]));
   const pending = states.filter((s) => s.asksGit).sort((a, b) => size.get(b)! - size.get(a)!);
   const statuses = new Map<State, Promise<Status>>();
   const startStatus = (state: State) => {
@@ -614,7 +627,7 @@ export const worktrees = defineSource({
       threads: found.threads,
       gitDeadline: now + (end - now) / 2,
       ...(ctx.facts === undefined ? {} : { facts: ctx.facts }),
-      sizeOf: (path) => recorded(path)?.entry.bytes.frees ?? 0,
+      sizeOf: (path) => recorded(path)?.entry.bytes.frees,
     });
     const entries = [...found.seen.values()]
       .map((s, i) => ({ s, a: assessed[i]! }))

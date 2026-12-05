@@ -69,12 +69,18 @@ export function run(
   });
 }
 
-/** Runs at most `size` of the functions it's given at once. */
+/** Runs at most `size` of the functions it's given at once; `first` work goes ahead of the rest. */
 export function limiter(size = Math.min(16, availableParallelism())) {
   let active = 0;
   const waiting: (() => void)[] = [];
-  return async <T>(work: () => Promise<T>): Promise<T> => {
-    if (active >= size) await new Promise<void>((resolve) => waiting.push(resolve));
+  let ahead = 0;
+  return async <T>(work: () => Promise<T>, first = false): Promise<T> => {
+    if (active >= size)
+      await new Promise<void>((resolve) => {
+        // Behind the other `first` work, in the order it came.
+        if (first) waiting.splice(ahead++, 0, () => (ahead--, resolve()));
+        else waiting.push(resolve);
+      });
     active++;
     try {
       return await work();
