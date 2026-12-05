@@ -2,7 +2,7 @@
 // pieces. The first group downloads again on demand (`safe`); what a person installed on purpose
 // and may still use, such as an emulator image, is `ask`.
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAllowed, type Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
@@ -211,16 +211,28 @@ function androidSdk(ctx: SourceContext): Place[] {
   return places;
 }
 
-function avdCommand(root: string, name: string, path: string): Argv | undefined {
+function avdPath(root: string, name: string): string | undefined {
   try {
     const config = readFileSync(join(root, `${name}.ini`), "utf8");
-    const registered = /^path=([^\r\n]+)$/m.exec(config)?.[1];
-    if (registered && isAbsolute(registered) && resolve(registered) === path)
-      return ["env", `ANDROID_AVD_HOME=${root}`, "avdmanager", "delete", "avd", "-n", name];
+    const paths = [...config.matchAll(/^\s*path\s*=([^\r\n]*)/gm)];
+    const registered = paths[0]?.[1]?.trim();
+    if (paths.length === 1 && registered && isAbsolute(registered) && resolve(registered) !== "/")
+      return resolve(registered);
   } catch {
     // No readable AVD registration.
   }
   return undefined;
+}
+
+function avdRegistrations(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".ini"))
+      .map((entry) => basename(entry.name, ".ini"));
+  } catch {
+    // Missing or unreadable AVD home.
+    return [];
+  }
 }
 
 function androidAvds(ctx: SourceContext): Place[] {
@@ -231,12 +243,10 @@ function androidAvds(ctx: SourceContext): Place[] {
     ...(userHome === undefined ? [] : [join(userHome, "avd")]),
     join(ctx.home, ".android", "avd"),
   ];
-  return [...new Set(roots)].flatMap((root) =>
-    childDirs(root, (name) => name.endsWith(".avd")).map((dir) => {
-      const name = basename(dir, ".avd");
-      const path = join(root, dir);
-      const command = avdCommand(root, name, path);
-      return {
+  return [...new Set(roots)].flatMap((root) => {
+    const devices = new Map<string, Place>();
+    const add = (name: string, path: string, command?: Argv) =>
+      devices.set(path, {
         path,
         key: path,
         what: `Android virtual device ${name}`,
@@ -248,9 +258,24 @@ function androidAvds(ctx: SourceContext): Place[] {
             ? ["No AVD registration points here, so avdmanager can't delete it."]
             : []),
         ],
-      } satisfies Place;
-    }),
-  );
+      });
+    for (const dir of childDirs(root, (name) => name.endsWith(".avd")))
+      add(basename(dir, ".avd"), join(root, dir));
+    for (const name of avdRegistrations(root)) {
+      const path = avdPath(root, name);
+      if (path !== undefined)
+        add(name, path, [
+          "env",
+          `ANDROID_AVD_HOME=${root}`,
+          "avdmanager",
+          "delete",
+          "avd",
+          "-n",
+          name,
+        ]);
+    }
+    return [...devices.values()];
+  });
 }
 
 export function devToolSources(): Source[] {

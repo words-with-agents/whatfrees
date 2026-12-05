@@ -112,9 +112,9 @@ function ollamaModels(ctx: SourceContext): Found[] {
           shared > 0
             ? "Some of its layers are shared with other models and stay until they go too."
             : "`ollama pull` downloads it again.",
-          "`ollama rm` deletes the model on the server OLLAMA_HOST selects; it frees these bytes only if that server keeps its models here.",
+          "Inspect this local manifest and verify the server uses this store before removing the model. The scan does not verify that mapping.",
         ],
-        command: ["ollama", "rm", model.name],
+        command: ["ls", "-l", "--", model.manifest],
         lastUsed: model.mtime,
       });
     }

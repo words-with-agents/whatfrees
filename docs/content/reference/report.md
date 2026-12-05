@@ -87,7 +87,7 @@ This report has two entries, cut to fit.
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | The document's version |
 | `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
-| `totals` | `{ safe, orphan, ask }` | Bytes the `safe`, `orphan` and `ask` entries free. Counted before `--min` hides any entry |
+| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
 | `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
 | `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
 | `budget` | `{ ms, spent }` | The budget in milliseconds, `null` with `--exact`, and the time spent |
@@ -143,6 +143,7 @@ The text report hides entries that are `live`, and entries that free less than `
 | `apparent` | What it takes on disk, as `du` counts it. Always `frees + shared` |
 | `shared` | Hard-linked bytes that stay because a link outside it keeps them |
 | `precision` | How far to trust the numbers |
+| `measuredAt` | When a cached size was measured, as an ISO 8601 timestamp. Optional |
 
 ### Precision
 

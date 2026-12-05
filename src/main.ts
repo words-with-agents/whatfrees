@@ -89,10 +89,9 @@ function entryLine(entry: Entry): string {
     entry.path !== undefined && !entry.command.includes(quote(entry.path)) ? ` ${entry.path}` : "";
   const facts = [...entry.evidence];
   const { measuredAt, precision } = entry.bytes;
-  if (measuredAt !== undefined && precision === "cached")
-    facts.push(`Size measured at ${measuredAt}`);
-  else if (measuredAt !== undefined && precision === "lower-bound")
+  if (measuredAt !== undefined && precision === "lower-bound")
     facts.push(`At least this much, read at ${measuredAt}; --exact reads all of it`);
+  else if (measuredAt !== undefined) facts.push(`Size measured at ${measuredAt}`);
   if (entry.bytes.shared > 0 && entry.bytes.precision !== "owner")
     facts.push(
       `du counts ${formatBytes(entry.bytes.apparent)}; ${formatBytes(entry.bytes.shared)} stays, hard-linked from outside`,
@@ -108,11 +107,12 @@ function entryLine(entry: Entry): string {
 function reportText(report: Report): string {
   const { safe, orphan, ask } = report.totals;
   const lines = [
-    `Frees ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
+    `Reported sizes: ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
       report.disk
         .map((d) => ` ${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}.`)
         .join(""),
   ];
+  if (safe + orphan + ask > 0) lines.push("Totals are not guaranteed disk savings.");
   if (report.partial) lines.push("Partial: some sizes are lower bounds or missing.");
   for (const s of report.skipped)
     lines.push(

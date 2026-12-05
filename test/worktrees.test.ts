@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -21,9 +22,9 @@ import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
-import { fingerprint } from "./fixture.ts";
+import { fingerprint, WHOLE_TREE } from "./fixture.ts";
 
-const base = mkdtempSync(join(tmpdir(), "whatfrees-worktrees-"));
+const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-worktrees-"));
 const home = join(base, "home");
 const root = join(home, ".t3", "worktrees");
 const repo = join(base, "repo");
@@ -216,7 +217,8 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
           path: checkout,
           verdict: "unchecked",
           evidence: expect.arrayContaining(["The budget ran out before git status answered."]),
-          bytes: { frees: cold.entries[0]!.bytes.frees, precision: "cached" },
+          cached: true,
+          bytes: { frees: cold.entries[0]!.bytes.frees, precision: WHOLE_TREE },
         },
       ]);
       expect(timedOut.partial).toBe(true);
@@ -228,7 +230,8 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
           path: checkout,
           verdict: "unchecked",
           evidence: expect.arrayContaining([expect.stringContaining("fixture status error")]),
-          bytes: { precision: "cached" },
+          cached: true,
+          bytes: { precision: WHOLE_TREE },
         },
       ]);
       expect(failed.partial).toBe(false);
@@ -540,7 +543,7 @@ describe("earlier runs", () => {
   const sized = path("sized");
   let cacheHome: string;
   let cache: Cache;
-  const entry = async () => {
+  const entry = async (target = sized) => {
     const run = await runSources([worktrees], {
       budgetMs: Infinity,
       platform: ctx().platform,
@@ -549,7 +552,7 @@ describe("earlier runs", () => {
       cache: (cache = await openCache(cacheHome)),
     });
     await cache.save();
-    return run.entries.find((e) => e.path === sized)!;
+    return run.entries.find((e) => e.path === target)!;
   };
 
   beforeEach(() => {
@@ -580,11 +583,12 @@ describe("earlier runs", () => {
   it("reuses a size while its stamp holds and measures again when it moves", async () => {
     const first = await entry();
     expect(first.verdict).toBe("safe");
-    expect(first.bytes.precision).toBe("exact");
+    expect(first.bytes.precision).toBe(WHOLE_TREE);
     const second = await entry();
+    expect(second.cached).toBe(true);
     expect(second.bytes).toEqual({
       ...first.bytes,
-      precision: "cached",
+      precision: WHOLE_TREE,
       measuredAt: expect.any(String),
     });
 
@@ -592,30 +596,50 @@ describe("earlier runs", () => {
     writeFileSync(join(sized, "more.bin"), Buffer.alloc(512 * 1024, 1));
     age(sized, 2, gitdir("sized"));
     const third = await entry();
-    expect(third.bytes.precision).toBe("exact");
+    expect(third.bytes.precision).toBe(WHOLE_TREE);
     expect(third.bytes.frees - first.bytes.frees).toBeGreaterThanOrEqual(512 * 1024);
     expect(third.verdict).toBe("unsaved");
     rmSync(join(sized, "more.bin"));
     age(sized, 3, gitdir("sized"));
   });
 
-  it("asks the remotes again after a fetch", async () => {
-    await entry();
-    expect((await entry()).verdict).toBe("safe");
+  it("asks the remotes again when a nested ref moves without a fetch", async () => {
     const remote = (await git(repo, "rev-parse", "refs/remotes/origin/sized")).trim();
-    // A fetch --prune that drops the branch rewrites FETCH_HEAD.
     await git(repo, "update-ref", "-d", "refs/remotes/origin/sized");
-    writeFileSync(join(repo, ".git", "FETCH_HEAD"), "");
+    const nested = "refs/remotes/origin/feature/topic";
+    await git(repo, "update-ref", nested, remote);
     try {
+      expect((await entry()).verdict).toBe("safe");
+      await git(repo, "update-ref", nested, `${remote}^`);
       const pruned = await entry();
       expect(pruned.verdict).toBe("unsaved");
       expect(pruned.evidence.join(" ")).toMatch(/is on no remote branch/);
-      await git(repo, "update-ref", "refs/remotes/origin/sized", remote);
-      writeFileSync(join(repo, ".git", "FETCH_HEAD"), "\n");
+      await git(repo, "update-ref", nested, remote);
       const fetched = await entry();
       expect(fetched.verdict).toBe("safe");
     } finally {
+      await git(repo, "update-ref", "-d", nested);
       await git(repo, "update-ref", "refs/remotes/origin/sized", remote);
+    }
+  });
+
+  it("asks the remotes again when a shallow fetch keeps the same tip", async () => {
+    const clone = join(base, "shallow-fetch-repo");
+    const checkout = path("shallow-fetch");
+    await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
+    const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
+    const tips = await refs();
+    await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
+    age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
+    try {
+      expect((await entry(checkout)).verdict).toBe("safe");
+      await git(clone, "fetch", "-q", "--depth=1", "origin");
+      expect(await refs()).toBe(tips);
+      expect((await entry(checkout)).verdict).toBe("unsaved");
+      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+    } finally {
+      await git(clone, "worktree", "remove", checkout);
+      rmSync(clone, { recursive: true });
     }
   });
 
@@ -650,7 +674,7 @@ describe("earlier runs", () => {
       path: database,
       verdict: "ask",
       command: `whatfrees check ${database}`,
-      bytes: { precision: "exact" },
+      bytes: { precision: WHOLE_TREE },
     });
   });
 });
@@ -675,7 +699,7 @@ describe("pnpm store", () => {
     expect(list.map((item) => [item.key, item.path, item.precision])).toEqual([
       [paths[0], join(paths[0]!, "files"), "upper-bound"],
       [paths[1], join(paths[1]!, "files"), "upper-bound"],
-      [paths[2], join(paths[2]!, "files"), "lower-bound"],
+      [paths[2], paths[2], "upper-bound"],
     ]);
     for (const [i, item] of list.entries())
       expect(item).toMatchObject({

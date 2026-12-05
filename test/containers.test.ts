@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,7 +18,7 @@ import { scan } from "../src/index.ts";
 import { parseSize } from "../src/sources/containers.ts";
 import { docker } from "../src/sources/docker.ts";
 
-const base = mkdtempSync(join(tmpdir(), "whatfrees-containers-"));
+const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-containers-"));
 const bin = join(base, "bin");
 const empty = join(base, "empty");
 const home = join(base, "home");
@@ -69,7 +70,7 @@ const dockerApi = {
   LayersSize: 900e6,
   Images: [
     { RepoTags: ["app:1"], Size: 500e6, SharedSize: 100e6, Containers: 0 },
-    { RepoTags: ["<none>:<none>"], Size: 200e6, SharedSize: 0, Containers: 0 },
+    { RepoTags: ["<none>:<none>"], Size: 300e6, SharedSize: 100e6, Containers: 0 },
     { RepoTags: ["db:1"], Size: 300e6, SharedSize: 0, Containers: 1 },
   ],
   Containers: [
@@ -189,11 +190,29 @@ describe("docker", () => {
     env({ DOCKER_HOST: ` unix://${socket} `, DOCKER_CONTEXT: "default", PATH: empty });
     const report = await scan({ only: ["docker"], cache: false });
     expect(summarize(report)).toEqual(expected(`docker --host unix://${socket}`, true));
-    expect(report.entries.every((e) => e.bytes.precision === "owner")).toBe(true);
+    for (const entry of report.entries) {
+      const image = entry.id.endsWith("-images");
+      expect(entry.bytes.precision).toBe(
+        process.platform === "darwin" && !image ? "upper-bound" : "owner",
+      );
+    }
     expect(report.entries.every((e) => e.path === undefined)).toBe(true);
     expect(report.totals.safe).toBe(200e6 + 8000);
     expect(report.totals.ask).toBe(400e6 + 3e6 + 4200 + 500);
     expect(report.entries.find((e) => e.id.endsWith("a".repeat(64)))!.what).toMatch(/anonymous/);
+  });
+
+  it("qualifies macOS VM sizes without capping image prune at its unique bytes", async () => {
+    env({ DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "default", PATH: empty });
+    const ctx = { home, env: process.env, roots: [], signal: new AbortController().signal };
+    const linux = await docker.entries({ ...ctx, platform: "linux" });
+    const mac = await docker.entries({ ...ctx, platform: "darwin" });
+    expect(mac.length).toBe(linux.length);
+    expect(mac.find((e) => e.key === "dangling-images")?.bytes?.precision).toBe("owner");
+    expect(mac.find((e) => e.key === "unused-images")?.bytes?.precision).toBe("owner");
+    expect(mac.find((e) => e.key === "build-cache")?.bytes?.precision).toBe("upper-bound");
+    expect(mac.map((e) => e.bytes?.frees)).toEqual(linux.map((e) => e.bytes?.frees));
+    expect(mac.every((e) => e.evidence?.some((line) => /VM disk/.test(line)))).toBe(true);
   });
 
   it("keeps the build cache's bytes and asks when Buildx may prune another builder", async () => {
@@ -262,6 +281,12 @@ describe("docker", () => {
     const report = await scan({ only: ["docker"], cache: false });
     expect(report.skipped).toEqual([]);
     expect(summarize(report)).toEqual(expected(`docker ${named}`, false));
+    const ctx = { home, env: process.env, roots: [], signal: new AbortController().signal };
+    const mac = await docker.entries({ ...ctx, platform: "darwin" });
+    expect(mac.find((e) => e.key === "unused-images")?.bytes).toMatchObject({
+      frees: 600e6,
+      precision: "owner",
+    });
   });
 
   it("prefers DOCKER_HOST when an explicit context is also set", async () => {

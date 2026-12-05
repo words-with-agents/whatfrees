@@ -9,10 +9,10 @@ export const CHECK_SCHEMA = "whatfrees/check@1";
 /**
  * How far to trust `bytes`: `exact` when the whole tree was read, `lower-bound` when the budget or
  * an unreadable directory cut the walk short, `upper-bound` when part of it may be shared but
- * wasn't checked, `owner` when the tool that owns it reported the size, `cached` when an earlier
- * run read the whole tree at `measuredAt`, `unmeasured` when nothing was read in time.
+ * wasn't checked, `owner` when the tool that owns it reported the size, and `unmeasured` when
+ * nothing was read in time.
  */
-export type Precision = "exact" | "lower-bound" | "upper-bound" | "owner" | "cached" | "unmeasured";
+export type Precision = "exact" | "lower-bound" | "upper-bound" | "owner" | "unmeasured";
 
 /**
  * Whether deleting is safe: `safe` to delete now, `orphan` when whatever made it is gone, `ask` the
@@ -30,7 +30,7 @@ export interface Bytes {
   shared: number;
   precision: Precision;
   /**
-   * ISO 8601 time of the earlier walk a `cached` size or reused bound comes from.
+   * ISO 8601 time of the earlier walk that supplied a cached size.
    * whatfrees walks a place again when the stamps it keeps for it change (its folder and the
    * folders in it, git index and HEAD, pnpm's `.modules.yaml`), and a folder with no git stamp
    * after a day; a change deeper inside can go unseen until then. `--exact` walks everything again.
@@ -48,6 +48,8 @@ export interface Entry {
   /** Absolute path, when it is a path. Docker images, for one, have none. */
   path?: string;
   bytes: Bytes;
+  /** The size came from the size cache. */
+  cached?: true;
   verdict: Verdict;
   /** The facts behind the verdict, one short sentence each. */
   evidence: string[];
@@ -88,7 +90,7 @@ export interface Next {
 export interface Report {
   schema: typeof REPORT_SCHEMA;
   disk: Disk[];
-  /** Bytes every `safe`, `orphan` and `ask` entry frees, counted before `--min` hides any. */
+  /** Sums of `bytes.frees` by verdict before `--min`; can mix estimates and bounds. */
   totals: { safe: number; orphan: number; ask: number };
   skipped: Skipped[];
   /** True when a source timed out or some measurements are incomplete or missing. */

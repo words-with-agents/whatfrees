@@ -2,8 +2,8 @@ import { lstatSync, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { shellCommand } from "./command.ts";
-import { createWalkPool, type WalkPool } from "./measure/index.ts";
 import type { Sized } from "./cache.ts";
+import { completePrecision, createWalkPool, type WalkPool } from "./measure/index.ts";
 import type { Bytes, Entry, Skipped } from "./schema.ts";
 import { SkipSource } from "./source.ts";
 import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sources.ts";
@@ -36,17 +36,30 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 const unmeasured: Bytes = { frees: 0, apparent: 0, shared: 0, precision: "unmeasured" };
 
-function toEntry(source: Source, found: Found, bytes: Bytes): Entry {
+function toEntry(source: Source, found: Found, measurement: Bytes): Entry {
   const key = found.key ?? found.path;
   if (key === undefined) throw new Error(`Source ${source.id} found "${found.what}" with no key.`);
+  const complete = measurement.precision === "exact" || measurement.precision === "upper-bound";
+  const bytes =
+    found.bytes === undefined && complete && found.precision !== undefined
+      ? { ...measurement, precision: found.precision }
+      : measurement;
   return {
     id: `${source.id}:${key}`,
     source: source.id,
     what: found.what,
     ...(found.path === undefined ? {} : { path: found.path }),
     bytes,
+    ...(bytes.measuredAt === undefined ? {} : { cached: true as const }),
     verdict: found.verdict,
-    evidence: found.evidence ?? [],
+    evidence: [
+      ...(found.evidence ?? []),
+      ...(found.bytes === undefined &&
+      measurement.precision === "upper-bound" &&
+      completePrecision() === "upper-bound"
+        ? ["APFS clones share blocks, so deleting it may free less than this."]
+        : []),
+    ],
     command: shellCommand(found.command),
     // The schema names it `then`; a string is never awaited as a thenable.
     // oxlint-disable-next-line unicorn/no-thenable
@@ -95,18 +108,17 @@ function matchesLeaf(bytes: Bytes, stat: Stats): boolean {
   const apparent = stat.blocks * 512;
   const shared = stat.nlink > 1 ? apparent : 0;
   return (
-    bytes.precision === "exact" &&
+    (bytes.precision === "exact" || bytes.precision === "upper-bound") &&
     bytes.apparent === apparent &&
     bytes.shared === shared &&
     bytes.frees === apparent - shared
   );
 }
 
-/** An earlier size keeps its bound, or becomes `cached` if it was exact. */
-function reused({ bytes, measuredAt }: Sized, precision?: "exact"): Bytes {
+function reused({ bytes, measuredAt }: Sized, precision = bytes.precision): Bytes {
   return {
     ...bytes,
-    precision: precision ?? (bytes.precision === "exact" ? "cached" : bytes.precision),
+    precision,
     measuredAt: new Date(measuredAt).toISOString(),
   };
 }
@@ -178,7 +190,7 @@ async function sized(
       const leaf = stat === undefined ? undefined : `leaf:${stat.mtimeMs}`;
       const hit = leaf === undefined || options.refresh ? undefined : cache.get(item.path, leaf);
       if (hit && stat && matchesLeaf(hit.bytes, stat))
-        entries.push(toEntry(source, item, reused(hit, "exact")));
+        entries.push(toEntry(source, item, reused(hit, completePrecision())));
       else walk.push({ found: item, path: item.path, stamp: leaf, last: undefined });
     }
   }
@@ -199,10 +211,15 @@ async function sized(
     // The path went away between the source listing it and the walk: nothing left to free.
     if (m.error === "ENOENT") continue;
     // A walk the deadline cut short says less than a whole earlier one; that one is kept, dated.
-    if (m.precision !== "exact" && last !== undefined && last.bytes.frees >= m.frees) {
+    if (
+      m.precision !== "exact" &&
+      m.precision !== "upper-bound" &&
+      last !== undefined &&
+      last.bytes.frees >= m.frees
+    ) {
       const evidence = [
         ...(item.evidence ?? []),
-        "It may have changed since that size was measured; the budget ran out before whatfrees measured it again.",
+        "It may have changed since that size was measured; whatfrees could not finish measuring it again.",
       ];
       entries.push(toEntry(source, { ...item, evidence }, reused(last)));
       continue;
@@ -211,7 +228,7 @@ async function sized(
       frees: m.frees,
       apparent: m.apparent,
       shared: m.shared,
-      precision: m.precision === "exact" ? (item.precision ?? m.precision) : m.precision,
+      precision: m.precision,
     };
     // A cut walk is kept too: until the stamp moves, its lower bound beats walking the tree again
     // for one more cut, and `--exact` replaces it with the whole size.

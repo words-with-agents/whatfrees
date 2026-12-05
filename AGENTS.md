@@ -12,7 +12,7 @@ whatfrees gives a coding agent the context to decide what to delete to free disk
 
 Each source lives in its own file under `src/sources/` and imports `defineSource` and its types from `src/source.ts`, never from `src/sources.ts`, which imports every source to list them. `src/sources/process.ts` runs subprocesses with a timeout and a concurrency cap, and reads every process's working directory once for the `live` checks.
 
-`src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps sizes by path under a stamp, plus what sources learned that is slow to ask again, such as git's answers. A file's stamp is its mtime with block and link counts; a tree's stamp comes from its source (folder mtimes, git index and HEAD, `.modules.yaml`), and a tree with no git stamp is walked again after a day. A reused size is precision `cached` with `measuredAt`. Liveness (process cwds, recent changes) is never cached. `--exact` walks everything again and stores the result; `--no-cache` neither reads nor writes the cache.
+`src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps sizes by path under a stamp. A file's stamp is its mtime with block and link counts; a tree's stamp comes from its source (folder mtimes, git index and HEAD, `.modules.yaml`), and a tree with no git stamp is walked again after a day. A reused size has `cached: true` and `bytes.measuredAt`. Worktree verdicts, including liveness and Git reachability, are never cached. `--exact` walks everything again and stores the result; `--no-cache` neither reads nor writes the cache.
 
 ## Rules
 
