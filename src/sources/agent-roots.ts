@@ -259,7 +259,7 @@ function readGit(path: string, kind: "worktree" | "clone"): Git | GitIssue {
 }
 
 /** mtime and size, or `-` when the path is missing. */
-export function stampOf(path: string): string {
+function stampOf(path: string): string {
   const st = lstat(path);
   return st === undefined ? "-" : `${st.mtimeMs}:${st.size}`;
 }
@@ -339,16 +339,45 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
 }
 
 /**
- * Immutable reads don't write sidecars. Leave the thread state unknown when a WAL or rollback
- * journal could contain newer state; even a read-only WAL connection can write to `-shm`.
+ * How the database can be read without writing to it or its sidecars, and what must still hold
+ * after the read for it to count. With no sidecars, nothing else has it open: an immutable read sees
+ * all of it, as long as the file itself doesn't change meanwhile. While T3 Code runs, a WAL and its
+ * `-shm` exist; `readonly_shm` maps that `-shm` read-only, so SQLite's own locks keep the read on
+ * every committed transaction and nothing is written. Any other set, such as a hot rollback
+ * journal, could only be read by writing.
  */
-function journalFreeStamp(file: string): string | undefined {
-  if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix) !== undefined))
-    return undefined;
+function readState(file: string): string | undefined {
+  const found = ["-wal", "-shm", "-journal"].filter((suffix) => lstat(file + suffix) !== undefined);
+  if (found.join() === "-wal,-shm") return "wal";
+  if (found.length > 0) return undefined;
   const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile()) return undefined;
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  return ["immutable", stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
+
+function databaseUri(file: string, state: string): URL {
+  const uri = pathToFileURL(file);
+  if (state === "wal") {
+    uri.searchParams.set("mode", "ro");
+    uri.searchParams.set("readonly_shm", "1");
+  } else uri.searchParams.set("immutable", "1");
+  return uri;
+}
+
+/** How long a read waits for T3 Code to finish a checkpoint. */
+const BUSY_MS = 2000;
+
+/** T3 Code's thread table, then the one it used before; their worktree path, from what each stores. */
+const THREAD_QUERIES = [
+  [
+    "orchestration_v2_projection_threads",
+    "select json_extract(payload_json, '$.worktreePath') as path, title, deleted_at as deletedAt, archived_at as archivedAt from orchestration_v2_projection_threads where path is not null",
+  ],
+  [
+    "projection_threads",
+    "select worktree_path as path, title, deleted_at as deletedAt, archived_at as archivedAt from projection_threads where worktree_path is not null",
+  ],
+] as const;
 
 function isOpen(thread: Thread): boolean {
   return thread.deletedAt === null && thread.archivedAt === null;
@@ -362,28 +391,37 @@ export function t3Database(home: string): string | undefined {
 export async function t3Threads(file: string): Promise<Map<string, Thread> | undefined> {
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    const stamp = journalFreeStamp(file);
-    if (stamp === undefined) return undefined;
-    const uri = pathToFileURL(file);
-    uri.searchParams.set("immutable", "1");
-    const db = new DatabaseSync(uri.href, { readOnly: true });
+    const state = readState(file);
+    if (state === undefined) return undefined;
+    const db = new DatabaseSync(databaseUri(file, state).href, {
+      readOnly: true,
+      timeout: BUSY_MS,
+    });
     const threads = new Map<string, Thread>();
     try {
+      const tables = new Set(
+        db
+          .prepare("select name from sqlite_schema where type = 'table'")
+          .all()
+          .map((row) => row.name),
+      );
+      const query = THREAD_QUERIES.find(([table]) => tables.has(table))?.[1];
+      if (query === undefined) return undefined;
       // SAFETY: the select names these columns, and T3 Code declares title as not null.
-      const rows = db
-        .prepare(
-          "select worktree_path as path, title, deleted_at as deletedAt, archived_at as archivedAt from projection_threads where worktree_path is not null",
-        )
-        .all() as unknown as ({ path: string } & Thread)[];
+      const rows = db.prepare(query).all() as unknown as ({ path: string } & Thread)[];
+      // Threads share worktrees, so each path is resolved once.
+      const keys = new Map<string, string>();
       for (const { path, ...thread } of rows) {
-        const key = physicalPath(path) ?? resolve(path);
+        let key = keys.get(path);
+        if (key === undefined) keys.set(path, (key = physicalPath(path) ?? resolve(path)));
         const previous = threads.get(key);
         if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
       }
     } finally {
       db.close();
     }
-    return journalFreeStamp(file) === stamp ? threads : undefined;
+    // T3 Code started, stopped or wrote during an immutable read, which may have missed it.
+    return readState(file) === state ? threads : undefined;
   } catch {
     // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
     return undefined;

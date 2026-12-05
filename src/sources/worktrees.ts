@@ -275,6 +275,18 @@ async function markUnpushed(
   }
 }
 
+/** Folders an install or a build writes again, so losing them loses nothing. */
+const BUILD_OUTPUT = new Set(["node_modules", "dist", ".nuxt", ".output", ".turbo"]);
+
+/**
+ * Whether an ignored `git status` record is a whole build output folder. git prints an ignored
+ * folder once, with a trailing slash, when the folder itself matches an ignore rule.
+ */
+function isBuildOutput(record: string): boolean {
+  const path = record.slice(3);
+  return path.endsWith("/") && BUILD_OUTPUT.has(basename(path));
+}
+
 /** What a fresh `git status` and the checkout's index say. */
 interface Status {
   verdict?: Verdict;
@@ -304,11 +316,14 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
     const records = out.split("\0").filter((line) => /^.. /.test(line));
     const ignored = records.filter((line) => line.startsWith("!! "));
     const changed = records.filter((line) => !line.startsWith("!! "));
+    const rebuilt = ignored.filter(isBuildOutput);
+    const kept = ignored.filter((line) => !isBuildOutput(line));
     if (changed.length > 0) result.verdict = "unsaved";
-    else if (ignored.length > 0) result.verdict = "ask";
+    else if (kept.length > 0) result.verdict = "ask";
     for (const [label, items] of [
       ["changed or untracked", changed],
-      ["ignored", ignored],
+      ["ignored", kept],
+      ["ignored build output folders, which an install or build makes again", rebuilt],
     ] as const) {
       if (items.length === 0) continue;
       const shown = items
@@ -459,7 +474,8 @@ async function assess(
     } else if (isT3(place) && threads === undefined) {
       evidence.push("Its T3 Code thread state couldn't be verified.");
       if (verdict === undefined || verdict === "orphan") verdict = "ask";
-    }
+    } else if (isT3(place) && place.kind !== "leftover" && verdict !== "live")
+      evidence.push("No T3 Code thread names it, so git alone decides.");
     if (verdict === undefined && git?.locked) {
       verdict = "ask";
       evidence.push("git has it locked, so someone asked to keep it.");

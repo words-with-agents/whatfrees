@@ -24,7 +24,7 @@ The `worktrees` source looks in the folders where coding agents keep checkouts.
 
 Under each folder, a git checkout is judged with git. A folder that holds checkouts, such as `<bucket>/<repo>`, is listed by its children. Anything else is a leftover: a folder that isn't a checkout is `ask`, and a regular file in an agent's folder is `orphan` after 30 days without a change.
 
-For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread database in read-only, immutable mode. An open thread makes the checkout `ask`. So does a database it can't read safely. A deleted or archived thread adds a line of evidence and changes nothing else.
+For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread database, read-only. While T3 Code runs, it reads the write-ahead log too, without writing to the database or its `-wal` and `-shm` files, so it sees every committed thread. An open thread makes the checkout `ask`. So does a database it can't read safely. A deleted or archived thread adds a line of evidence and changes nothing else, and a checkout no thread names is judged by git alone.
 
 ## pnpm stores
 
