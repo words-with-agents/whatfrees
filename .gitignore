@@ -4,3 +4,5 @@ dist
 .DS_Store
 .cache
 .dist-test-*
+.nuxt
+.vite-doctor

@@ -49,16 +49,17 @@
     "provenance": true
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "vp pack",
     "lint": "vp lint",
     "fmt": "vp fmt",
     "typecheck": "tsrs --noEmit",
     "test": "vp test",
     "publint": "publint",
-    "knip": "knip && knip --production --include exports,types,files",
-    "lint:words": "glosslint check README.md",
+    "knip": "knip && knip --production --include exports,types,files --workspace .",
+    "lint:words": "glosslint check README.md docs/content",
     "check": "vp check && pnpm typecheck && pnpm lint:words",
-    "ready": "vp fmt && pnpm build && pnpm check && pnpm knip && pnpm test",
+    "check:doctor": "vite-doctor . --strict --max-warnings 0 --config doctor.config.json --baseline doctor-baseline.json --new-only",
+    "ready": "vp fmt && pnpm build && pnpm check && pnpm check:doctor && pnpm knip && pnpm test",
     "prepare": "vp config"
   },
   "dependencies": {
@@ -69,9 +70,9 @@
     "glosslint": "catalog:",
     "knip": "catalog:",
     "publint": "catalog:",
-    "tsdown": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
+    "vite-doctor": "catalog:",
     "vite-plus": "catalog:"
   },
   "engines": {

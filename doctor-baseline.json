@@ -1,0 +1,132 @@
+{
+  "version": 2,
+  "fingerprintScheme": 5,
+  "doctorVersion": "0.3.3",
+  "diagnostics": [
+    {
+      "ruleId": "design-system/no-unknown-classes",
+      "file": "docs/app/components/content/WhatfreesHero.vue",
+      "fingerprint": "bd127d10c5a6ff5d3e68961ee7c4673a9c2220c9e9a15ba78fe9f04a4f66ec92"
+    },
+    {
+      "ruleId": "design-system/no-unknown-classes",
+      "file": "docs/app/components/content/WhatfreesHero.vue",
+      "fingerprint": "d75e207e74c42b0f67384bfee96ee853c21552f336683d5c871421f5d6083ac0"
+    },
+    {
+      "ruleId": "design-system/no-unknown-classes",
+      "file": "docs/app/components/content/WhatfreesHero.vue",
+      "fingerprint": "e7e483dc257273b9370c2f1378eefad5bcae214b6c0524cba2b4acbacea089d3"
+    },
+    {
+      "ruleId": "design-system/prefer-project-component",
+      "file": "docs/app/components/content/WhatfreesHero.vue",
+      "fingerprint": "9595da3694cf0c82d77b2419d5f91d4b2224cfe7ad64c900ebf1e31eb13d0aae"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
+      "file": "src/main.ts",
+      "fingerprint": "43389e14c7be1f53dffb846f4b77b47c306c6cff8c0e3017733f57220164b36c"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-inherited-key-lookup",
+      "file": "src/scan.ts",
+      "fingerprint": "8baf6fc77f47e1ffde25c2be4d4c386035035e1c068b9b327091e4adeafed76e"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
+      "file": "src/cache.ts",
+      "fingerprint": "bc72b616238d007b922dd8b1f2456c9a832e8e6e926753cca661067937f6e703"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
+      "file": "src/cli.ts",
+      "fingerprint": "d532a7ec62c7af19a497064328c7c2f33a9340bb42699bbc965d44c68078f587"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
+      "file": "src/main.ts",
+      "fingerprint": "322fc4bb5cc817c477ca1de5c86dce4ef908683e1af9b8fe2397672c86785fa8"
+    },
+    {
+      "ruleId": "typescript/boundaries/no-unvalidated-deserialization",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "630d16fc03484b3642c240611001a24a536b7b816461fcdf7666ab6395d7bb54"
+    },
+    {
+      "ruleId": "typescript/evidence/no-chained-type-assertions",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "5f69a56d7c00e1b5c548032c856be1abbccff43f22790e6a9a1b3fe456003e11"
+    },
+    {
+      "ruleId": "typescript/performance/no-array-filter-map",
+      "file": "src/source-runner.ts",
+      "fingerprint": "e31988e45617fe03eccd3f3342de483588c48859a0c71af3718bc42d21cbfbc2"
+    },
+    {
+      "ruleId": "typescript/performance/no-array-filter-map",
+      "file": "src/sources/pnpm-store.ts",
+      "fingerprint": "c3021ba763977678a09cc758e388a579483fd92fac1ea048d5295fe7a944a816"
+    },
+    {
+      "ruleId": "typescript/performance/no-array-filter-map",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "81d4d554e8ae32009bd47a80e44d0338dbcacdd10a28127845c4cf31acaee8f1"
+    },
+    {
+      "ruleId": "typescript/performance/no-array-filter-map",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "9cf2512807d0889b1516d6a33aa9e554e91ff9a4a1f28cfcabe2408f8f319d52"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/cache.ts",
+      "fingerprint": "e2333dc35d78ab927afbbe8c7082b21d552fc1da74dc82b14fb41d92820153a9"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/cli.ts",
+      "fingerprint": "da2e35ee3d6b1ca6fe54df2e7d734dda71b0d950751fe2f3255b8e5158f6388f"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/main.ts",
+      "fingerprint": "39962ce8afe663b07f6a642c42ecdc015a39d0d000b561eda374d4f357bb9426"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/measure/index.ts",
+      "fingerprint": "4f23a5113b36e035649ec1c12ad94f7b08287e66667c3a54153c8350bd46ff65"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/measure/walk.ts",
+      "fingerprint": "4677acd6a37001347d9e400b497431c51fdc80d591403b570832ad9c0a8ca396"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/scan.ts",
+      "fingerprint": "f161620d039c7924c54e3117c28dfe451bfe9e900dd23f455d1eaa3de598fb0b"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "120da022be5787a61c9d0833d97e5872558775c0262f9493cc6da09679642b90"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "7a7c670d1f5f1edb64c981b98af29c4a42a8dc33c3ba00d1862937f4857be215"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "c02601a0b5ab859998b64a18f7d06e765677958d0f04c2e78342039cdf383306"
+    },
+    {
+      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
+      "file": "src/sources/worktrees.ts",
+      "fingerprint": "c6e1177246d2882e236c683e97a43df551db481bcf140bdcb2174955bfaef3e5"
+    }
+  ]
+}

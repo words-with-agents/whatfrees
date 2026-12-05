@@ -45,6 +45,8 @@ jobs:
           retention-days: 7
       - name: Check
         run: pnpm check
+      # Vite Doctor, strict, fails on any error or warning. The docs app manifest comes from nuxt prepare, which install runs.
+      - run: pnpm check:doctor
       # Includes test/package.test.ts: the packed package holds the bin and every export loads.
       - name: Test
         run: pnpm test

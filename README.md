@@ -1,4 +1,4 @@
-<h1>whatfrees</h1>
+<h1><img src=".github/assets/banner.svg" alt="whatfrees: what deleting each thing on the disk really frees" width="100%"></h1>
 
 <!-- automd:comark-badges packages=whatfrees -->
 
@@ -13,10 +13,39 @@
 
 Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run. It deletes nothing.
 
+[Docs](https://whatfrees.loadsheet.dev) · [Installation](https://whatfrees.loadsheet.dev/guide/installation) · [Verdicts](https://whatfrees.loadsheet.dev/guide/verdicts) · [Sources](https://whatfrees.loadsheet.dev/guide/sources) · [JSON report](https://whatfrees.loadsheet.dev/reference/report) · [API](https://whatfrees.loadsheet.dev/reference/api) · [For agents](https://whatfrees.loadsheet.dev/guide/agents)
+
+## Install
+
+```sh
+npx whatfrees
+```
+
 ```sh
 npm install whatfrees
 ```
 
-Node.js 22.20 or later.
+Node.js 22.20 or later, on Linux or macOS.
 
-MIT licensed.
+## Use
+
+```sh
+whatfrees --min 10MB
+```
+
+It prints what deleting each thing frees, a verdict (`safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`) with its evidence, and a command. Run `whatfrees check --json <path>` right before deleting a worktree. Require exit code 0 and a `safe` verdict for automatic cleanup. An `orphan` may still contain unique work, so have a person inspect it and approve deletion even when the check exits with 0.
+
+```ts
+import { check, scan } from "whatfrees";
+
+const report = await scan({ min: 10 * 1024 ** 2 });
+for (const entry of report.entries) {
+  if (entry.source !== "worktrees" || entry.verdict !== "safe" || entry.path === undefined)
+    continue;
+  if ((await check(entry.path)).verdict === "safe") console.log(entry.command);
+}
+```
+
+## License
+
+MIT

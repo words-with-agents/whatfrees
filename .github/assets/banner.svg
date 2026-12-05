@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="t">
+<title id="t">whatfrees: what deleting each thing on the disk really frees</title>
+<style>
+.bg{fill:#f7f7f4}.i{fill:#1c1c1a}.a{fill:#ea580c}.m{fill:#6b6b66}
+text{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme:dark){.bg{fill:#161615}.i{fill:#ececea}.a{fill:#fb923c}.m{fill:#a3a39d}}
+</style>
+<rect class="bg" width="1280" height="320" rx="24"/>
+<g transform="translate(120 80) scale(5)">
+<path class="i" d="M29 16A13 13 0 1 1 16 3V10A6 6 0 1 0 22 16Z"/>
+<path class="a" d="M18 1A13 13 0 0 1 31 14H24A6 6 0 0 0 18 8Z"/>
+</g>
+<text class="i" x="340" y="168" font-size="88" font-weight="700">whatfrees</text>
+<text class="m" x="344" y="228" font-size="30">What deleting each thing on the disk really frees,</text>
+<text class="m" x="344" y="268" font-size="30">whether it's safe, and the command to run.</text>
+</svg>

@@ -1,6 +1,6 @@
 # whatfrees
 
-whatfrees gives a coding agent the context to decide what to delete to free disk space on a Linux or macOS machine: agent worktrees and their leftovers, package-manager caches with the bytes deleting really frees, Docker images, volumes and build cache, and other dev caches. It reads and prints; it deletes nothing.
+whatfrees gives a coding agent the context to decide what to delete to free disk space on a Linux or macOS machine: agent worktrees and their leftovers, package-manager caches with the bytes deleting really frees, Docker images, volumes and build cache, and other dev caches. It reads and prints; it deletes nothing. `docs/` is the docs site (whatfrees.loadsheet.dev), a separate Nuxt app on ViteHub Docs.
 
 ## Entries
 
@@ -14,14 +14,20 @@ Each source lives in its own file under `src/sources/` and imports `defineSource
 
 `src/scan.ts` runs the sources and builds the report, `src/command.ts` quotes every printed command and holds the allow-list of verbs, and `src/cache.ts` keeps non-directory sizes by path and mtime. The source runner checks hits against current block and link counts. Directory trees are always measured afresh, and `--exact` bypasses the cache.
 
-A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.config.ts`; `test/package.test.ts` loads every export from the build.
-
 ## Rules
 
 - whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run. The one file it writes is its own size cache. `test/package.test.ts` runs the packed bin on a fixture and fails if anything in it changes.
 - A source returns each command as words; whatfrees quotes them. A new verb goes in `ALLOWED_COMMANDS` and in `test/command.test.ts` in the same change.
 - No runtime dependency besides `readerly`; `test/package.test.ts` fails on any other `dependencies` field.
 - Exported names and signatures stay stable; a change to one is a breaking change.
+- `docs/` is a separate Nuxt app with its own style. The root lint and format skip it; its build and Vite Doctor check it.
+
+## Easy to break
+
+- The public API is the four entries in `vite.config.ts` (`pack.entry`). A new subpath needs an entry there and an `exports` entry in `package.json`; `test/package.test.ts` packs the package and loads every export from the build.
+- The docs pages (`docs/content`) quote flags, defaults, verdicts and fields from `src/`. A change to one changes those pages, and `pnpm lint:words` checks their wording.
+- `doctor-baseline.json` records the strict Vite Doctor warnings that `src/` had when the docs site landed. `pnpm check:doctor` reports only findings absent from it, so fix a recorded one and regenerate the file with `--update-baseline`, never add to it.
+- `whatfrees check` knows git checkouts and the agents' leftovers only. A path outside them is `ask`, so a page must not tell an agent to check a cache or an image.
 
 ## Quick checks
 
@@ -33,6 +39,8 @@ A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.co
 | Unused files and exports      | `pnpm knip`                                        |
 | Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts` |
 | Everything before a PR        | `pnpm ready`                                       |
+| Docs site                     | `pnpm --filter whatfrees-docs build`               |
+| Vite Doctor, strict           | `pnpm check:doctor`                                |
 
 ## Conventions
 
