@@ -48,12 +48,14 @@ describe("the allow-list", () => {
       "docker image",
       "docker volume",
       "env ANDROID_AVD_HOME=<path>",
+      "env CCACHE_DIR=<path>",
       "env GOCACHE=<path>",
       "env GOMODCACHE=<path>",
       "git -C",
       "go clean",
       "hf cache",
       "ls -l",
+      "make -C",
       "npm cache",
       "npx playwright",
       "ollama rm",
@@ -150,6 +152,10 @@ describe("the allow-list", () => {
       "env 'GOCACHE=/home/me/go cache' go clean -cache",
     );
     expect(isAllowed(["env", "GOCACHE=/", "go", "clean", "-cache"])).toBe(false);
+    expect(isAllowed(["env", "CCACHE_DIR=/home/me/.ccache", "ccache", "-C"])).toBe(true);
+    expect(isAllowed(["env", "CCACHE_DIR=.ccache", "ccache", "-C"])).toBe(false);
+    expect(isAllowed(["make", "-C", "/home/me/linux", "clean"])).toBe(true);
+    expect(isAllowed(["make", "-C", "/home/me/linux", "mrproper"])).toBe(false);
     expect(
       isAllowed(["sdkmanager", "--uninstall", "platforms;android-34", "--sdk_root=relative"]),
     ).toBe(false);

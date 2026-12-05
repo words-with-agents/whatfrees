@@ -56,6 +56,24 @@ Ollama rows show a local manifest inspection command, not a deletion command. Ve
 
 A tool's own clean command is used when it can target the measured folder, such as `npm cache clean --force --cache <root>` or `uv cache clean --cache-dir <path>`. Otherwise the command is `rm -rf -- <path>`: `safe` on the tool's default folder, and `ask` when an environment variable names the folder, since it may hold files the tool never wrote. Data that exists nowhere else, such as a virtual device or a model you pulled, is `ask`.
 
+## Build output in projects
+
+The `build-output` source looks inside your projects for what a build made and a build makes again. It never walks your home folder. It takes projects from their owners first: T3 Code's projects table, the projects in `~/.claude.json`, and the repositories behind Codex, Conductor and Cursor worktrees. Then it looks up to three levels into the folders people keep code in, such as `~/code`, `~/src`, `~/projects`, `~/dev`, `~/work`, `~/aosp`, `~/android`, `~/AndroidStudioProjects` and each `--root`, plus each git or `repo` checkout right in your home folder. It stops at each checkout it finds.
+
+| Output | How it's found | Verdict | Command |
+| --- | --- | --- | --- |
+| AOSP `out/` | `out/soong` or `out/target` | `ask`: a rebuild takes hours | `rm -rf -- <out>` |
+| Kernel `O=` folder | `.config` and the `source` link make leaves | `ask` | `rm -rf -- <folder>` |
+| Kernel built in place | `Kconfig`, `.config` and `vmlinux` or a boot image | `ask`, `upper-bound`: the size counts the sources too | `make -C <tree> clean` |
+| Gradle | `.gradle/`, and `build/`, `.cxx/` and `.externalNativeBuild/` next to each build script | `safe` | `rm -rf -- <path>` |
+| Cargo | `target/` next to `Cargo.toml` | `safe` | `rm -rf -- <path>` |
+| CMake and Emscripten builds | A folder with `CMakeCache.txt` | `safe` | `rm -rf -- <path>` |
+| Tagged caches | A folder with a `CACHEDIR.TAG` | `safe`; `ask` for a Python virtual environment | `rm -rf -- <path>` |
+
+Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. Output of a project that isn't a git checkout is `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist`, `.next` or `.nuxt` isn't reported: across 82 projects on one machine it came to 13 MB.
+
+The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
+
 ## Write your own
 
 A source is a plain object built with `defineSource`. See [the JavaScript API](/reference/api#defining-a-source).

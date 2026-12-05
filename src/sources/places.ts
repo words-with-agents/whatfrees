@@ -21,6 +21,8 @@ export interface Place {
   evidence?: string[];
   /** Unique within the source; defaults to the path. */
   key?: string;
+  /** Set when the command frees less (`upper-bound`) or more than the folder holds. */
+  precision?: Found["precision"];
 }
 
 /** `rm -rf -- <path>`, for a tool with no clean command of its own. */
@@ -103,6 +105,7 @@ function found(places: readonly Place[]): Found[] {
     }
     out.push({
       ...(place.key === undefined ? {} : { key: place.key }),
+      ...(place.precision === undefined ? {} : { precision: place.precision }),
       what: place.what,
       path: place.path,
       verdict: place.verdict,

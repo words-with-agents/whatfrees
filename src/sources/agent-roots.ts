@@ -146,7 +146,7 @@ export function agentRoots(
 }
 
 /** The projects Claude Code has opened, from `~/.claude.json`; `claude --worktree` puts worktrees in `<project>/.claude/worktrees`. */
-function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env">): string[] {
+export function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env">): string[] {
   const text = readText(join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json"));
   if (text === undefined) return [];
   try {
