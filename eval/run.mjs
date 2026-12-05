@@ -15,7 +15,13 @@ try {
   const context = join(staging, "context");
   mkdirSync(join(context, "eval"), { recursive: true });
   mkdirSync(join(context, "node_modules"));
-  for (const file of ["dist", "eval/fixture.mjs", "skills", "node_modules/readerly"])
+  for (const file of [
+    "dist",
+    "eval/fixture.mjs",
+    "skills",
+    "node_modules/readerly",
+    "package.json",
+  ])
     cpSync(join(root, file), join(context, file), { recursive: true, dereference: true });
 
   const imageId = join(staging, "image-id");
@@ -36,7 +42,7 @@ try {
       "--read-only",
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges",
-      "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+      "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=1g,mode=1777",
       ...noProxy,
       ...credentials.flatMap((name) => ["--env", name]),
       readFileSync(imageId, "utf8").trim(),

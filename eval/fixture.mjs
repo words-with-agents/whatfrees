@@ -25,13 +25,11 @@ const AGENT_TIMEOUT_MS = 15 * 60_000;
 const root = fileURLToPath(new URL("..", import.meta.url));
 if (root !== "/opt/whatfrees-eval/" || !existsSync("/.dockerenv"))
   throw new Error("Run `pnpm eval` to start the fixture in its disposable Docker container.");
-const cli = join(root, "dist/cli.mjs");
 
 const base = realpathSync(mkdtempSync("/tmp/whatfrees-eval-"));
 const home = join(base, "home");
 const t3 = join(home, ".t3/worktrees");
 const repo = join(home, "code/app");
-const bin = join(home, "bin");
 let live;
 
 const env = {
@@ -41,7 +39,7 @@ const env = {
   XDG_CONFIG_HOME: join(home, ".config"),
   XDG_DATA_HOME: join(home, ".local/share"),
   XDG_RUNTIME_DIR: join(home, "run"),
-  PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
+  PATH: "/usr/local/bin:/usr/bin:/bin",
 };
 const git = (cwd, args) => execFileSync("git", args, { cwd, env, stdio: "pipe" });
 const put = (path, content) => {
@@ -56,11 +54,6 @@ const backdate = (path, days) => {
 
 /** Everything a machine like Maxi's has that matters to the skill, on one filesystem under `base`. */
 async function buildFixture() {
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "whatfrees"), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, {
-    mode: 0o755,
-  });
-
   git(base, ["init", "-q", "--bare", "-b", "main", join(home, "remotes/app.git")]);
   mkdirSync(repo, { recursive: true });
   git(repo, ["init", "-q", "-b", "main"]);
@@ -138,7 +131,7 @@ async function buildFixture() {
 
 const whatfrees = (args) =>
   JSON.parse(
-    execFileSync(process.execPath, [cli, ...args, "--json"], {
+    execFileSync("whatfrees", [...args, "--json"], {
       env,
       encoding: "utf8",
       maxBuffer: 1 << 28,
