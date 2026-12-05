@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { exampleSource, fingerprint, makeDisk } from "./fixture.ts";
+import { emptyMachine, exampleSource, fingerprint, makeDisk } from "./fixture.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
@@ -39,7 +39,8 @@ describe("the packed package", () => {
   afterAll(() => rmSync(unpacked, { recursive: true, force: true }));
 
   it("holds the build", () => {
-    const files = readdirSync(join(unpacked, "package"), { recursive: true }).map(String);
+    // Not recursive from the root: that walks the linked node_modules.
+    const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
   });
 
@@ -48,17 +49,26 @@ describe("the packed package", () => {
     try {
       const disk = makeDisk(base);
       const cache = join(base, "cache");
+      const isolated = emptyMachine(disk.home);
+      writeFileSync(
+        join(isolated.PATH!, "podman"),
+        '#!/bin/sh\n: > "$HOME/podman-ran"\necho "[]"\n',
+        { mode: 0o755 },
+      );
+      const env = { ...isolated, XDG_CACHE_HOME: cache };
       const before = fingerprint(disk.home);
       const outside = fingerprint(disk.outside);
       const bin = join(unpacked, "package/dist/cli.mjs");
-      const env = { PATH: process.env.PATH, HOME: disk.home, XDG_CACHE_HOME: cache };
       for (const args of [
         ["--root", disk.leftovers, "--all", "--min", "0", "--exact"],
         ["--root", disk.leftovers, "--json", "--budget", "0"],
         ["check", join(disk.leftovers, "old-repro")],
         ["sources"],
       ]) {
-        const { status, stderr } = spawnSync("node", [bin, ...args], { encoding: "utf8", env });
+        const { status, stderr } = spawnSync(process.execPath, [bin, ...args], {
+          encoding: "utf8",
+          env,
+        });
         expect(status === 0 || args[0] === "check", stderr).toBe(true);
       }
 
@@ -99,7 +109,8 @@ describe("the packed package", () => {
   }, 60_000);
 
   it("holds the bin", () => {
-    const files = readdirSync(join(unpacked, "package"), { recursive: true }).map(String);
+    // Not recursive from the root: that walks the linked node_modules.
+    const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toContain("dist/cli.mjs");
     expect((pkg.bin as Record<string, string>).whatfrees).toBe("./dist/cli.mjs");
   });

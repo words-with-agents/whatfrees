@@ -2,13 +2,15 @@ import { lstatSync, type Stats } from "node:fs";
 import { shellCommand } from "./command.ts";
 import { measureWithOutcome } from "./measure/index.ts";
 import type { Bytes, Entry, Skipped } from "./schema.ts";
+import { SkipSource } from "./source.ts";
 import type { Found, RunOptions, RunResult, Source, SourceContext } from "./sources.ts";
 
 /**
  * The least time owners get to answer, even with `--budget 0`: asking git or a package manager
- * is fast, and only walking is cut to zero.
+ * is fast, and only walking is cut to zero. An owner that takes longer, such as a Docker daemon
+ * with many images, is skipped: `--budget 0` has to return in 300 ms, process start included.
  */
-const OWNER_FLOOR_MS = 300;
+const OWNER_FLOOR_MS = 150;
 
 class BudgetSpent extends Error {}
 
@@ -152,11 +154,13 @@ export async function runSourcesWithOutcome(
           skipped.push(
             error instanceof BudgetSpent
               ? { source: source.id, reason: "budget" }
-              : {
-                  source: source.id,
-                  reason: "error",
-                  message: error instanceof Error ? error.message : String(error),
-                },
+              : error instanceof SkipSource
+                ? { source: source.id, reason: error.reason, message: error.message }
+                : {
+                    source: source.id,
+                    reason: "error",
+                    message: error instanceof Error ? error.message : String(error),
+                  },
           );
           return { entries: [], timedOut: error instanceof BudgetSpent };
         }

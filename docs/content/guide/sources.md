@@ -7,7 +7,7 @@ icon: i-lucide-folder-search
 
 A source is one place that holds space. Each one has an id, the platforms it runs on, a cheap `detect` and an `entries` step. A source whose tool isn't on the machine reports nothing and raises no error.
 
-`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store --all` to include entries from both built-in sources.
+`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store,docker --all` to include entries from all three built-in sources.
 
 ## Agent worktrees
 
@@ -31,6 +31,20 @@ For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread da
 The `pnpm-store` source looks for versioned stores, such as `v10`. It checks environment variables, settings files and the usual store folders without starting pnpm.
 
 The verdict is `ask` and the size is `unmeasured`: link counts don't tell what `pnpm store prune` keeps. The entry points you to `pnpm store path`, which identifies the store your project uses without removing anything. Use `--all` to include entries whose unmeasured savings would otherwise fall below the CLI's minimum.
+
+## Docker
+
+The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
+
+| Entry | Verdict | Command |
+| --- | --- | --- |
+| Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
+| Dangling images | `safe` | `docker image prune -f` |
+| Unused images | `ask` | `docker image prune -a` |
+| Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
+| Unused volumes | `ask` | `docker volume rm <name>` |
+
+A daemon on another machine, through `tcp://`, `ssh://`, a bare `host:port` or a context that points there, is skipped with reason `remote`: its bytes aren't on this disk.
 
 ## Write your own
 

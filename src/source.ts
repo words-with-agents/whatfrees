@@ -45,6 +45,15 @@ export interface Source {
   entries(ctx: SourceContext): readonly Found[] | Promise<readonly Found[]>;
 }
 
+/** Thrown by a source that won't report here, such as a Docker daemon on another machine. */
+export class SkipSource extends Error {
+  readonly reason: "remote";
+  constructor(reason: "remote", message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 const idPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** Checks a source's shape and returns it. */

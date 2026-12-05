@@ -39,6 +39,8 @@ describe("the allow-list", () => {
     expect([...verbs].sort()).toEqual([
       "brew cleanup",
       "bun pm",
+      "docker --config",
+      "docker --host",
       "docker builder",
       "docker container",
       "docker image",
@@ -83,6 +85,18 @@ describe("the allow-list", () => {
 
   it("allows asking pnpm which store it uses", () => {
     expect(shellCommand(["pnpm", "store", "path"])).toBe("pnpm store path");
+  });
+
+  it("allows only the intended Docker commands under a pinned endpoint", () => {
+    const host = ["docker", "--host", "unix:///run/docker.sock"];
+    expect(isAllowed([...host, "image", "prune", "-a"])).toBe(true);
+    expect(isAllowed([...host, "image", "prune", "-a", "-f"])).toBe(false);
+    expect(isAllowed([...host, "builder", "prune", "-a"])).toBe(true);
+    expect(isAllowed([...host, "builder", "prune", "-a", "-f"])).toBe(true);
+    expect(isAllowed([...host, "container", "prune", "-f"])).toBe(false);
+    expect(isAllowed([...host, "system", "prune", "-a", "-f"])).toBe(false);
+    const context = ["docker", "--config", "/home/me/.docker", "--context", "desktop"];
+    expect(isAllowed([...context, "container", "prune"])).toBe(true);
   });
 
   it("refuses to print a command outside it", () => {

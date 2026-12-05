@@ -13,6 +13,14 @@ export function quote(word: string): string {
 }
 
 const prunable = ["builder", "image", "container", "volume"] as const;
+const dockerCleanup = [
+  "builder prune -a",
+  "builder prune -a -f",
+  "image prune -f",
+  "image prune -a",
+  "container prune",
+  "volume rm <name>",
+];
 
 /**
  * The commands whatfrees may print. `<path>` is an absolute, normalized path other than `/`;
@@ -40,6 +48,9 @@ export const ALLOWED_COMMANDS: readonly string[] = [
     `${tool} image rm <name>`,
     `${tool} volume rm <name>`,
   ]),
+  ...["--host <name>", "--config <path> --context <name>"].flatMap((endpoint) =>
+    dockerCleanup.map((command) => `docker ${endpoint} ${command}`),
+  ),
   "xcrun simctl delete unavailable",
   "sdkmanager --uninstall <name>",
   "ollama rm <name>",

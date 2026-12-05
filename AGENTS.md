@@ -17,6 +17,7 @@ Each source lives in its own file under `src/sources/` and imports `defineSource
 ## Rules
 
 - whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run. The one file it writes is its own size cache. `test/package.test.ts` runs the packed bin on a fixture and fails if anything in it changes.
+- Bytes are what the entry's command frees, never zeroed. When the command can't be pinned to exactly what was measured (another builder, daemon or cache root could answer it), keep the real bytes, mark the precision `upper-bound` or `lower-bound`, use verdict `ask`, and say why in the evidence. No entry is "context only".
 - A source returns each command as words; whatfrees quotes them. A new verb goes in `ALLOWED_COMMANDS` and in `test/command.test.ts` in the same change.
 - No runtime dependency besides `readerly`; `test/package.test.ts` fails on any other `dependencies` field.
 - Exported names and signatures stay stable; a change to one is a breaking change.
