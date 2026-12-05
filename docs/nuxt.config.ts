@@ -61,10 +61,10 @@ export default defineNuxtConfig({
   vitehub: {
     name: 'whatfrees-docs',
     database: host === 'cloudflare'
-      ? { driver: 'cloudflare', databaseName: 'whatfrees-docs', databaseId: process.env.WHATFREES_DOCS_D1_ID, migrateOnDeploy: true }
+      ? { driver: 'cloudflare', databaseName: 'whatfrees-docs', databaseId: 'c7996617-36de-46c0-b27e-4bf928325f2e', migrateOnDeploy: true }
       : true,
     kv: host === 'cloudflare'
-      ? { driver: 'cloudflare', namespaceName: 'whatfrees-docs', namespaceId: process.env.WHATFREES_DOCS_KV_ID }
+      ? { driver: 'cloudflare', namespaceName: 'whatfrees-docs', namespaceId: '06e5cc6297b84fecb152cf465e516786' }
       : true,
     console: true,
   },
@@ -73,6 +73,11 @@ export default defineNuxtConfig({
       wrangler: {
         routes: [{ pattern: 'whatfrees.loadsheet.dev', custom_domain: true }],
         workers_dev: false,
+        // The public key of the ViteHub Console link, so the Console's signed requests verify: app a40d99c4 is
+        // whatfrees.loadsheet.dev.
+        vars: {
+          VITEHUB_CONSOLE_KEY_CONSOLE_A40D99C4: '_0KtwJY8TMDv5TIwsIgI_DbreTiBBOgUFBFwHiWfUN0',
+        },
       },
     },
   },
