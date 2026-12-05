@@ -827,6 +827,61 @@ describe("earlier runs", () => {
     }
   });
 
+  it("reuses an earlier rev-list answer while the remote tips hold", async () => {
+    const checkout = path("pushed-behind");
+    // A pushed commit that no remote branch points at.
+    const commit = async (...parents: string[]) =>
+      (
+        await git(
+          repo,
+          "commit-tree",
+          ...parents.flatMap((p) => ["-p", p]),
+          "-m",
+          "x",
+          "HEAD^{tree}",
+        )
+      ).trim();
+    const behind = await commit("HEAD");
+    await git(repo, "update-ref", "refs/remotes/origin/ahead", await commit(behind));
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, behind);
+    age(checkout, 3, join(repo, ".git", "worktrees", "pushed-behind"));
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = mkdtempSync(join(base, "no-rev-list-"));
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor a; do [ "$a" = rev-list ] && exit 1; done\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const withoutRevList = async () => {
+      const run = await runSources([worktrees], {
+        budgetMs: Infinity,
+        platform: ctx().platform,
+        home,
+        env: { ...env, PATH: `${bin}:${env.PATH}` },
+        cache: (cache = await openCache(cacheHome)),
+      });
+      await cache.save();
+      return run.entries.find((e) => e.path === checkout)!;
+    };
+    try {
+      expect((await withoutRevList()).verdict).toBe("unchecked");
+      expect((await entry(checkout)).verdict).toBe("safe");
+      expect((await withoutRevList()).verdict).toBe("safe");
+      // A new remote tip, even one that can't reach the HEAD, means asking again.
+      const stray = (await git(repo, "commit-tree", "-m", "stray", "HEAD^{tree}")).trim();
+      await git(repo, "update-ref", "refs/remotes/origin/elsewhere", stray);
+      try {
+        expect((await withoutRevList()).verdict).toBe("unchecked");
+      } finally {
+        await git(repo, "update-ref", "-d", "refs/remotes/origin/elsewhere");
+      }
+    } finally {
+      await git(repo, "update-ref", "-d", "refs/remotes/origin/ahead");
+      await git(repo, "worktree", "remove", "--force", checkout);
+      rmSync(bin, { recursive: true });
+    }
+  });
+
   it("never reuses liveness: a process or a recent change makes a cached place live", async () => {
     await entry();
     expect((await entry()).verdict).toBe("safe");

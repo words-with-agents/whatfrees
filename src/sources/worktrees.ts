@@ -1,6 +1,7 @@
 // Agent worktrees and what agents leave next to them. Git and the agents' own records answer
 // first: a checkout is `live` when a process works in it or it changed in the last day, `unsaved`
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
+import { createHash } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import type { Verdict } from "../schema.ts";
@@ -164,8 +165,10 @@ function unlisted(error: unknown): string {
  * Marks every checkout of one repository whose work no remote has: a stash made on its branch, a
  * HEAD no remote branch reaches, or, for a clone, any local branch ahead of the remotes. One
  * `rev-list` answers for all the repository's HEADs: it prints a HEAD exactly when it is unpushed.
- * A HEAD that is a remote branch's tip needs no walk. Reachability is checked fresh because
- * shallow fetches can change the commit graph without moving any refs.
+ * A HEAD that is a remote branch's tip needs no walk. With `facts`, an earlier answer for a HEAD
+ * is reused while the remote tips, the shallow boundary and the grafts are exactly as they were:
+ * whether a commit reaches another is fixed by the commit graph, and only those change it. Replace
+ * refs could too, so the walk ignores them; a remote never sees them either.
  */
 async function markUnpushed(
   group: State[],
@@ -173,6 +176,7 @@ async function markUnpushed(
   gate: Gate,
   until: number,
   startStatus: (state: State) => void,
+  facts: Facts | undefined,
 ): Promise<void> {
   const { common, main } = group[0]!.seen.git!;
   const stashed = stashes(common);
@@ -230,14 +234,20 @@ async function markUnpushed(
       // If Git couldn't enumerate the tips, try the walk without the shortcut.
     }
   }
-  const asked = worktreeIds.filter((id) => !tips.has(id));
+  const stamp = enumerated && facts !== undefined ? reachStamp(common, tips) : undefined;
+  // SAFETY: this function is the only writer of facts under this key.
+  const known = stamp && (facts!.fact(reachKey(common), stamp) as Reach | undefined);
+  const pushedHeads = new Set(known ? known.pushed : []);
+  const unpushedHeads = new Set(known ? known.unpushed : []);
+  const answered = (id: string) => tips.has(id) || pushedHeads.has(id) || unpushedHeads.has(id);
+  const asked = worktreeIds.filter((id) => !answered(id));
   const batch =
     asked.length === 0
       ? undefined
       : git(
           main,
           enumerated
-            ? ["rev-list", "--ignore-missing", "--stdin"]
+            ? ["-c", "core.useReplaceRefs=false", "rev-list", "--ignore-missing", "--stdin"]
             : ["rev-list", "--ignore-missing", "--stdin", "--not", "--remotes"],
           ctx,
           gate,
@@ -256,22 +266,28 @@ async function markUnpushed(
         verdict === undefined &&
         seen.place.kind === "worktree" &&
         id !== undefined &&
-        tips.has(id)
+        (tips.has(id) || pushedHeads.has(id))
       )
         startStatus(state);
     }
   }
   // Why git couldn't answer for the HEADs it was asked about; the tips stand without it.
   let failed: string | undefined;
-  const unpushed = new Set<string>();
   if (batch !== undefined) {
     try {
-      const listed = await batch;
-      for (const id of listed.split("\n")) unpushed.add(id);
+      const listed = new Set((await batch).split("\n"));
+      for (const id of asked) (listed.has(id) ? unpushedHeads : pushedHeads).add(id);
     } catch (error) {
       failed = unlisted(error);
       if (ranOut(error)) for (const s of group) s.outOfTime = true;
     }
+  }
+  if (stamp !== undefined && failed === undefined) {
+    const heads = new Set(worktreeIds);
+    facts!.setFact(reachKey(common), stamp, {
+      pushed: [...pushedHeads].filter((id) => heads.has(id)).sort(),
+      unpushed: [...unpushedHeads].filter((id) => heads.has(id)).sort(),
+    } satisfies Reach);
   }
   for (const s of group) {
     const id = ids.get(s.seen.git!.head);
@@ -279,10 +295,10 @@ async function markUnpushed(
     if (id === undefined) {
       s.verdict ??= "unchecked";
       s.evidence.push("git couldn't resolve its HEAD.");
-    } else if (kind === "worktree" && failed !== undefined && !tips.has(id)) {
+    } else if (kind === "worktree" && failed !== undefined && !answered(id)) {
       s.verdict ??= "unchecked";
       s.evidence.push(failed);
-    } else if (kind === "worktree" && unpushed.has(id)) {
+    } else if (kind === "worktree" && unpushedHeads.has(id)) {
       s.verdict = "unsaved";
       s.evidence.push(
         `Its HEAD ${id.slice(0, 7)} is on no remote branch; if it was squash-merged, its pull request says so.`,
@@ -316,6 +332,25 @@ async function markUnpushed(
       }
     }
   }
+}
+
+/** Which worktree HEADs of a repository `rev-list` found on no remote branch, and which it found on one. */
+interface Reach {
+  pushed: string[];
+  unpushed: string[];
+}
+
+const reachKey = (common: string) => `worktrees:reach:${common}`;
+
+/** What reachability rests on besides the commits themselves: the remote tips, the shallow boundary and the grafts. */
+function reachStamp(common: string, tips: ReadonlySet<string>): string {
+  const file = (name: string) => {
+    const st = lstat(join(common, name));
+    return st === undefined ? "-" : `${st.ino}:${st.mtimeMs}:${st.size}`;
+  };
+  const hash = createHash("sha1");
+  for (const tip of [...tips].sort()) hash.update(tip);
+  return `${hash.digest("hex")}:${file("shallow")}:${file(join("info", "grafts"))}`;
 }
 
 /** What a fresh `git status` and the checkout's index say. */
@@ -552,7 +587,7 @@ async function assess(
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
       try {
-        await markUnpushed(group, ctx, gate, deadline, startStatus);
+        await markUnpushed(group, ctx, gate, deadline, startStatus, facts);
         for (const state of group) if (state.verdict === undefined) startStatus(state);
       } catch (error) {
         for (const state of group) {
