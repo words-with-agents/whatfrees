@@ -2,9 +2,9 @@
 // build folders) and the compiler caches behind them. Projects come from their owners first (T3
 // Code's projects, Claude Code's, the repositories behind agent worktrees), then from a shallow look
 // at the folders people keep code in; the home folder is never walked.
-import { lstat, readdir, readFile, readlink } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import type { Dirent } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
@@ -43,8 +43,6 @@ const SKIP = new Set(["node_modules", "build", "out", "target", "dist", "vendor"
 /** The share of the source's time that finding projects may take; sizing them needs the rest. */
 const DISCOVERY_SHARE = 0.4;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Children of an output folder whose mtimes count as its last change. */
-const CHILDREN = 256;
 const CACHEDIR_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
 
 type Kind =
@@ -83,7 +81,15 @@ async function stat(path: string) {
   }
 }
 
-async function text(path: string, limit = 64 * 1024): Promise<string | undefined> {
+async function physicalPath(path: string): Promise<string | undefined> {
+  try {
+    return await realpath(path);
+  } catch {
+    return undefined;
+  }
+}
+
+async function text(path: string, limit?: number): Promise<string | undefined> {
   try {
     return (await readFile(path, "utf8")).slice(0, limit);
   } catch {
@@ -211,7 +217,8 @@ async function projectRoots(ctx: SourceContext, stop: () => boolean): Promise<st
     ...agents.map((root) => agentRepositories(ctx, root.dir)),
   ]);
   const all = [...t3, ...claudeProjects({ home: ctx.home, env }), ...lists.flat()];
-  return [...new Set(all.map((path) => resolve(path)))].sort();
+  const physical = await Promise.all([...new Set(all)].map(physicalPath));
+  return [...new Set(physical.filter((path) => path !== undefined))].sort();
 }
 
 /** A kernel build's own image: `vmlinux`, or a boot image under `arch/<arch>/boot`. */
@@ -228,11 +235,25 @@ async function builtKernel(dir: string, names: ReadonlySet<string>): Promise<boo
 /** The kernel source an `O=` folder was built from, by the `source` link make leaves in it. */
 async function kernelSource(dir: string): Promise<string | undefined> {
   try {
-    return resolve(dir, await readlink(join(dir, "source")));
+    return physicalPath(resolve(dir, await readlink(join(dir, "source"))));
   } catch {
     // Not a link: not an `O=` folder.
     return undefined;
   }
+}
+
+async function separateCMakeBuild(path: string, cache: string): Promise<boolean> {
+  const source = /^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$/m.exec(cache)?.[1]?.trim();
+  if (source === undefined || !isAbsolute(source)) return false;
+  const physical = await physicalPath(source);
+  if (physical === undefined) return false;
+  const fromBuild = relative(path, physical);
+  if (fromBuild !== ".." && !fromBuild.startsWith(`..${sep}`) && !isAbsolute(fromBuild))
+    return false;
+  return (
+    (await stat(join(physical, "CMakeLists.txt"))) !== undefined &&
+    (await stat(join(path, "CMakeLists.txt"))) === undefined
+  );
 }
 
 /** Gradle modules: the root and folders up to two levels down that hold a build script. */
@@ -300,13 +321,14 @@ async function outputsOf(root: string): Promise<Output[]> {
       .map(async (c) => {
         const path = join(root, c.name);
         const cmake = await text(join(path, "CMakeCache.txt"));
-        if (cmake !== undefined)
-          add(
-            path,
-            "cmake",
-            /Emscripten/.test(cmake) ? "Emscripten CMake build" : "CMake build folder",
-          );
-        else if ((await text(join(path, "CACHEDIR.TAG"), 256))?.startsWith(CACHEDIR_TAG)) {
+        if (cmake !== undefined) {
+          if (await separateCMakeBuild(path, cmake))
+            add(
+              path,
+              "cmake",
+              /Emscripten/.test(cmake) ? "Emscripten CMake build" : "CMake build folder",
+            );
+        } else if ((await text(join(path, "CACHEDIR.TAG"), 256))?.startsWith(CACHEDIR_TAG)) {
           // uv tags the virtual environments it makes.
           if (await stat(join(path, "pyvenv.cfg"))) add(path, "venv", "Python virtual environment");
           else add(path, "cachedir", "build cache");
@@ -319,15 +341,29 @@ async function outputsOf(root: string): Promise<Output[]> {
   return out;
 }
 
-/** The latest mtime of a folder and its children: a build writes there each time it runs. */
-async function lastChange(path: string): Promise<Date | undefined> {
-  const own = await stat(path);
-  if (!own?.isDirectory()) return undefined;
-  let latest = own.mtimeMs;
-  const children = (await entriesOf(path)).slice(0, CHILDREN);
-  for (const st of await Promise.all(children.map((c) => stat(join(path, c.name)))))
-    if (st !== undefined) latest = Math.max(latest, st.mtimeMs);
-  return new Date(latest);
+/** Look for a recent write without following symlinks or assuming an incomplete walk means idle. */
+async function activity(path: string, stop: () => boolean, recent: number) {
+  let latest = -Infinity;
+  let complete = true;
+  const pending = [path];
+  while (pending.length > 0) {
+    if (stop()) {
+      complete = false;
+      break;
+    }
+    const next = pending.pop()!;
+    try {
+      const st = await lstat(next);
+      latest = Math.max(latest, st.mtimeMs);
+      if (latest > recent) break;
+      if (st.isDirectory()) {
+        for (const name of await readdir(next)) pending.push(join(next, name));
+      }
+    } catch {
+      complete = false;
+    }
+  }
+  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
 }
 
 /** Whether each kind can go without asking, and why: some take hours to build again. */
@@ -351,13 +387,18 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
   },
 };
 
-function judge(output: Output, lastUsed: Date | undefined, busy: ReadonlySet<string>): Found {
+function judge(
+  output: Output,
+  { lastUsed, complete }: Awaited<ReturnType<typeof activity>>,
+  busy: boolean,
+  recent: number,
+): Found {
   const evidence: string[] = [];
   let verdict: Found["verdict"];
-  if (busy.has(output.path)) {
+  if (busy) {
     verdict = "live";
     evidence.push("A running process works inside it.");
-  } else if (lastUsed !== undefined && Date.now() - lastUsed.getTime() < DAY_MS) {
+  } else if (lastUsed !== null && lastUsed.getTime() > recent) {
     verdict = "live";
     evidence.push("A build wrote to it in the last 24 hours.");
   } else if (output.checkout === undefined) {
@@ -366,6 +407,10 @@ function judge(output: Output, lastUsed: Date | undefined, busy: ReadonlySet<str
       "Its project isn't a git checkout, so whatfrees can't tell its sources are still there.",
     );
   } else verdict = rebuild[output.kind].verdict;
+  if (!complete && verdict !== "live") {
+    verdict = "ask";
+    evidence.push("whatfrees couldn't check the whole folder for recent writes.");
+  }
   evidence.push(rebuild[output.kind].why);
   const inTree = output.kind === "kernel-in-tree";
   if (inTree)
@@ -380,7 +425,7 @@ function judge(output: Output, lastUsed: Date | undefined, busy: ReadonlySet<str
     evidence,
     command,
     ...(inTree ? { precision: "upper-bound" as const } : {}),
-    lastUsed: lastUsed ?? null,
+    lastUsed,
   };
 }
 
@@ -409,8 +454,18 @@ const projectBuilds = defineSource({
     if (cut) ctx.reportTimeout?.();
     const seen = new Set<string>();
     const unique = outputs.filter((o) => !seen.has(o.path) && seen.add(o.path));
-    const changed = await Promise.all(unique.map((o) => lastChange(o.path)));
-    return unique.map((output, i) => judge(output, changed[i], busy));
+    const activityCutoff = start + (end - start) * ((1 + DISCOVERY_SHARE) / 2);
+    const stopActivity = () => performance.now() >= activityCutoff || ctx.signal.aborted;
+    const recent = Date.now() - DAY_MS;
+    return Promise.all(
+      unique.map(async (output) => {
+        const inUse = busy.has(output.path);
+        const changed = inUse
+          ? { lastUsed: null, complete: false }
+          : await activity(output.path, stopActivity, recent);
+        return judge(output, changed, inUse, recent);
+      }),
+    );
   },
 });
 
@@ -447,7 +502,14 @@ function ccache(ctx: SourceContext): Place[] {
   // `ccache -C` keeps the cache's folders, statistics and settings, so it frees a little less than
   // the folder holds; rm -rf frees all of it, and is the command unless the settings live there.
   if (lstatSync(join(path, "ccache.conf")) === undefined)
-    return [{ path, what: "ccache", ...removeCache(ctx, path, "CCACHE_DIR", why) }];
+    return [
+      {
+        path,
+        what: "ccache",
+        ...removeCache(ctx, path, "CCACHE_DIR", why, configured === path ? "cache_dir" : undefined),
+      },
+    ];
+  if (path.includes("$")) return [];
   return [
     {
       path,
@@ -476,30 +538,33 @@ function sccache(ctx: SourceContext): Place[] {
 /** Emscripten's cache: `EM_CACHE`, the `CACHE` its settings file names, then where emsdk and old releases keep it. */
 function emscripten(ctx: SourceContext): Place[] {
   const settings = readText(join(ctx.home, ".emscripten")) ?? "";
-  const configured = /^\s*CACHE\s*=\s*['"]([^'"]+)['"]/m.exec(settings)?.[1];
+  const cacheSetting = /^\s*CACHE\s*=\s*['"]([^'"]+)['"]/m.exec(settings)?.[1];
+  const configured =
+    cacheSetting !== undefined && isAbsolute(cacheSetting) ? resolve(cacheSetting) : undefined;
   const frozen =
     ["1", "true"].includes((ctx.env.EM_FROZEN_CACHE ?? "").toLowerCase()) ||
     /^\s*FROZEN_CACHE\s*=\s*True/m.test(settings);
   const emsdk = [...envPaths(ctx, "EMSDK"), join(ctx.home, "emsdk")];
   const paths = [
     ...envPaths(ctx, "EM_CACHE"),
-    ...(configured !== undefined && isAbsolute(configured) ? [resolve(configured)] : []),
+    ...(configured === undefined ? [] : [configured]),
     ...emsdk.map((dir) => join(dir, "upstream", "emscripten", "cache")),
     join(ctx.home, ".emscripten_cache"),
   ];
   const why =
     "emcc builds the system libraries in it again when a build needs them, which takes minutes.";
-  return paths.map((path) =>
-    frozen
-      ? {
-          path,
-          what: "Emscripten cache",
-          verdict: "ask",
-          command: removeTree(path),
-          evidence: ["FROZEN_CACHE is on, so emcc can't build this cache again."],
-        }
-      : { path, what: "Emscripten cache", ...removeCache(ctx, path, "EM_CACHE", why) },
-  );
+  return paths.map((path) => ({
+    path,
+    what: "Emscripten cache",
+    ...removeCache(
+      ctx,
+      path,
+      "EM_CACHE",
+      frozen ? "FROZEN_CACHE is on, so emcc can't build this cache again." : why,
+      configured === path ? "CACHE" : undefined,
+    ),
+    ...(frozen ? { verdict: "ask" as const } : {}),
+  }));
 }
 
 export function buildOutputSources(): Source[] {

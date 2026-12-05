@@ -32,21 +32,24 @@ export function removeTree(path: string): Argv {
 
 /**
  * `rm -rf -- <path>` for a tool's cache directory: `safe` on the tool's own default, `ask` when
- * `variable` points there, since that directory may hold files the tool never wrote.
+ * `variable` or a config setting points there, since that directory may hold other files.
  */
 export function removeCache(
   ctx: SourceContext,
   path: string,
   variable: string,
   evidence: string,
+  configuredBy?: string,
 ): Pick<Place, "verdict" | "command" | "evidence"> {
-  const named = envPaths(ctx, variable).includes(path);
+  const namedBy = envPaths(ctx, variable).includes(path) ? variable : configuredBy;
   return {
-    verdict: named ? "ask" : "safe",
+    verdict: namedBy === undefined ? "safe" : "ask",
     command: removeTree(path),
     evidence: [
       evidence,
-      ...(named ? [`${variable} names this directory; rm -rf removes everything in it.`] : []),
+      ...(namedBy === undefined
+        ? []
+        : [`${namedBy} names this directory; rm -rf removes everything in it.`]),
     ],
   };
 }

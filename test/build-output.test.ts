@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -30,7 +31,7 @@ const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
 let base: string;
 let home: string;
 beforeEach(() => {
-  base = mkdtempSync(join(volume.dir, "builds-"));
+  base = realpathSync(mkdtempSync(join(volume.dir, "builds-")));
   home = join(base, "home");
   mkdirSync(home);
 });
@@ -115,16 +116,27 @@ function projects() {
   write(join(wasm, "CMakeLists.txt"), "project(emu)\n");
   write(
     join(wasm, "build-wasm/CMakeCache.txt"),
-    "CMAKE_TOOLCHAIN_FILE:FILEPATH=/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake\n",
+    `CMAKE_TOOLCHAIN_FILE:FILEPATH=/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake\nCMAKE_HOME_DIRECTORY:INTERNAL=${wasm}\n`,
   );
   put(join(wasm, "build-wasm/emu.wasm"));
   return { aosp, linux, inTree, app, crate, wasm };
 }
 
-async function scan(ids: string[], env: Record<string, string> = {}): Promise<Entry[]> {
+async function scan(
+  ids: string[],
+  env: Record<string, string> = {},
+  roots: string[] = [],
+): Promise<Entry[]> {
   const report = await runSources(
     sources.filter((s) => ids.includes(s.id)),
-    { budgetMs: Infinity, platform, home, env: { PATH: process.env.PATH, ...env }, workers: 0 },
+    {
+      budgetMs: Infinity,
+      platform,
+      home,
+      env: { PATH: process.env.PATH, ...env },
+      roots,
+      workers: 0,
+    },
   );
   expect(report.skipped).toEqual([]);
   return report.entries;
@@ -170,8 +182,10 @@ describe("build-output", () => {
 
   it("calls output live when a build wrote to it today or a process works inside it", async () => {
     const p = projects();
+    const artifact = join(p.crate, "target/debug/deps/a.rlib");
+    put(artifact);
     for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);
-    put(join(p.crate, "target/debug/fresh"));
+    put(artifact);
     const cwd = join(p.app, "app/build");
     const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
     try {
@@ -184,6 +198,49 @@ describe("build-output", () => {
       );
       expect(byPath.get(cwd)?.verdict).toBe("live");
       expect(byPath.get(join(p.app, "app/.cxx"))?.verdict).toBe("safe");
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("only offers CMake directories with a confirmed source tree outside them", async () => {
+    const repo = join(home, "code/cmake");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const native = join(repo, "native");
+    const nested = join(repo, "contains-source/src");
+    const alias = join(base, "native-alias");
+    write(join(native, "CMakeLists.txt"), "project(native)\n");
+    write(join(nested, "CMakeLists.txt"), "project(nested)\n");
+    symlinkSync(native, alias);
+    write(join(native, "CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${alias}\n`);
+    write(
+      join(repo, "contains-source/CMakeCache.txt"),
+      `CMAKE_HOME_DIRECTORY:INTERNAL=${nested}\n`,
+    );
+    write(join(repo, "build/CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
+    write(join(repo, "unverified/CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Debug\n");
+    age(repo);
+    expect(await scan(["build-output"])).toMatchObject([
+      { path: join(repo, "build"), verdict: "safe" },
+    ]);
+  });
+
+  it("matches a running process and deduplicates output reached through a symlinked root", async () => {
+    const projects = join(base, "projects");
+    const repo = join(projects, "crate");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, "Cargo.toml"), "[package]\n");
+    const cwd = join(repo, "target/debug");
+    put(join(cwd, "tool"));
+    age(repo);
+    const alias = join(base, "alias");
+    symlinkSync(projects, alias);
+    const child = spawn("sleep", ["30"], { cwd, stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const aliased = await scan(["build-output"], {}, [alias]);
+      expect(aliased).toMatchObject([{ path: join(repo, "target"), verdict: "live" }]);
+      expect(await scan(["build-output"], {}, [alias, projects])).toEqual(aliased);
     } finally {
       child.kill();
     }
@@ -253,18 +310,24 @@ describe("compiler caches", () => {
     put(join(home, sccache, "a/entry"));
     put(join(home, "emsdk/upstream/emscripten/cache/sysroot/lib/libc.a"));
     put(join(home, "em-cache/sysroot/lib/libc.a"));
-    expect(
-      summary(
-        await scan(["ccache", "sccache", "emscripten-cache"], { EM_CACHE: join(home, "em-cache") }),
-      ),
-    ).toEqual(
+    put(join(home, "em-configured/sysroot/lib/libc.a"));
+    write(join(home, ".emscripten"), `CACHE = '${home}/em-configured'\n`);
+    const entries = await scan(["ccache", "sccache", "emscripten-cache"], {
+      EM_CACHE: join(home, "em-cache"),
+    });
+    expect(summary(entries)).toEqual(
       [
-        ["ccache-elsewhere", "safe", "rm -rf -- ~/ccache-elsewhere"],
+        ["ccache-elsewhere", "ask", "rm -rf -- ~/ccache-elsewhere"],
         ["em-cache", "ask", "rm -rf -- ~/em-cache"],
+        ["em-configured", "ask", "rm -rf -- ~/em-configured"],
         ["emsdk/upstream/emscripten/cache", "safe", "rm -rf -- ~/emsdk/upstream/emscripten/cache"],
         [sccache, "safe", `rm -rf -- ~/${sccache}`],
       ].sort((a, b) => a[0]!.localeCompare(b[0]!)),
     );
+    for (const dir of ["ccache-elsewhere", "em-cache", "em-configured"])
+      expect(entries.find((entry) => entry.path === join(home, dir))?.evidence.join(" ")).toContain(
+        "rm -rf removes everything in it",
+      );
   });
 
   it("keeps settings that live in the ccache folder by asking for ccache -C", async () => {
@@ -277,6 +340,13 @@ describe("compiler caches", () => {
       command: `env CCACHE_DIR=${home}/.ccache ccache -C`,
       bytes: { precision: "upper-bound" },
     });
+  });
+
+  it("does not offer ccache -C when ccache could expand a literal dollar sign in its path", async () => {
+    const cache = join(home, "$CACHE/a");
+    put(join(cache, "a/b/entry"));
+    write(join(cache, "ccache.conf"), "max_size = 50G\n");
+    expect(await scan(["ccache"], { CCACHE_DIR: cache })).toEqual([]);
   });
 });
 

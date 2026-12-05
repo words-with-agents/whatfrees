@@ -67,12 +67,12 @@ The `build-output` source looks inside your projects for what a build made and a
 | Kernel built in place | `Kconfig`, `.config` and `vmlinux` or a boot image | `ask`, `upper-bound`: the size counts the sources too | `make -C <tree> clean` |
 | Gradle | `.gradle/`, and `build/`, `.cxx/` and `.externalNativeBuild/` next to each build script | `safe` | `rm -rf -- <path>` |
 | Cargo | `target/` next to `Cargo.toml` | `safe` | `rm -rf -- <path>` |
-| CMake and Emscripten builds | A folder with `CMakeCache.txt` | `safe` | `rm -rf -- <path>` |
+| CMake and Emscripten builds | A folder with `CMakeCache.txt` pointing to a source tree outside that folder | `safe` | `rm -rf -- <path>` |
 | Tagged caches | A folder with a `CACHEDIR.TAG` | `safe`; `ask` for a Python virtual environment | `rm -rf -- <path>` |
 
-Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. Output of a project that isn't a git checkout is `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist`, `.next` or `.nuxt` isn't reported: across 82 projects on one machine it came to 13 MB.
+Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. If whatfrees can't finish checking the folder for recent writes, it reports `ask` rather than `safe`. Output of a project that isn't a git checkout is also `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist`, `.next` or `.nuxt` isn't reported: across 82 projects on one machine it came to 13 MB.
 
-The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
+The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. A cache named directly by an environment variable or settings file is `ask` because `rm -rf` removes everything in that folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. whatfrees skips that entry if the path contains `$`, which ccache could expand to a different path. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
 
 ## Write your own
 
