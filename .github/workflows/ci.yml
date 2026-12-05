@@ -57,6 +57,9 @@ jobs:
       # Vite Doctor, strict, fails on any error or warning. The docs app manifest comes from nuxt prepare, which install runs.
       - if: matrix.os == 'ubuntu-latest'
         run: pnpm check:doctor
+      # Unused exports, files and binaries.
+      - if: matrix.os == 'ubuntu-latest'
+        run: pnpm knip
       # Includes test/package.test.ts: the packed package holds the bin and every export loads.
       - name: Test
         run: pnpm test

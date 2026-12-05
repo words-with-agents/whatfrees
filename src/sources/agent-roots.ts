@@ -348,7 +348,10 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
  */
 function readState(file: string): string | undefined {
   const found = ["-wal", "-shm", "-journal"].filter((suffix) => lstat(file + suffix) !== undefined);
-  if (found.join() === "-wal,-shm") return "wal";
+  if (found.join() === "-wal,-shm") {
+    // SQLite deletes the WAL when it opens an empty main file, so that read would write.
+    return lstat(file)?.size ? "wal" : undefined;
+  }
   if (found.length > 0) return undefined;
   const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile()) return undefined;

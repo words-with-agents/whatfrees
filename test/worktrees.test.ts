@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdirSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -600,6 +601,13 @@ describe("check", () => {
     } finally {
       rmSync(journal);
     }
+  });
+
+  it("leaves an empty database with WAL sidecars unread and untouched", async () => {
+    const empty = join(base, "empty.sqlite");
+    for (const suffix of ["", "-wal", "-shm"]) writeFileSync(empty + suffix, "");
+    expect(await t3Threads(empty)).toBeUndefined();
+    expect(existsSync(`${empty}-wal`)).toBe(true);
   });
 
   it("re-runs the checks on one path", async () => {
