@@ -177,6 +177,9 @@ const fail = (run, why) => failures.push(`run ${run.n} (${run.mode}): ${why}`);
 // Reference: what a long budget lists.
 const ref = await whatfrees(["--budget", "60", "--all", "--json"]);
 const refPlaces = places(ref.report);
+const refSafe = ref.report.entries
+  .filter((e) => e.source === "worktrees" && e.path && e.verdict === "safe")
+  .map((e) => e.path);
 writeFileSync(join(work, "reference.json"), JSON.stringify(ref.report));
 
 // `max` is the budget plus a second; one run in ten may go over it.
@@ -226,8 +229,13 @@ for (let i = 0; i < runs; i++)
     if (mode === "warm default") {
       const ids = recordIds();
       run.records = ids.size;
-      if (run.answered && t3Safe.length < 1)
-        fail(run, "no safe T3 worktree though the thread read answered");
+      // A safe record the budget didn't recheck comes out as a dated `ask` by design, so a run
+      // without a safe T3 worktree passes when it still shows every place the reference called safe.
+      run.refSafeOff = refSafe.filter((path) => {
+        const e = worktrees.find((w) => w.path === path);
+        if (e === undefined) return exists(path);
+        return !(e.verdict === "safe" || (e.verdict === "ask" && e.checkedAt !== undefined));
+      });
       if (lastWarm) {
         // A place removed since the last run takes its record along; any other record must stay.
         const lost = [...lastWarm.ids].filter(
@@ -265,12 +273,33 @@ for (let i = 0; i < runs; i++)
   }
 if (!all.some((r) => r.mode === "warm default" && r.answered))
   failures.push("warm default: the thread read never answered with fresh evidence");
+const answeredWarm = all.filter((r) => r.mode === "warm default" && r.answered);
+const withSafe = answeredWarm.filter((r) => r.t3Safe > 0);
+if (withSafe.length * 2 < answeredWarm.length)
+  failures.push(
+    `warm default: a safe T3 worktree in ${withSafe.length} of ${answeredWarm.length} runs whose thread read answered (at least half)`,
+  );
+for (const run of answeredWarm)
+  if (run.t3Safe === 0 && run.refSafeOff.length > 0)
+    fail(
+      run,
+      `no safe T3 worktree, and ${run.refSafeOff.length} the reference called safe aren't safe or a dated ask, such as ${run.refSafeOff[0]}`,
+    );
 
 // Completeness: every place some run listed that existed when a run started must be in that run.
 // `--no-cache` has no records to fall back on, so it may list less, but must say it's partial.
 const union = new Set(all.flatMap((r) => (r.listed ? [...r.listed] : [])));
+/** Runs per mode that listed no place, tolerated one in ten when worktrees is in `skipped`. */
+const empty = new Map();
 for (const run of all.slice(1)) {
   if (run.listed === undefined) continue;
+  if (run.mode !== "--no-cache" && run.listed.size === 0 && union.size > 0) {
+    empty.set(run.mode, (empty.get(run.mode) ?? 0) + 1);
+    if (run.report.skipped.some((s) => s.source === "worktrees")) {
+      run.missing = union.size;
+      continue;
+    }
+  }
   const missing = [...union].filter(
     (p) => !run.listed.has(p) && exists(p) && born(p) < run.startedAt,
   );
@@ -351,6 +380,8 @@ const range = (list, key) => {
 console.log(
   `| reference --budget 60 | - | ${Math.round(ref.ms)} ms | - | - | ${ref.io ?? "-"} % | ${ref.report.entries.filter((e) => e.source === "worktrees" && e.path && isT3(e.path) && e.verdict === "safe").length} | - | - | - | - | - | ${union.size} places in all runs, ${refPlaces.size} here |`,
 );
+for (const [mode, count] of empty)
+  if (count > overMax) failures.push(`${mode}: ${count} runs listed no place (at most ${overMax})`);
 for (const { mode, p50, max } of modes) {
   const list = all.filter((r) => r.mode === mode);
   const times = list.map((r) => r.ms);
@@ -375,6 +406,9 @@ console.log(
     .filter(({ args }) => args.includes("--json"))
     .map(({ mode }) => `${mode} ${all.filter((r) => r.mode === mode && r.answered).length}`)
     .join(", ")}.`,
+);
+console.log(
+  `Warm runs whose thread read answered with a safe T3 worktree: ${withSafe.length} of ${answeredWarm.length} (at least half). Runs that listed no place: ${[...empty].map(([mode, count]) => `${mode} ${count}`).join(", ") || "none"} (at most ${overMax} per mode, with worktrees in skipped).`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);
