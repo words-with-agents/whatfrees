@@ -354,10 +354,13 @@ const T3_READER = String.raw`
   const wal = file + '-wal';
   let dir;
   const stat = (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  const stamp = (path) => {
+  const stamp = (path, includeCtime = true) => {
     const st = stat(path);
     if (st && !st.isFile()) throw new Error('Not a regular file');
-    return st && [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+    if (!st) return;
+    const fields = [st.dev, st.ino, st.size, st.mtimeNs];
+    if (includeCtime) fields.push(st.ctimeNs);
+    return fields.join(':');
   };
   const sidecars = () => ['-wal', '-shm', '-journal'].filter((suffix) => stat(file + suffix));
   function query(uri) {
@@ -432,22 +435,23 @@ const T3_READER = String.raw`
   async function attempt(number) {
     const found = sidecars();
     if (found.includes('-journal')) return;
-    const target = found.length === 0 ? file : join(await snapshotDir(), number + '.sqlite');
-    if (target !== file) linkSync(file, target);
-    const before = stamp(target);
+    const idle = found.length === 0;
+    const target = idle ? file : join(await snapshotDir(), number + '.sqlite');
+    if (!idle) linkSync(file, target);
+    const before = stamp(target, idle);
     if (before === undefined) return;
     const walBefore = stamp(wal);
     if (found.includes('-wal') !== (walBefore !== undefined)) return;
     const uri = pathToFileURL(target);
-    if (target === file) uri.search = 'immutable=1';
+    if (idle) uri.search = 'immutable=1';
     else {
       uri.search = 'mode=ro';
       if (walBefore !== undefined) copyWal(wal, target + '-wal');
     }
     const rows = query(uri);
     // A TRUNCATE checkpoint can reset a backfilled WAL without touching the main file.
-    if (stamp(file) !== before || stamp(wal) !== walBefore || stat(file + '-journal')) return;
-    if (target === file && sidecars().length > 0) return;
+    if (stamp(file, idle) !== before || stamp(wal) !== walBefore || stat(file + '-journal')) return;
+    if (idle && sidecars().length > 0) return;
     return rows;
   }
   async function read() {

@@ -26,6 +26,7 @@ import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { t3Threads } from "../src/sources/agent-roots.ts";
+import { buildOutputSources } from "../src/sources/build-output.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 import { WHOLE_TREE } from "./fixture.ts";
 
@@ -641,6 +642,39 @@ describe("check", () => {
     },
   );
 
+  it("reads T3 threads and projects from a live WAL in the same scan", async () => {
+    const project = join(base, "t3-project");
+    const output = join(project, "target");
+    mkdirSync(output, { recursive: true });
+    writeFileSync(join(project, "Cargo.toml"), "[package]\n");
+    writeFileSync(join(output, "tool"), "output");
+    age(project, 3);
+
+    const db = new DatabaseSync(database);
+    try {
+      db.exec(`pragma wal_autocheckpoint = 0;
+        create table projection_projects (workspace_root text, deleted_at text);`);
+      db.prepare("insert into projection_projects values (?, null)").run(project);
+      await holdOpen(async () => {
+        const buildOutput = buildOutputSources().find(({ id }) => id === "build-output")!;
+        const report = await runSources([worktrees, buildOutput], {
+          ...ctx(),
+          budgetMs: Infinity,
+          workers: 0,
+        });
+        expect(report.skipped).toEqual([]);
+        expect(report.entries.find((entry) => entry.path === path("clean"))?.verdict).toBe("safe");
+        expect(
+          report.entries.find((entry) => entry.path === path("gone"))?.evidence.join(" "),
+        ).toMatch(/"Only in WAL" is still open/);
+        expect(report.entries.some((entry) => entry.path === output)).toBe(true);
+      });
+    } finally {
+      db.exec("drop table if exists projection_projects");
+      db.close();
+    }
+  });
+
   it("removes a snapshot that a killed run left behind", async () => {
     // No process has this pid: Linux caps pids at 2^22, macOS far lower.
     const deadPid = 2 ** 22 + 1;
@@ -771,7 +805,7 @@ describe("check", () => {
     }
   });
 
-  it("retries a WAL truncated after copying the first of two backfilled commits", async () => {
+  it("retries a WAL truncated after the first backfilled commit despite other snapshot links", async () => {
     const file = join(base, "checkpoint.sqlite");
     const wal = `${file}-wal`;
     const db = new DatabaseSync(file);
@@ -791,10 +825,17 @@ describe("check", () => {
         writer.close();`;
       const duringCopy = `const fs = require('node:fs');
         const readOriginal = fs.readSync;
+        const competingLink = ${JSON.stringify(`${file}.other-snapshot`)};
+        let truncated = false;
         fs.readSync = (...args) => {
           const count = readOriginal(...args);
-          if (args[4] === 32 && count === args[3]) {
-            fs.readSync = readOriginal;
+          if (args[4] === 0 && args[3] === 32) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+            fs.linkSync(${JSON.stringify(file)}, competingLink);
+            fs.unlinkSync(competingLink);
+          }
+          if (!truncated && args[4] === 32 && count === args[3]) {
+            truncated = true;
             (() => { ${checkpoint} })();
           }
           return count;
