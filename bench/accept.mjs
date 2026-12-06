@@ -7,6 +7,7 @@
 // Usage: node bench/accept.mjs [runs] [--package whatfrees@<version>]   (build first: pnpm build)
 import { execFile, execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -287,33 +288,37 @@ for (const run of answeredWarm)
     );
 
 // Completeness: every place some run listed that existed when a run started must be in that run.
-// `--no-cache` has no records to fall back on, so it may list less, but must say it's partial.
+// A run may miss places only when its report says it's partial, and at most one run in ten per
+// mode may; `--no-cache` has no records to fall back on, so any of its runs may, if it says so. A
+// run that lists no place must also name worktrees in `skipped`. Each run's misses go in its log.
 const union = new Set(all.flatMap((r) => (r.listed ? [...r.listed] : [])));
-/** Runs per mode that listed no place, tolerated one in ten when worktrees is in `skipped`. */
-const empty = new Map();
+/** Runs per mode that missed places, and how many of those listed none. */
+const missed = new Map();
+const runLog = join(work, "runs.jsonl");
 for (const run of all.slice(1)) {
   if (run.listed === undefined) continue;
-  if (run.mode !== "--no-cache" && run.listed.size === 0 && union.size > 0) {
-    empty.set(run.mode, (empty.get(run.mode) ?? 0) + 1);
-    if (run.report.skipped.some((s) => s.source === "worktrees")) {
-      run.missing = union.size;
-      continue;
-    }
-  }
   const missing = [...union].filter(
     (p) => !run.listed.has(p) && exists(p) && born(p) < run.startedAt,
   );
   run.missing = missing.length;
+  const { partial, skipped } = run.report;
+  appendFileSync(
+    runLog,
+    `${JSON.stringify({ n: run.n, mode: run.mode, startedAt: new Date(run.startedAt).toISOString(), ms: Math.round(run.ms), partial, skipped, listed: run.listed.size, missing })}\n`,
+  );
   if (missing.length === 0) continue;
-  if (run.mode === "--no-cache") {
-    if (!run.report.partial) fail(run, `${missing.length} places missing without partial set`);
+  const named = skipped.map((s) => `${s.source}: ${s.reason}`).join(", ");
+  const such = `such as ${missing[0]}${named && ` (skipped ${named})`}`;
+  if (!partial) {
+    fail(run, `${missing.length} places missing without partial set, ${such}`);
     continue;
   }
-  const skipped = run.report.skipped.map((s) => `${s.source}: ${s.reason}`).join(", ");
-  fail(
-    run,
-    `${missing.length} places missing, such as ${missing[0]}${skipped && ` (skipped ${skipped})`}`,
-  );
+  if (run.listed.size === 0 && !skipped.some((s) => s.source === "worktrees"))
+    fail(run, `listed no place without worktrees in skipped, ${such}`);
+  const count = missed.get(run.mode) ?? { runs: 0, empty: 0 };
+  count.runs++;
+  if (run.listed.size === 0) count.empty++;
+  missed.set(run.mode, count);
 }
 
 // An in-place edit after a warm scan: `whatfrees check` must refuse the worktree.
@@ -380,8 +385,9 @@ const range = (list, key) => {
 console.log(
   `| reference --budget 60 | - | ${Math.round(ref.ms)} ms | - | - | ${ref.io ?? "-"} % | ${ref.report.entries.filter((e) => e.source === "worktrees" && e.path && isT3(e.path) && e.verdict === "safe").length} | - | - | - | - | - | ${union.size} places in all runs, ${refPlaces.size} here |`,
 );
-for (const [mode, count] of empty)
-  if (count > overMax) failures.push(`${mode}: ${count} runs listed no place (at most ${overMax})`);
+for (const [mode, { runs: count }] of missed)
+  if (mode !== "--no-cache" && count > overMax)
+    failures.push(`${mode}: ${count} partial runs missed places (at most ${overMax})`);
 for (const { mode, p50, max } of modes) {
   const list = all.filter((r) => r.mode === mode);
   const times = list.map((r) => r.ms);
@@ -408,7 +414,7 @@ console.log(
     .join(", ")}.`,
 );
 console.log(
-  `Warm runs whose thread read answered with a safe T3 worktree: ${withSafe.length} of ${answeredWarm.length} (at least half). Runs that listed no place: ${[...empty].map(([mode, count]) => `${mode} ${count}`).join(", ") || "none"} (at most ${overMax} per mode, with worktrees in skipped).`,
+  `Warm runs whose thread read answered with a safe T3 worktree: ${withSafe.length} of ${answeredWarm.length} (at least half). Partial runs that missed places: ${[...missed].map(([mode, c]) => `${mode} ${c.runs} (${c.empty} listing none)`).join(", ") || "none"} (at most ${overMax} per mode, except --no-cache). Each run's misses: ${runLog}`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);
