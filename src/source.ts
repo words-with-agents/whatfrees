@@ -9,6 +9,8 @@ export type Platform = "linux" | "darwin";
 export interface Facts {
   fact(key: string, stamp: string): unknown;
   setFact(key: string, stamp: string, value: unknown): void;
+  /** Update a stored value without using its earlier value in the report, including on `--exact`. */
+  updateFact?(key: string, stamp: string, update: (previous: unknown) => unknown): void;
   /** The last value stored under `key`, whatever its stamp: what to show when there's no time to ask again. */
   lastFact(key: string): unknown;
 }
@@ -40,6 +42,8 @@ export interface SourceContext {
   deadline?: number;
   /** Marks the report partial when the source returns after running out of budget. */
   reportTimeout?: () => void;
+  /** Overrides the replay scope when pruning absent records after a complete run. */
+  setPruningScope?: (scope: (entry: Entry) => boolean) => void;
   /** Undefined with the cache off: `--no-cache` and `--exact` ask everything again. */
   facts?: Facts;
   /** Undefined with the cache off, as `facts` is. */

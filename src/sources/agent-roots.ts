@@ -83,6 +83,8 @@ export interface Discovery {
    * with the roots those checkouts are under.
    */
   claude: ClaudeFolders;
+  /** Claude Code folders confirmed absent or listed without errors this run. */
+  claudeChecked: Set<string>;
   /** The earlier probes still valid and the new ones, to keep for the next run. */
   probes: Probes;
   /** What each folder listed held this run, to keep for the next run. */
@@ -125,6 +127,7 @@ type Message =
   | { type: "seen"; seen: Seen[] }
   /** A checkout under `root` belongs to the repository Claude Code's folder `dir` is in. */
   | { type: "claude"; dir: string; root: string }
+  | { type: "claude-checked"; dir: string }
   /** A reading thread finished what it was sent and wants more. */
   | { type: "idle" }
   | { type: "done" };
@@ -242,11 +245,12 @@ interface ProbeLog {
   listed: Listing;
 }
 
-function entries(dir: string) {
+function entries(dir: string, onError?: () => void) {
   try {
     return readdirSync(dir, { withFileTypes: true });
   } catch {
     // Missing, a file, or not ours to read: nothing in it to list.
+    onError?.();
     return [];
   }
 }
@@ -265,9 +269,15 @@ function probed(path: string, mtimeMs: number, log: ProbeLog | undefined): boole
  * Code's `<project>/<worktree>`, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
  * do, so its children are listed instead.
  */
-function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Generator<Place> {
+function* listRoot(
+  root: Root,
+  dir = root.dir,
+  depth = 0,
+  probes?: ProbeLog,
+  onError?: () => void,
+): Generator<Place> {
   const known = probes && Object.hasOwn(probes.known, dir) ? probes.known[dir] : undefined;
-  for (const dirent of entries(dir)) {
+  for (const dirent of entries(dir, onError)) {
     const path = join(dir, dirent.name);
     // A kind listed before stands only while the entry is still that type of file, so a file
     // replaced by a checkout is probed again. Folders are probed every time.
@@ -309,7 +319,7 @@ function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Ge
     if (kind === "folder" && depth === 0) {
       const st = lstat(path);
       if (st?.isDirectory() && probed(path, st.mtimeMs, probes)) {
-        yield* listRoot(root, path, depth + 1, probes);
+        yield* listRoot(root, path, depth + 1, probes, onError);
         continue;
       }
     }
@@ -759,14 +769,28 @@ function reading(send: (message: Message) => void): (order: Order) => void {
     if (git === undefined || place.root === undefined || place.agent === "Claude Code") return;
     let repo = repos.get(git.main);
     if (repo === undefined) {
-      const dir = physicalPath(join(git.main, ".claude", "worktrees"));
+      const path = join(git.main, ".claude", "worktrees");
+      let dir: string | undefined;
+      try {
+        dir = realpathSync(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT")
+          send({ type: "claude-checked", dir: path });
+      }
       repo = { dir: dir && lstat(dir)?.isDirectory() ? dir : undefined, roots: new Set() };
       repos.set(git.main, repo);
       // Two threads that met the same repository both list it; the parent keeps each place once
       // and hands it to the next idle thread.
-      const places =
-        repo.dir === undefined ? [] : [...listRoot({ dir: repo.dir, agent: "Claude Code" })];
-      if (places.length > 0) send({ type: "places", places });
+      if (repo.dir !== undefined) {
+        let failed = false;
+        const places = [
+          ...listRoot({ dir: repo.dir, agent: "Claude Code" }, repo.dir, 0, undefined, () => {
+            failed = true;
+          }),
+        ];
+        if (places.length > 0) send({ type: "places", places });
+        if (!failed) send({ type: "claude-checked", dir: repo.dir });
+      }
     }
     if (repo.dir === undefined || repo.roots.has(place.root)) return;
     repo.roots.add(place.root);
@@ -809,6 +833,7 @@ export function discover(
     complete: false,
     listed: false,
     claude: {},
+    claudeChecked: new Set(),
     probes: {},
     listing: {},
   };
@@ -905,7 +930,8 @@ export function discover(
             ? result.claude[message.dir]!
             : [];
           if (!roots.includes(message.root)) result.claude[message.dir] = [...roots, message.root];
-        } else {
+        } else if (message.type === "claude-checked") result.claudeChecked.add(message.dir);
+        else {
           finished = true;
           if (worker === lister) {
             listing = false;

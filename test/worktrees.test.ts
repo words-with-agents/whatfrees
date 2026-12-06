@@ -1204,6 +1204,49 @@ describe("earlier runs", () => {
     await git(claudeRepo, "worktree", "remove", "--force", join(rootA, "co"));
   });
 
+  it.each(["removed checkout", "unrelated exact scan"])(
+    "keeps a shared Claude Code worktree replayable after %s",
+    async (scenario) => {
+      const claudeRepo = mkdtempSync(join(base, "claude-shared-"));
+      await git(base, "clone", "-q", origin, claudeRepo);
+      const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+      const rootA = mkdtempSync(join(base, "shared-a-"));
+      const rootB = mkdtempSync(join(base, "shared-b-"));
+      const checkout = join(rootA, "co");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", join(rootB, "co"), "origin/main");
+      cache = await openCache(cacheHome);
+      const run = (roots: string[], budgetMs = Infinity, refresh = false) =>
+        runSources([worktrees], {
+          platform: ctx().platform,
+          home,
+          env,
+          roots,
+          cache,
+          budgetMs,
+          refresh,
+        });
+      const agentEntry = (result: Awaited<ReturnType<typeof run>>) =>
+        result.entries.find((entry) => entry.path === agent);
+
+      expect(agentEntry(await run([rootA, rootB]))).toBeDefined();
+      if (scenario === "removed checkout") {
+        await git(claudeRepo, "worktree", "remove", "--force", checkout);
+        expect(agentEntry(await run([rootA]))).toBeUndefined();
+        expect(agentEntry(await run([rootA], 0))).toBeUndefined();
+      } else {
+        const rootC = mkdtempSync(join(base, "shared-c-"));
+        expect(agentEntry(await run([rootC], Infinity, true))).toBeUndefined();
+      }
+      cache = await openCache(cacheHome);
+      expect(agentEntry(await run([rootB], 0))).toMatchObject({ checkedAt: expect.any(String) });
+      await git(claudeRepo, "worktree", "remove", "--force", agent);
+      expect(agentEntry(await run([rootB], Infinity, true))).toBeUndefined();
+      expect(agentEntry(await run([rootB], 0))).toBeUndefined();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "lists a repository's Claude Code worktrees as soon as a reader meets it, before discovery ends",
     async () => {

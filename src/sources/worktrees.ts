@@ -6,7 +6,7 @@ import { statSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import { by } from "../deadline.ts";
-import type { Verdict } from "../schema.ts";
+import type { Entry, Verdict } from "../schema.ts";
 import {
   ago,
   defineSource,
@@ -534,6 +534,13 @@ function claudeFolders(known: ClaudeFolders | undefined, roots: ReadonlySet<stri
   );
 }
 
+function underWorktreeRoots(roots: Iterable<string>): (entry: Entry) => boolean {
+  const dirs = [...roots].map((dir) => dir + sep);
+  return ({ id, path }) =>
+    id === "worktrees:t3-database" ||
+    (path !== undefined && dirs.some((dir) => path.startsWith(dir)));
+}
+
 /**
  * Verdicts for many places at once. Liveness and reachability are always fresh. With `facts`,
  * `git status` is reused while the checkout's folder, index and HEAD hold. That stamp misses a
@@ -715,21 +722,19 @@ export const worktrees = defineSource({
   // A run with other `--root`s shows no records of places under the earlier ones. Claude Code's
   // worktrees sit in the repositories of checkouts under the roots, so the run covers the folders
   // that discovery, in this run or an earlier one, reached through its own roots. The folders are
-  // read again on each call, so a complete run also drops records in the ones it met first.
+  // read again on each call to pick up any folders found after replay scope was first needed.
   scope(ctx) {
     const roots = agentRoots(ctx, ctx.roots).map(({ dir }) => dir);
     const own = new Set(roots);
-    let read: { fact: unknown; dirs: string[] } | undefined;
+    let read: { fact: unknown; includes: (entry: Entry) => boolean } | undefined;
     return (entry) => {
-      if (entry.id === "worktrees:t3-database") return true;
-      if (entry.path === undefined) return false;
       const fact = ctx.facts?.lastFact(CLAUDE);
       if (read === undefined || read.fact !== fact) {
         // SAFETY: this source is the only writer of facts under this key.
         const folders = claudeFolders(fact as ClaudeFolders | undefined, own);
-        read = { fact, dirs: [...roots, ...folders].map((dir) => dir + sep) };
+        read = { fact, includes: underWorktreeRoots([...roots, ...folders]) };
       }
-      return read.dirs.some((dir) => entry.path!.startsWith(dir));
+      return read.includes(entry);
     };
   },
   async entries(ctx: SourceContext): Promise<Found[]> {
@@ -748,8 +753,6 @@ export const worktrees = defineSource({
     const probes = ctx.facts?.lastFact(PROBES) as Probes | undefined;
     // SAFETY: as for PROBES.
     const listing = ctx.facts?.lastFact(LISTING) as Listing | undefined;
-    // SAFETY: as for PROBES.
-    const claude = ctx.facts?.lastFact(CLAUDE) as ClaudeFolders | undefined;
     // Places no run has read go first, then the ones read longest ago, so each run reads others.
     const rank = (path: string) => ctx.records?.last(path)?.checkedAt.getTime() ?? 0;
     const [found, busy] = await Promise.all([
@@ -774,12 +777,24 @@ export const worktrees = defineSource({
       "1",
       found.complete ? found.listing : { ...listing, ...found.listing },
     );
-    const folders: ClaudeFolders = { ...claude };
-    for (const [dir, roots] of Object.entries(found.claude))
-      folders[dir] = [
-        ...new Set([...(Object.hasOwn(folders, dir) ? folders[dir]! : []), ...roots]),
-      ].sort();
-    ctx.facts?.setFact(CLAUDE, "1", folders);
+    const roots = agentRoots(ctx, ctx.roots).map(({ dir }) => dir);
+    ctx.setPruningScope?.(underWorktreeRoots([...roots, ...found.claudeChecked]));
+    const scanned = found.complete ? new Set(roots) : undefined;
+    const updateFolders = (previous: unknown): ClaudeFolders => {
+      const folders: ClaudeFolders = {};
+      // SAFETY: this source is the only writer of facts under this key.
+      for (const [dir, via] of Object.entries((previous as ClaudeFolders | undefined) ?? {})) {
+        const remaining = via.filter((root) => !scanned?.has(root));
+        if (remaining.length > 0) folders[dir] = remaining;
+      }
+      for (const [dir, via] of Object.entries(found.claude))
+        folders[dir] = [
+          ...new Set([...(Object.hasOwn(folders, dir) ? folders[dir]! : []), ...via]),
+        ].sort();
+      return folders;
+    };
+    if (ctx.facts?.updateFact) ctx.facts.updateFact(CLAUDE, "1", updateFolders);
+    else ctx.facts?.setFact(CLAUDE, "1", updateFolders(ctx.facts.lastFact(CLAUDE)));
     const now = performance.now();
     // What an earlier run said about a place, for one the budget doesn't reach this time; a place
     // no run could decide is recorded `unchecked`, dated.
