@@ -29,6 +29,7 @@ import {
   t3Database,
   readT3Threads,
   t3Threads,
+  type ClaudeFolders,
   type Git,
   type Place,
   type Listing,
@@ -520,6 +521,18 @@ interface AssessOptions {
 
 const PROBES = "worktrees:probes";
 const LISTING = "worktrees:listing";
+/**
+ * Claude Code's worktree folders discovery met, with the roots that led there. Kept from every
+ * run: a run that doesn't reach a repository still owes the records of its Claude Code worktrees.
+ */
+const CLAUDE = "worktrees:claude";
+
+/** The folders of `known` that checkouts under one of `roots` led to. */
+function claudeFolders(known: ClaudeFolders | undefined, roots: ReadonlySet<string>): string[] {
+  return Object.entries(known ?? {}).flatMap(([dir, via]) =>
+    via.some((root) => roots.has(root)) ? [dir] : [],
+  );
+}
 
 /**
  * Verdicts for many places at once. Liveness and reachability are always fresh. With `facts`,
@@ -700,14 +713,24 @@ export const worktrees = defineSource({
   platforms: ["linux", "darwin"],
   detect: (ctx) => ctx.roots.length > 0 || agentRoots(ctx, []).length > 0,
   // A run with other `--root`s shows no records of places under the earlier ones. Claude Code's
-  // worktrees sit in the repositories the roots hold, so every run looks for them.
+  // worktrees sit in the repositories of checkouts under the roots, so the run covers the folders
+  // that discovery, in this run or an earlier one, reached through its own roots. The folders are
+  // read again on each call, so a complete run also drops records in the ones it met first.
   scope(ctx) {
-    const dirs = agentRoots(ctx, ctx.roots).map(({ dir }) => dir + sep);
-    const claude = `${sep}.claude${sep}worktrees${sep}`;
-    return (entry) =>
-      entry.id === "worktrees:t3-database" ||
-      (entry.path !== undefined &&
-        (entry.path.includes(claude) || dirs.some((dir) => entry.path!.startsWith(dir))));
+    const roots = agentRoots(ctx, ctx.roots).map(({ dir }) => dir);
+    const own = new Set(roots);
+    let read: { fact: unknown; dirs: string[] } | undefined;
+    return (entry) => {
+      if (entry.id === "worktrees:t3-database") return true;
+      if (entry.path === undefined) return false;
+      const fact = ctx.facts?.lastFact(CLAUDE);
+      if (read === undefined || read.fact !== fact) {
+        // SAFETY: this source is the only writer of facts under this key.
+        const folders = claudeFolders(fact as ClaudeFolders | undefined, own);
+        read = { fact, dirs: [...roots, ...folders].map((dir) => dir + sep) };
+      }
+      return read.dirs.some((dir) => entry.path!.startsWith(dir));
+    };
   },
   async entries(ctx: SourceContext): Promise<Found[]> {
     const start = performance.now();
@@ -725,6 +748,8 @@ export const worktrees = defineSource({
     const probes = ctx.facts?.lastFact(PROBES) as Probes | undefined;
     // SAFETY: as for PROBES.
     const listing = ctx.facts?.lastFact(LISTING) as Listing | undefined;
+    // SAFETY: as for PROBES.
+    const claude = ctx.facts?.lastFact(CLAUDE) as ClaudeFolders | undefined;
     // Places no run has read go first, then the ones read longest ago, so each run reads others.
     const rank = (path: string) => ctx.records?.last(path)?.checkedAt.getTime() ?? 0;
     const [found, busy] = await Promise.all([
@@ -749,6 +774,12 @@ export const worktrees = defineSource({
       "1",
       found.complete ? found.listing : { ...listing, ...found.listing },
     );
+    const folders: ClaudeFolders = { ...claude };
+    for (const [dir, roots] of Object.entries(found.claude))
+      folders[dir] = [
+        ...new Set([...(Object.hasOwn(folders, dir) ? folders[dir]! : []), ...roots]),
+      ].sort();
+    ctx.facts?.setFact(CLAUDE, "1", folders);
     const now = performance.now();
     // What an earlier run said about a place, for one the budget doesn't reach this time; a place
     // no run could decide is recorded `unchecked`, dated.
