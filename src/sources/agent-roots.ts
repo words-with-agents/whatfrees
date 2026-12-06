@@ -25,6 +25,8 @@ export interface Root {
 export interface Place {
   path: string;
   agent: string;
+  /** The root it was listed under; a path `whatfrees check` is given has none. */
+  root?: string;
   /** A linked worktree (`.git` is a file), a standalone clone (`.git` is a folder), or neither. */
   kind: "worktree" | "clone" | "leftover";
   agentFile?: boolean;
@@ -76,6 +78,15 @@ export interface Discovery {
   complete: boolean;
   /** Whether the roots were listed to the end, so `places` holds every place, read or not. */
   listed: boolean;
+  /** Roots listed without errors and not known to have unreadable Claude associations. */
+  coveredRoots: Set<string>;
+  /**
+   * Claude Code's worktree folders in the repositories of the checkouts read, empty ones included,
+   * with the roots those checkouts are under.
+   */
+  claude: ClaudeFolders;
+  /** Claude Code folders confirmed absent or listed without errors this run. */
+  claudeChecked: Set<string>;
   /** The earlier probes still valid and the new ones, to keep for the next run. */
   probes: Probes;
   /** What each folder listed held this run, to keep for the next run. */
@@ -88,6 +99,9 @@ export interface Discovery {
  * a `.git` later doesn't, and `whatfrees check` probes again before a delete.
  */
 export type Probes = Record<string, [mtimeMs: number, groups: boolean]>;
+
+/** Claude Code's worktree folders by path, with the roots of the checkouts that led to them. */
+export type ClaudeFolders = Record<string, string[]>;
 
 /**
  * What a listed folder held, by name: a checkout, a folder without `.git`, a file, or something
@@ -113,9 +127,12 @@ export interface DiscoveryInput {
 type Message =
   | { type: "places"; places: Place[]; probes?: Probes; listing?: Listing }
   | { type: "seen"; seen: Seen[] }
+  /** A checkout reached a Claude Code folder, or couldn't tell whether one exists. */
+  | { type: "claude"; path: string; dir: string | undefined }
+  | { type: "claude-checked"; dir: string }
   /** A reading thread finished what it was sent and wants more. */
   | { type: "idle" }
-  | { type: "done" };
+  | { type: "done"; roots?: string[] };
 
 /** What the parent sends a reading thread: places to read, then the end of them. */
 type Order = { type: "read"; places: Place[] } | { type: "end" };
@@ -142,11 +159,12 @@ export function readText(path: string): string | undefined {
   }
 }
 
-export function list(dir: string): string[] {
+export function list(dir: string, onError?: () => void): string[] {
   try {
     return readdirSync(dir);
   } catch {
     // Missing, a file, or not ours to read: nothing in it to list.
+    onError?.();
     return [];
   }
 }
@@ -218,8 +236,8 @@ function hasGit(path: string): boolean {
   return existsSync(join(path, ".git"));
 }
 
-export function groupsCheckouts(dir: string): boolean {
-  return list(dir).some((name) => hasGit(join(dir, name)));
+export function groupsCheckouts(dir: string, onError?: () => void): boolean {
+  return list(dir, onError).some((name) => hasGit(join(dir, name)));
 }
 
 /** Earlier probes and listing to reuse, and the ones that hold this run, reused or new. */
@@ -230,21 +248,31 @@ interface ProbeLog {
   listed: Listing;
 }
 
-function entries(dir: string) {
+function entries(dir: string, onError?: () => void) {
   try {
     return readdirSync(dir, { withFileTypes: true });
   } catch {
     // Missing, a file, or not ours to read: nothing in it to list.
+    onError?.();
     return [];
   }
 }
 
 /** `groupsCheckouts`, unless an earlier probe of the folder at the same mtime answered it. */
-function probed(path: string, mtimeMs: number, log: ProbeLog | undefined): boolean {
+function probed(path: string, mtimeMs: number, log: ProbeLog | undefined, onError?: () => void) {
   const known = log?.earlier[path];
+  let failed = false;
   const probe: [number, boolean] =
-    known !== undefined && known[0] === mtimeMs ? known : [mtimeMs, groupsCheckouts(path)];
-  if (log !== undefined) log.made[path] = probe;
+    known !== undefined && known[0] === mtimeMs
+      ? known
+      : [
+          mtimeMs,
+          groupsCheckouts(path, () => {
+            failed = true;
+            onError?.();
+          }),
+        ];
+  if (log !== undefined && !failed) log.made[path] = probe;
   return probe[1];
 }
 
@@ -253,9 +281,15 @@ function probed(path: string, mtimeMs: number, log: ProbeLog | undefined): boole
  * Code's `<project>/<worktree>`, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
  * do, so its children are listed instead.
  */
-function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Generator<Place> {
+function* listRoot(
+  root: Root,
+  dir = root.dir,
+  depth = 0,
+  probes?: ProbeLog,
+  onError?: () => void,
+): Generator<Place> {
   const known = probes && Object.hasOwn(probes.known, dir) ? probes.known[dir] : undefined;
-  for (const dirent of entries(dir)) {
+  for (const dirent of entries(dir, onError)) {
     const path = join(dir, dirent.name);
     // A kind listed before stands only while the entry is still that type of file, so a file
     // replaced by a checkout is probed again. Folders are probed every time.
@@ -291,19 +325,20 @@ function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Ge
       probes.listed[dir] = names;
     }
     if (kind === "worktree" || kind === "clone") {
-      yield { path, agent: root.agent, kind };
+      yield { path, agent: root.agent, root: root.dir, kind };
       continue;
     }
     if (kind === "folder" && depth === 0) {
       const st = lstat(path);
-      if (st?.isDirectory() && probed(path, st.mtimeMs, probes)) {
-        yield* listRoot(root, path, depth + 1, probes);
+      if (st?.isDirectory() && probed(path, st.mtimeMs, probes, onError)) {
+        yield* listRoot(root, path, depth + 1, probes, onError);
         continue;
       }
     }
     yield {
       path,
       agent: root.agent,
+      root: root.dir,
       kind: "leftover",
       agentFile: kind === "file" && root.agent !== "--root",
     };
@@ -422,35 +457,6 @@ export function see(place: Place): Seen {
     isDirectory,
     sizeStamp: `checkout:${own}:${index}:${head}:${modules}`,
   };
-}
-
-/** Every place in the agents' roots, each path once, handed to `found` in batches. */
-function findPlaces(
-  input: DiscoveryInput,
-  probes: ProbeLog,
-  found: (places: Place[]) => void,
-): Place[] {
-  const seen = new Set<string>();
-  const all: Place[] = [];
-  const add = (root: Root) => {
-    const dir = physicalPath(root.dir) ?? root.dir;
-    if (seen.has(dir)) return;
-    seen.add(dir);
-    let batch: Place[] = [];
-    for (const place of listRoot({ ...root, dir }, dir, 0, probes)) {
-      if (seen.has(place.path)) continue;
-      seen.add(place.path);
-      all.push(place);
-      batch.push(place);
-      if (batch.length === BATCH) {
-        found(batch);
-        batch = [];
-      }
-    }
-    if (batch.length > 0) found(batch);
-  };
-  for (const root of agentRoots(input, input.roots)) add(root);
-  return all;
 }
 
 // SQLite opens the `-wal` read-write even for a read-only connection, so only its own logic keeps
@@ -726,43 +732,93 @@ function listing(input: DiscoveryInput, send: (message: Message) => void): void 
     known: input.listing ?? {},
     listed: {},
   };
-  findPlaces(input, log, (places) => {
+  const flush = (places: Place[]) => {
     send({ type: "places", places, probes: log.made, listing: log.listed });
     log.made = {};
     log.listed = {};
-  });
-  send({ type: "done" });
+  };
+  const listed = new Set<string>();
+  const covered: string[] = [];
+  for (const root of agentRoots(input, input.roots)) {
+    if (listed.has(root.dir)) continue;
+    listed.add(root.dir);
+    let failed = false;
+    let batch: Place[] = [];
+    for (const place of listRoot(root, root.dir, 0, log, () => {
+      failed = true;
+    })) {
+      batch.push(place);
+      if (batch.length === BATCH) {
+        flush(batch);
+        batch = [];
+      }
+    }
+    if (batch.length > 0) flush(batch);
+    if (!failed) covered.push(root.dir);
+  }
+  send({ type: "done", roots: covered });
 }
 
-/** Reads the places it's sent, checkouts first in each batch, then Claude Code's worktrees in the repositories it met. */
+function leadsToClaude(place: Place): place is Place & { root: string } {
+  return place.root !== undefined && place.agent !== "Claude Code" && place.kind !== "leftover";
+}
+
+/**
+ * Reads the places it's sent, checkouts first in each batch, and lists Claude Code's worktrees in
+ * each repository the first time it meets one, so a deadline that cuts discovery still finds them.
+ */
 function reading(send: (message: Message) => void): (order: Order) => void {
-  const repos = new Set<string>();
+  const repos = new Map<string, { dir: string | undefined; uncertain: boolean }>();
+  const meet = ({ place, git, gitIssue }: Seen) => {
+    if (!leadsToClaude(place)) return;
+    if (git === undefined) {
+      if (!gitIssue?.missingGitdir) send({ type: "claude", path: place.path, dir: undefined });
+      return;
+    }
+    let repo = repos.get(git.main);
+    if (repo === undefined) {
+      const path = join(git.main, ".claude", "worktrees");
+      let dir: string | undefined;
+      let uncertain = false;
+      try {
+        dir = realpathSync(path);
+      } catch (error) {
+        // SAFETY: realpathSync throws only Node system errors, which carry `code`.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") send({ type: "claude-checked", dir: path });
+        else uncertain = true;
+      }
+      repo = { dir: dir && lstat(dir)?.isDirectory() ? dir : undefined, uncertain };
+      repos.set(git.main, repo);
+      // Two threads that met the same repository both list it; the parent keeps each place once
+      // and hands it to the next idle thread.
+      if (repo.dir !== undefined) {
+        let failed = false;
+        const places = [
+          ...listRoot({ dir: repo.dir, agent: "Claude Code" }, repo.dir, 0, undefined, () => {
+            failed = true;
+          }),
+        ];
+        if (places.length > 0) send({ type: "places", places });
+        if (!failed) send({ type: "claude-checked", dir: repo.dir });
+      }
+    }
+    if (repo.dir !== undefined || repo.uncertain)
+      send({ type: "claude", path: place.path, dir: repo.dir });
+  };
   const read = (batch: readonly Place[]) => {
     for (let i = 0; i < batch.length; i += BATCH) {
       const seen = batch.slice(i, i + BATCH).map(see);
-      for (const s of seen) if (s.git !== undefined) repos.add(s.git.main);
       send({ type: "seen", seen });
+      for (const s of seen) meet(s);
     }
   };
   return (order) => {
-    if (order.type === "read") {
-      // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
-      read(order.places.filter((p) => p.kind !== "leftover"));
-      read(order.places.filter((p) => p.kind === "leftover"));
-      send({ type: "idle" });
-      return;
-    }
-    // Claude Code keeps worktrees inside the repository. Two threads that met the same one both
-    // list it, and the parent keeps each place once.
-    for (const repo of repos) {
-      const dir = physicalPath(join(repo, ".claude", "worktrees"));
-      if (dir === undefined || !lstat(dir)?.isDirectory()) continue;
-      const more = [...listRoot({ dir, agent: "Claude Code" })];
-      if (more.length === 0) continue;
-      send({ type: "places", places: more });
-      read(more);
-    }
-    send({ type: "done" });
+    if (order.type === "end") return send({ type: "done" });
+    // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
+    read(order.places.filter((p) => p.kind !== "leftover"));
+    read(order.places.filter((p) => p.kind === "leftover"));
+    send({ type: "idle" });
   };
 }
 
@@ -786,12 +842,27 @@ export function discover(
     seen: new Map(),
     complete: false,
     listed: false,
+    coveredRoots: new Set(),
+    claude: {},
+    claudeChecked: new Set(),
     probes: {},
     listing: {},
   };
   if (performance.now() >= deadline) return Promise.resolve(result);
   return new Promise((done, fail) => {
-    const listed = new Set<string>();
+    const listed = new Map<string, Place>();
+    const checkoutRoots = new Map<string, Set<string>>();
+    const checkoutClaude = new Map<string, string | undefined>();
+    const uncovered = new Set<string>();
+    const associate = (dir: string | undefined, root: string) => {
+      if (dir === undefined) {
+        uncovered.add(root);
+        result.coveredRoots.delete(root);
+        return;
+      }
+      const roots = Object.hasOwn(result.claude, dir) ? result.claude[dir]! : [];
+      if (!roots.includes(root)) result.claude[dir] = [...roots, root];
+    };
     const spawn = (job: Job) =>
       new Worker(new URL(import.meta.url), { workerData: { whatfreesDiscovery: job } });
     const lister = spawn({ role: "list", input });
@@ -806,12 +877,15 @@ export function discover(
     // Places listed but not yet handed out, the most wanted last so `pop` takes it.
     const queue: { place: Place; rank: number }[] = [];
     const idle = new Set(readers);
+    const ended = new Set<Worker>();
     const feed = () => {
       if (overtime || performance.now() >= deadline) return;
       for (const reader of idle) {
         if (queue.length === 0) {
-          if (listing) return;
+          // A reader still reading may yet find Claude Code's worktrees for the others to read.
+          if (listing || idle.size + ended.size < readers.length) return;
           reader.postMessage({ type: "end" } satisfies Order);
+          ended.add(reader);
         } else {
           const places = queue
             .splice(-CHUNK)
@@ -858,13 +932,24 @@ export function discover(
               ...(Object.hasOwn(result.listing, dir) ? result.listing[dir] : {}),
               ...names,
             };
-          const fresh = message.places.filter((place) => !listed.has(place.path));
-          for (const place of fresh) {
-            listed.add(place.path);
-            result.places.push(place);
+          const fresh: Place[] = [];
+          for (const place of message.places) {
+            if (!listed.has(place.path)) {
+              listed.set(place.path, place);
+              result.places.push(place);
+              fresh.push(place);
+            } else if (leadsToClaude(place) && !checkoutRoots.has(place.path)) {
+              fresh.push(place);
+            }
+            if (!leadsToClaude(place)) continue;
+            const roots = checkoutRoots.get(place.path) ?? new Set<string>();
+            checkoutRoots.set(place.path, roots);
+            roots.add(place.root);
+            if (checkoutClaude.has(place.path))
+              associate(checkoutClaude.get(place.path), place.root);
           }
-          // The lister's places wait for an idle reader; a reader reads the ones it found itself.
-          if (worker === lister && readers.length > 0 && !overtime) {
+          // Places wait for an idle reader, the Claude Code worktrees a reader found among them.
+          if (readers.length > 0 && !overtime) {
             for (const place of fresh) queue.push({ place, rank: rank(place.path) });
             queue.sort((a, b) => b.rank - a.rank);
             feed();
@@ -872,13 +957,23 @@ export function discover(
         } else if (message.type === "idle") {
           idle.add(worker);
           feed();
-        } else if (message.type === "seen")
-          for (const s of message.seen) result.seen.set(s.place.path, s);
+        } else if (message.type === "seen") {
+          for (const s of message.seen) {
+            const first = listed.get(s.place.path);
+            if (first && s.place.root === first.root && s.place.agent === first.agent)
+              result.seen.set(s.place.path, s);
+          }
+        } else if (message.type === "claude") {
+          checkoutClaude.set(message.path, message.dir);
+          for (const root of checkoutRoots.get(message.path) ?? []) associate(message.dir, root);
+        } else if (message.type === "claude-checked") result.claudeChecked.add(message.dir);
         else {
           finished = true;
           if (worker === lister) {
             listing = false;
             result.listed = true;
+            for (const root of message.roots ?? [])
+              if (!uncovered.has(root)) result.coveredRoots.add(root);
             if (result.places.length === 0) {
               result.complete = true;
               return finish();
