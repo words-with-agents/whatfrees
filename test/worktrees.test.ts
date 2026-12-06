@@ -808,6 +808,44 @@ describe("check", () => {
     );
   });
 
+  it("keeps a clean checkout at ask until its open T3 thread is imported", async () => {
+    const db = new DatabaseSync(database);
+    const verdicts = async () => [
+      (await checkPath(path("clean"), ctx())).verdict,
+      (await found()).get(path("clean"))?.verdict,
+    ];
+    try {
+      db.exec(
+        `create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)`,
+      );
+      db.prepare("insert into projection_threads values (?, ?, ?, null, null)").run(
+        "pending",
+        "Pending import",
+        path("clean"),
+      );
+      expect(await verdicts()).toEqual(["ask", "ask"]);
+
+      db.prepare(
+        "insert into orchestration_v2_projection_threads values (?, ?, ?, null, json_object('worktreePath', ?))",
+      ).run("pending", "Imported and archived", "2026-11-01T00:00:00Z", path("clean"));
+      expect(await verdicts()).toEqual(["safe", "safe"]);
+    } finally {
+      db.exec(`drop table if exists projection_threads;
+        delete from orchestration_v2_projection_threads where thread_id = 'pending'`);
+      db.close();
+    }
+  });
+
+  it("leaves thread state unknown when the v2 table is missing", async () => {
+    const legacy = join(base, "legacy.sqlite");
+    const db = new DatabaseSync(legacy);
+    db.exec(
+      `create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)`,
+    );
+    db.close();
+    expect(await t3Threads(legacy)).toBeUndefined();
+  });
+
   it("reads a WAL a library caller holds open, and writes nothing to it", async () => {
     const db = new DatabaseSync(database);
     try {
