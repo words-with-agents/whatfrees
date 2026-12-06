@@ -20,11 +20,12 @@ The walker threads run in a child process (`createWalkHost` in `src/measure/inde
 
 ## Rules
 
+- **No backwards compatibility.** When a format, flag, name or behaviour changes, delete the old one in the same change: no alias, fallback, migration, redirect or deprecation period, and no comment, test or doc about what it used to be. Code that reads the user's installed framework version or another tool's current format is not compatibility code.
 - whatfrees never deletes, modifies or moves user files. It only reads and prints commands for someone else to run. The one file it writes is its own cache. `test/package.test.ts` runs the packed bin on a fixture and fails if anything in it changes.
 - Bytes are what the entry's command frees, never zeroed. When the command can't be pinned to exactly what was measured (another builder, daemon or cache root could answer it), keep the real bytes, mark the precision `upper-bound` or `lower-bound`, use verdict `ask`, and say why in the evidence. No entry is "context only".
 - A source returns each command as words; whatfrees quotes them. A new verb goes in `ALLOWED_COMMANDS` and in `test/command.test.ts` in the same change.
 - No runtime dependency besides `readerly`; `test/package.test.ts` fails on any other `dependencies` field.
-- Exported names and signatures stay stable; a change to one is a breaking change.
+- A change to an exported name or signature is a breaking change: put `!` in the commit title and delete the old name.
 - `docs/` is a separate Nuxt app with its own style. The root lint and format skip it; its build and Vite Doctor check it.
 
 ## Easy to break
