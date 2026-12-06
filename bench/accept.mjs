@@ -237,13 +237,19 @@ for (let i = 0; i < runs; i++)
     run.liveSafe = live.length;
     if (live.length > 0) fail(run, `live worktree safe: ${live[0].path}`);
     const t3 = worktrees.filter((e) => isT3(e.path));
-    const unverified = t3.filter((e) => e.evidence.some((s) => s.includes("couldn't be verified")));
+    // Whether this run's thread read answered: replayed records keep the evidence of their run.
+    const unverified = t3.filter(
+      (e) =>
+        e.checkedAt === undefined && e.evidence.some((s) => s.includes("couldn't be verified")),
+    );
     run.unverified = unverified.length;
     const answered = unverified.length === 0;
     if (run.t3Readable && !answered)
       fail(run, `${unverified.length} "couldn't be verified" while T3's database was readable`);
+    // T3 Code reads through a snapshot even with sidecars, so a safe T3 worktree needs only a read
+    // that answered.
     const t3Safe = t3.filter((e) => e.verdict === "safe");
-    if ((!answered || !run.t3Readable) && t3Safe.length > 0)
+    if (!answered && t3Safe.length > 0)
       fail(run, `${t3Safe.length} T3 worktrees safe while the T3 read didn't answer`);
   }
 
@@ -331,7 +337,7 @@ console.log(
   `| in-place edit | check fails | - | - | - | warm: ${edit.warmVerdict} | - | - | - | - | check ${edit.before} → ${edit.after}: ${edit.warmVerdict === "safe" && edit.before === 0 && edit.after !== 0 ? "pass" : "FAIL"} |`,
 );
 console.log(
-  `\nT3 database readable (no sidecars) on ${all.filter((r) => r.t3Readable).length} of ${all.length} runs.`,
+  `\nT3 database without sidecars on ${all.filter((r) => r.t3Readable).length} of ${all.length} runs; the thread read answered on ${all.filter((r) => r.unverified === 0).length}.`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);
