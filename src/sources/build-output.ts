@@ -5,7 +5,6 @@
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
 import {
@@ -14,6 +13,7 @@ import {
   lstat as lstatSync,
   readText,
   t3Database,
+  t3ProjectRoots,
 } from "./agent-roots.ts";
 import { envPaths, placeSource, removeCache, removeTree, userCache, type Place } from "./places.ts";
 import { busyDirs } from "./process.ts";
@@ -98,36 +98,6 @@ async function text(path: string, limit?: number): Promise<string | undefined> {
   }
 }
 
-/** The projects T3 Code has open, from its database, read without writing to it or its sidecars. */
-async function t3Projects(home: string): Promise<string[]> {
-  const file = t3Database(home);
-  if (file === undefined) return [];
-  const sidecars = ["-wal", "-shm", "-journal"].filter((s) => lstatSync(file + s) !== undefined);
-  const uri = pathToFileURL(file);
-  // While T3 Code runs, `readonly_shm` reads its WAL without writing; with no sidecars nothing
-  // else has the file open. A hot rollback journal could only be read by writing.
-  if (sidecars.join() === "-wal,-shm") {
-    uri.searchParams.set("mode", "ro");
-    uri.searchParams.set("readonly_shm", "1");
-  } else if (sidecars.length === 0) uri.searchParams.set("immutable", "1");
-  else return [];
-  try {
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(uri.href, { readOnly: true, timeout: 500 });
-    try {
-      return db
-        .prepare("select workspace_root as root from projection_projects where deleted_at is null")
-        .all()
-        .flatMap(({ root }) => (typeof root === "string" && isAbsolute(root) ? [root] : []));
-    } finally {
-      db.close();
-    }
-  } catch {
-    // An older or busy database only hides T3 Code's projects; the other owners still answer.
-    return [];
-  }
-}
-
 /** The repository a linked worktree belongs to, from its `.git` file. */
 async function repositoryOf(worktree: string): Promise<string | undefined> {
   const pointer = /^gitdir: (.+)$/m.exec((await text(join(worktree, ".git"), 4096)) ?? "")?.[1];
@@ -207,7 +177,8 @@ async function codeFolderProjects(ctx: SourceContext, stop: () => boolean): Prom
 /** Every project root the owners and the code folders name, each once. */
 async function projectRoots(ctx: SourceContext, stop: () => boolean): Promise<string[]> {
   const env = { CODEX_HOME: ctx.env.CODEX_HOME, CLAUDE_CONFIG_DIR: ctx.env.CLAUDE_CONFIG_DIR };
-  const t3 = await t3Projects(ctx.home);
+  const database = t3Database(ctx.home);
+  const t3 = database === undefined ? [] : await t3ProjectRoots(database);
   const agents = agentRoots({ home: ctx.home, env }, []).filter(
     // T3 Code's projects table names its repositories; Claude Code's are in `~/.claude.json`.
     (root) => root.agent !== "Claude Code" && (root.agent !== "T3 Code" || t3.length === 0),

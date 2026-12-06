@@ -60,9 +60,10 @@ jobs:
       # Unused exports, files and binaries.
       - if: matrix.os == 'ubuntu-latest'
         run: pnpm knip
-      # test/build-output.test.ts runs `ccache -C` on a real cache when ccache is installed.
+      # test/build-output.test.ts runs `ccache -C` on a real cache when ccache is installed, and
+      # test/worktrees.test.ts traces T3 Code's database opens with strace when it is.
       - if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache strace
       # Includes test/package.test.ts: the packed package holds the bin and every export loads.
       - name: Test
         run: pnpm test
