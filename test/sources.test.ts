@@ -382,8 +382,8 @@ describe("running sources", () => {
     expect(linked.entries[0]!.bytes).toMatchObject({ precision: WHOLE_TREE, frees: 0 });
   });
 
-  it("uses current filesystem precision for a leaf cached by an older version", async () => {
-    const parent = mkdtempSync(join(base, "legacy-leaf-"));
+  it("uses current filesystem precision for a cached leaf", async () => {
+    const parent = mkdtempSync(join(base, "cached-leaf-"));
     const leaf = join(parent, "file");
     writeFileSync(leaf, Buffer.alloc(4096, 1));
     const stat = lstatSync(leaf);
