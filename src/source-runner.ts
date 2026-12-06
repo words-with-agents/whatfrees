@@ -95,7 +95,7 @@ function fromRecords(records: readonly Recorded[], now: number): Entry[] {
   );
 }
 
-function runFacts(facts: Facts, refresh: boolean): Facts {
+function runFacts(facts: Facts, refresh = false): Facts {
   return {
     fact: (key, stamp) => (refresh ? undefined : facts.fact(key, stamp)),
     lastFact: (key) => (refresh ? undefined : facts.lastFact(key)),

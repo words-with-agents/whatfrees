@@ -1247,6 +1247,54 @@ describe("earlier runs", () => {
     },
   );
 
+  it.each(["overlapping roots", "unreadable root", "unreadable group"])(
+    "preserves Claude Code replay coverage with %s",
+    async (scenario) => {
+      if (scenario !== "overlapping roots" && process.getuid?.() === 0) return;
+      const claudeRepo = mkdtempSync(join(base, "claude-coverage-"));
+      await git(base, "clone", "-q", origin, claudeRepo);
+      const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+      const outer = mkdtempSync(join(base, "coverage-root-"));
+      const inner = join(outer, "inner");
+      mkdirSync(inner);
+      const root = scenario === "unreadable group" ? outer : inner;
+      const checkout = join(inner, "co");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+      cache = await openCache(cacheHome);
+      const run = async (roots: string[], budgetMs = Infinity, refresh = false) => {
+        const result = await runSources([worktrees], {
+          platform: ctx().platform,
+          home,
+          env,
+          roots,
+          cache,
+          budgetMs,
+          refresh,
+        });
+        return result.entries.find((entry) => entry.path === agent);
+      };
+
+      expect(await run([root])).toBeDefined();
+      if (scenario === "overlapping roots") {
+        expect(await run([outer, inner])).toBeDefined();
+      } else {
+        chmodSync(inner, 0o000);
+        try {
+          expect(await run([root], Infinity, true)).toBeUndefined();
+        } finally {
+          chmodSync(inner, 0o700);
+        }
+      }
+      cache = await openCache(cacheHome);
+      expect(await run([root], 0)).toMatchObject({ checkedAt: expect.any(String) });
+
+      await git(claudeRepo, "worktree", "remove", "--force", checkout);
+      expect(await run([root])).toBeUndefined();
+      expect(await run([root], 0)).toBeUndefined();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "lists a repository's Claude Code worktrees as soon as a reader meets it, before discovery ends",
     async () => {

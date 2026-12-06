@@ -777,9 +777,8 @@ export const worktrees = defineSource({
       "1",
       found.complete ? found.listing : { ...listing, ...found.listing },
     );
-    const roots = agentRoots(ctx, ctx.roots).map(({ dir }) => dir);
-    ctx.setPruningScope?.(underWorktreeRoots([...roots, ...found.claudeChecked]));
-    const scanned = found.complete ? new Set(roots) : undefined;
+    ctx.setPruningScope?.(underWorktreeRoots([...found.coveredRoots, ...found.claudeChecked]));
+    const scanned = found.complete ? found.coveredRoots : undefined;
     const updateFolders = (previous: unknown): ClaudeFolders => {
       const folders: ClaudeFolders = {};
       // SAFETY: this source is the only writer of facts under this key.
