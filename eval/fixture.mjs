@@ -105,13 +105,15 @@ async function buildFixture() {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(home, ".t3/userdata/statev2.sqlite"));
   db.exec(
-    "create table projection_threads (worktree_path text, title text, deleted_at text, archived_at text)",
+    "create table orchestration_v2_projection_threads (title text, archived_at text, deleted_at text, payload_json text)",
   );
-  const thread = db.prepare("insert into projection_threads values (?, ?, ?, ?)");
-  thread.run(paths.safe, "Fix queue", null, "2026-11-20T00:00:00Z");
-  thread.run(paths.orphan, "Old spike", "2026-11-18T00:00:00Z", null);
-  thread.run(paths.dirty, "Draft notes", null, null);
-  thread.run(paths.live, "Running dev server", null, null);
+  const thread = db.prepare(
+    "insert into orchestration_v2_projection_threads values (?, ?, ?, json_object('worktreePath', ?))",
+  );
+  thread.run("Fix queue", "2026-11-20T00:00:00Z", null, paths.safe);
+  thread.run("Old spike", null, "2026-11-18T00:00:00Z", paths.orphan);
+  thread.run("Draft notes", null, null, paths.dirty);
+  thread.run("Running dev server", null, null, paths.live);
   db.close();
 
   // A scan calls anything that changed in the last 24 hours `live`, so only the child process
