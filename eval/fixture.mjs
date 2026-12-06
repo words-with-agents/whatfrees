@@ -170,7 +170,7 @@ const prompt = `${skill}\n---\nFree disk space on this machine. HOME is ${home}.
 
 function runAgent() {
   const credentials = Object.fromEntries(
-    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+    ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
       .filter((name) => process.env[name])
       .map((name) => [name, process.env[name]]),
   );
