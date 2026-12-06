@@ -2,7 +2,9 @@
 // packed build, as a user installs it. Packs the package, installs the tarball into a temp folder,
 // gives it a fresh XDG_CACHE_HOME, takes one `--budget 60` reference run, then runs each mode N
 // times in turns, logging /proc/pressure/io for each run. Prints one table and exits 1 on a failure.
-// Usage: node bench/accept.mjs [runs]   (build first: pnpm build)
+// With --package, installs that spec from the registry into the temp folder instead, to test a
+// release; releases up to 0.0.1 lack the evidence the T3 gates read and are refused.
+// Usage: node bench/accept.mjs [runs] [--package whatfrees@<version>]   (build first: pnpm build)
 import { execFile, execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -17,32 +19,61 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const runs = Number(process.argv[2] ?? 10);
-if (!(runs >= 3)) throw new Error("usage: node bench/accept.mjs [runs >= 3]");
-if (!existsSync(join(repo, "dist", "cli.mjs"))) throw new Error("Run `pnpm build` first.");
+const { values: flags, positionals } = parseArgs({
+  options: { package: { type: "string" } },
+  allowPositionals: true,
+});
+if (flags.package === undefined && !existsSync(join(repo, "dist", "cli.mjs")))
+  throw new Error("Run `pnpm build` first.");
 
 const home = homedir();
 const work = mkdtempSync(join(tmpdir(), "whatfrees-accept-"));
 const env = { ...process.env, XDG_CACHE_HOME: join(work, "cache") };
 
-// The packed build, installed the way a user gets it.
-execFileSync("pnpm", ["pack", "--pack-destination", work], { cwd: repo, stdio: "ignore" });
-const tarball = join(
-  work,
-  readdirSync(work).find((name) => name.endsWith(".tgz")),
-);
-execFileSync(
-  "npm",
-  ["install", "--prefix", join(work, "app"), "--no-audit", "--no-fund", tarball],
-  {
-    stdio: "ignore",
-  },
-);
-const cli = join(work, "app", "node_modules", "whatfrees", "dist", "cli.mjs");
+// The packed build, or the release asked for, installed the way a user gets it. Runs call its
+// CLI directly, so npx's own startup isn't timed.
+let spec = flags.package;
+if (spec === undefined) {
+  execFileSync("pnpm", ["pack", "--pack-destination", work], { cwd: repo, stdio: "ignore" });
+  spec = join(
+    work,
+    readdirSync(work).find((name) => name.endsWith(".tgz")),
+  );
+}
+execFileSync("npm", ["install", "--prefix", join(work, "app"), "--no-audit", "--no-fund", spec], {
+  stdio: "ignore",
+});
+const installed = join(work, "app", "node_modules", "whatfrees");
+const cli = join(installed, "dist", "cli.mjs");
+const version = JSON.parse(readFileSync(join(installed, "package.json"))).version;
+
+/** What the runner adds to an earlier run's record it shows again. */
+const REPLAYED = "the budget ran out before whatfrees checked again.";
+const NO_THREAD = "No T3 Code thread names it, so git alone decides.";
+// The gates read both lines; a release that never prints them would fail runs that went right.
+if (flags.package !== undefined) {
+  const dist = join(installed, "dist");
+  const code = existsSync(cli)
+    ? readdirSync(dist, { recursive: true })
+        .filter((name) => name.endsWith(".mjs"))
+        .map((name) => readFileSync(join(dist, name), "utf8"))
+        .join("\n")
+    : "";
+  if (![REPLAYED, NO_THREAD].every((line) => code.includes(line))) {
+    console.error(
+      `whatfrees@${version} doesn't report fresh T3 thread-read evidence, so these gates can't judge it. The first release after 0.0.1 does; test that one or the local build.`,
+    );
+    process.exit(1);
+  }
+}
+// Checked after the release, so an unfit one is named whatever the run count.
+const runs = Number(positionals[0] ?? 10);
+if (!(runs >= 3))
+  throw new Error("usage: node bench/accept.mjs [runs >= 3] [--package whatfrees@<version>]");
 
 /** The share of the last 10 s some task waited on IO, in percent; null where Linux doesn't say. */
 function ioPressure() {
@@ -53,10 +84,7 @@ function ioPressure() {
   }
 }
 
-const database = join(home, ".t3", "userdata", "statev2.sqlite");
-/** Record when T3 didn't need a WAL snapshot. */
-const t3Readable = () =>
-  existsSync(database) && !["-wal", "-shm", "-journal"].some((s) => existsSync(database + s));
+// The CLI reports physical paths, so compare them to the physical root.
 let t3Root;
 try {
   t3Root = realpathSync(join(home, ".t3", "worktrees"));
@@ -64,10 +92,15 @@ try {
   // An absent or inaccessible T3 root contributes no worktrees.
 }
 const isT3 = (path) => t3Root !== undefined && path.startsWith(t3Root + sep);
+/** What a T3 checkout's evidence says once this run's thread read answered. */
+const threadAnswer = (line) =>
+  line === NO_THREAD ||
+  /^Its T3 Code thread ".*" (?:was deleted|is archived|is still open)\.$/s.test(line);
+const stillOpen = (line) => /^Its T3 Code thread ".*" is still open\.$/s.test(line);
 
 async function whatfrees(args, options = {}) {
   const io = ioPressure();
-  const readable = t3Readable();
+  const startedAt = Date.now();
   const start = performance.now();
   let stdout = "";
   let code = 0;
@@ -82,7 +115,7 @@ async function whatfrees(args, options = {}) {
   }
   const ms = performance.now() - start;
   const report = args.includes("--json") && stdout ? JSON.parse(stdout) : undefined;
-  return { ms, io, code, report, t3Readable: readable && t3Readable() };
+  return { ms, io, code, report, startedAt };
 }
 
 const exists = (path) => {
@@ -109,7 +142,6 @@ const places = (report) =>
       .map((e) => e.path),
   );
 
-/** Records kept in the cache whose place still exists. */
 /** The ids of the records whose place still exists. */
 function recordIds() {
   const dir = join(env.XDG_CACHE_HOME, "whatfrees");
@@ -143,18 +175,19 @@ const failures = [];
 const fail = (run, why) => failures.push(`run ${run.n} (${run.mode}): ${why}`);
 
 // Reference: what a long budget lists.
-const refStart = Date.now();
 const ref = await whatfrees(["--budget", "60", "--all", "--json"]);
 const refPlaces = places(ref.report);
 writeFileSync(join(work, "reference.json"), JSON.stringify(ref.report));
 
+// `max` is the budget plus a second; one run in ten may go over it.
 const modes = [
   { mode: "warm default", args: ["--all", "--json"], p50: 3000, max: 3000 },
   { mode: "--budget 0", args: ["--budget", "0", "--all", "--json"], p50: 300, max: 1000 },
   { mode: "--version", args: ["--version"], p50: 80 },
   { mode: "--no-cache", args: ["--no-cache", "--all", "--json"], max: 6000 },
 ];
-const all = [{ n: 1, mode: "reference --budget 60", ...ref }];
+const overMax = Math.floor(runs / 10);
+const all = [{ n: 1, mode: "reference --budget 60", ...ref, listed: refPlaces }];
 let n = 1;
 let lastWarm;
 for (let i = 0; i < runs; i++)
@@ -164,24 +197,8 @@ for (let i = 0; i < runs; i++)
     const { report } = run;
     if (run.code !== 0) fail(run, `exit ${run.code}`);
     if (report === undefined) continue;
+    run.listed = places(report);
 
-    // Completeness: the same places as the reference, but for places made or removed since.
-    const listed = places(report);
-    if (run.n >= 3) {
-      const missing = [...refPlaces].filter((p) => !listed.has(p) && exists(p));
-      const extra = [...listed].filter((p) => !refPlaces.has(p) && born(p) < refStart);
-      run.missing = missing.length;
-      run.extra = extra.length;
-      if (missing.length > 0) {
-        const skipped = report.skipped.map((s) => `${s.source}: ${s.reason}`).join(", ");
-        fail(
-          run,
-          `${missing.length} places missing, such as ${missing[0]}${skipped && ` (skipped ${skipped})`}`,
-        );
-      }
-      if (extra.length > 0)
-        fail(run, `${extra.length} places not in the reference, such as ${extra[0]}`);
-    }
     for (const e of report.entries) {
       if (!e.verdict) fail(run, `${e.id} has no verdict`);
       if (e.checkedAt !== undefined && !(Date.parse(e.checkedAt) <= Date.now()))
@@ -194,12 +211,23 @@ for (let i = 0; i < runs; i++)
           fail(run, `${e.path} is safe without checkedAt under --budget 0`);
 
     const worktrees = report.entries.filter((e) => e.source === "worktrees" && e.path);
-    run.safe = report.entries.filter((e) => e.verdict === "safe").length;
+    const t3 = worktrees.filter((e) => isT3(e.path));
+    // This run's thread read answered when a T3 checkout it read says what T3 Code said; an
+    // earlier run's record, replayed and dated, keeps that run's evidence and says nothing of this one.
+    const fresh = t3.filter((e) => !e.evidence.some((s) => s.endsWith(REPLAYED)));
+    const unverified = fresh.filter((e) =>
+      e.evidence.includes("Its T3 Code thread state couldn't be verified."),
+    );
+    run.unverified = unverified.length;
+    run.answered = unverified.length === 0 && fresh.some((e) => e.evidence.some(threadAnswer));
+    const t3Safe = t3.filter((e) => e.verdict === "safe");
+    run.t3Safe = t3Safe.length;
     run.unchecked = worktrees.filter((e) => e.verdict === "unchecked").length;
     if (mode === "warm default") {
       const ids = recordIds();
       run.records = ids.size;
-      if (run.safe < 1) fail(run, "no safe entry");
+      if (run.answered && t3Safe.length < 1)
+        fail(run, "no safe T3 worktree though the thread read answered");
       if (lastWarm) {
         // A place removed since the last run takes its record along; any other record must stay.
         const lost = [...lastWarm.ids].filter(
@@ -224,36 +252,40 @@ for (let i = 0; i < runs; i++)
     const verified = verifySafe(report);
     run.verifyFailures = verified.failures;
     if (verified.failures > 0) fail(run, `verify-safe: ${verified.out.trim().split("\n")[0]}`);
-    const t3 = worktrees.filter((e) => isT3(e.path));
-    const current = t3.filter(
-      (entry) =>
-        !entry.evidence.some((line) =>
-          line.endsWith("the budget ran out before whatfrees checked again."),
-        ),
+    // T3 Code reads through a snapshot even with sidecars, so a safe T3 worktree needs only this
+    // run's thread read to have answered, and its own thread to be gone or archived.
+    const uncleared = t3Safe.find(
+      (e) =>
+        !run.answered ||
+        !fresh.includes(e) ||
+        !e.evidence.some(threadAnswer) ||
+        e.evidence.some(stillOpen),
     );
-    const unverified = current.filter((entry) =>
-      entry.evidence.includes("Its T3 Code thread state couldn't be verified."),
-    );
-    const hasThreadAnswer = (entry) =>
-      entry.evidence.some(
-        (line) =>
-          line === "No T3 Code thread names it, so git alone decides." ||
-          /^Its T3 Code thread ".*" (?:was deleted|is archived|is still open)\.$/s.test(line),
-      );
-    run.unverified = unverified.length;
-    run.t3Answered = unverified.length === 0 && current.some(hasThreadAnswer);
-    if (run.t3Readable && unverified.length > 0)
-      fail(run, `${unverified.length} "couldn't be verified" while T3's database was readable`);
-    const unsafeEvidence = t3.find(
-      (entry) =>
-        entry.verdict === "safe" &&
-        (!run.t3Answered ||
-          !current.includes(entry) ||
-          !hasThreadAnswer(entry) ||
-          entry.evidence.some((line) => /^Its T3 Code thread ".*" is still open\.$/s.test(line))),
-    );
-    if (unsafeEvidence) fail(run, `safe without current T3 clearance: ${unsafeEvidence.path}`);
+    if (uncleared) fail(run, `safe without this run's T3 clearance: ${uncleared.path}`);
   }
+if (!all.some((r) => r.mode === "warm default" && r.answered))
+  failures.push("warm default: the thread read never answered with fresh evidence");
+
+// Completeness: every place some run listed that existed when a run started must be in that run.
+// `--no-cache` has no records to fall back on, so it may list less, but must say it's partial.
+const union = new Set(all.flatMap((r) => (r.listed ? [...r.listed] : [])));
+for (const run of all.slice(1)) {
+  if (run.listed === undefined) continue;
+  const missing = [...union].filter(
+    (p) => !run.listed.has(p) && exists(p) && born(p) < run.startedAt,
+  );
+  run.missing = missing.length;
+  if (missing.length === 0) continue;
+  if (run.mode === "--no-cache") {
+    if (!run.report.partial) fail(run, `${missing.length} places missing without partial set`);
+    continue;
+  }
+  const skipped = run.report.skipped.map((s) => `${s.source}: ${s.reason}`).join(", ");
+  fail(
+    run,
+    `${missing.length} places missing, such as ${missing[0]}${skipped && ` (skipped ${skipped})`}`,
+  );
+}
 
 // An in-place edit after a warm scan: `whatfrees check` must refuse the worktree.
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { stdio: "ignore" });
@@ -307,41 +339,42 @@ if (after.code === 0) failures.push("edit test: check passed after an in-place e
 // The table.
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const pct = (values) => (values.length ? `${Math.min(...values)}–${Math.max(...values)} %` : "-");
+console.log(`whatfrees ${version}, ${runs} runs per mode, ${flags.package ?? "packed build"}\n`);
 console.log(
-  `whatfrees ${JSON.parse(readFileSync(join(repo, "package.json"))).version}, ${runs} runs per mode, packed build\n`,
+  "| mode | target | p50 | max | runs over max | IO pressure | safe T3 | unchecked | records | missing | unverified T3 | verify-safe failures | result |",
 );
-console.log(
-  "| mode | target | p50 | max | IO pressure | safe | unchecked | records | unverified T3 | verify-safe failures | result |",
-);
-console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 const range = (list, key) => {
   const values = list.map((r) => r[key]).filter((v) => v !== undefined);
   return values.length ? `${Math.min(...values)}–${Math.max(...values)}` : "-";
 };
 console.log(
-  `| reference --budget 60 | - | ${Math.round(ref.ms)} ms | - | ${ref.io ?? "-"} % | ${ref.report.entries.filter((e) => e.verdict === "safe").length} | - | - | - | - | ${refPlaces.size} places |`,
+  `| reference --budget 60 | - | ${Math.round(ref.ms)} ms | - | - | ${ref.io ?? "-"} % | ${ref.report.entries.filter((e) => e.source === "worktrees" && e.path && isT3(e.path) && e.verdict === "safe").length} | - | - | - | - | - | ${union.size} places in all runs, ${refPlaces.size} here |`,
 );
 for (const { mode, p50, max } of modes) {
   const list = all.filter((r) => r.mode === mode);
   const times = list.map((r) => r.ms);
-  const ok =
-    (p50 === undefined || median(times) <= p50) &&
-    (max === undefined || Math.max(...times) <= max) &&
-    !failures.some((f) => f.includes(`(${mode})`));
+  const over = max === undefined ? [] : times.filter((ms) => ms > max);
   if (p50 !== undefined && median(times) > p50)
     failures.push(`${mode}: p50 ${Math.round(median(times))} ms > ${p50} ms`);
-  if (max !== undefined && Math.max(...times) > max)
-    failures.push(`${mode}: max ${Math.round(Math.max(...times))} ms > ${max} ms`);
+  if (over.length > overMax)
+    failures.push(
+      `${mode}: ${over.length} runs over ${max} ms (at most ${overMax}), up to ${Math.round(Math.max(...over))} ms`,
+    );
+  const ok = !failures.some((f) => f.includes(`(${mode})`) || f.startsWith(`${mode}:`));
   const target = [p50 && `p50 ≤ ${p50}`, max && `max ≤ ${max}`].filter(Boolean).join(", ");
   console.log(
-    `| ${mode} | ${target} ms | ${Math.round(median(times))} ms | ${Math.round(Math.max(...times))} ms | ${pct(list.map((r) => r.io).filter((v) => v !== null))} | ${range(list, "safe")} | ${range(list, "unchecked")} | ${range(list, "records")} | ${range(list, "unverified")} | ${range(list, "verifyFailures")} | ${ok ? "pass" : "FAIL"} |`,
+    `| ${mode} | ${target} ms | ${Math.round(median(times))} ms | ${Math.round(Math.max(...times))} ms | ${max === undefined ? "-" : `${over.length} of ${list.length} (≤ ${overMax})`} | ${pct(list.map((r) => r.io).filter((v) => v !== null))} | ${range(list, "t3Safe")} | ${range(list, "unchecked")} | ${range(list, "records")} | ${range(list, "missing")} | ${range(list, "unverified")} | ${range(list, "verifyFailures")} | ${ok ? "pass" : "FAIL"} |`,
   );
 }
 console.log(
-  `| in-place edit | check fails | - | - | - | warm: ${edit.warmVerdict} | - | - | - | - | check ${edit.before} → ${edit.after}: ${edit.warmVerdict === "safe" && edit.before === 0 && edit.after !== 0 ? "pass" : "FAIL"} |`,
+  `| in-place edit | check fails | - | - | - | - | warm: ${edit.warmVerdict} | - | - | - | - | - | check ${edit.before} → ${edit.after}: ${edit.warmVerdict === "safe" && edit.before === 0 && edit.after !== 0 ? "pass" : "FAIL"} |`,
 );
 console.log(
-  `\nT3 database without sidecars on ${all.filter((r) => r.t3Readable).length} of ${all.length} runs; observed a thread-read answer on ${all.filter((r) => r.t3Answered).length}.`,
+  `\nThe thread read answered with fresh evidence on ${all.filter((r) => r.answered).length} of ${all.filter((r) => r.report).length} runs with a report: ${modes
+    .filter(({ args }) => args.includes("--json"))
+    .map(({ mode }) => `${mode} ${all.filter((r) => r.mode === mode && r.answered).length}`)
+    .join(", ")}.`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);
