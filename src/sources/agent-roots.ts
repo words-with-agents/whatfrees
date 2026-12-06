@@ -74,6 +74,8 @@ export interface Discovery {
   seen: Map<string, Seen>;
   /** False when the deadline cut discovery short. */
   complete: boolean;
+  /** Whether the roots were listed to the end, so `places` holds every place, read or not. */
+  listed: boolean;
   /** The earlier probes still valid and the new ones, to keep for the next run. */
   probes: Probes;
   /** What each folder listed held this run, to keep for the next run. */
@@ -784,6 +786,7 @@ export function discover(
     places: [],
     seen: new Map(),
     complete: false,
+    listed: false,
     probes: {},
     listing: {},
   };
@@ -876,6 +879,7 @@ export function discover(
           finished = true;
           if (worker === lister) {
             listing = false;
+            result.listed = true;
             if (overtime) return finish();
             feed();
           }

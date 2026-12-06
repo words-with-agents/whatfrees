@@ -273,6 +273,9 @@ describe("running sources", () => {
   it("names in skipped a source that listed nothing because the cache read used up the budget", async () => {
     const home = join(base, "stalled-home");
     mkdirSync(join(home, ".t3/worktrees/repo/.git"), { recursive: true });
+    // T3 Code's database is found without listing anything; alone, it isn't an answer.
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    writeFileSync(join(home, ".t3/userdata/statev2.sqlite"), "");
     vi.stubEnv("HOME", home);
     vi.mocked(openCache).mockReturnValueOnce(new Promise(() => {}));
     const empty = defineSource({

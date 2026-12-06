@@ -245,8 +245,9 @@ describe("worktrees", () => {
       exact: true,
       cache: false,
     });
-    // T3 Code's database is named without discovery; no place is.
-    expect(report.entries.map((e) => e.id)).toEqual(["worktrees:t3-database"]);
+    // T3 Code's database is found without discovery, but alone it doesn't answer for the source.
+    expect(report.entries).toEqual([]);
+    expect(report.skipped).toEqual([{ source: "worktrees", reason: "budget" }]);
     expect(report.partial).toBe(true);
     expect(report.next).toContainEqual(
       expect.objectContaining({ command: "whatfrees --budget 10" }),
