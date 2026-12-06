@@ -150,11 +150,8 @@ beforeAll(async () => {
 
   mkdirSync(join(home, ".t3", "userdata"));
   const db = new DatabaseSync(database);
-  // T3 Code's current table, and the legacy one it no longer fills, holding a stale record.
   db.exec(`pragma journal_mode = wal;
-    create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
-    create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
-    insert into projection_threads values ('n', 'Legacy record', '${path("clean")}', null, null);`);
+    create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);`);
   const insert = db.prepare(
     "insert into orchestration_v2_projection_threads values (?, ?, ?, ?, json_object('worktreePath', ?))",
   );
@@ -774,22 +771,6 @@ describe("check", () => {
     },
   );
 
-  it("falls back to the legacy thread table", async () => {
-    const legacy = join(base, "legacy.sqlite");
-    const db = new DatabaseSync(legacy);
-    db.exec(`create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
-      insert into projection_threads values ('a', 'Legacy work', '${path("clean")}', null, '2026-11-01T00:00:00Z')`);
-    db.close();
-    expect(await t3Threads(legacy)).toEqual(
-      new Map([
-        [
-          path("clean"),
-          { title: "Legacy work", deletedAt: null, archivedAt: "2026-11-01T00:00:00Z" },
-        ],
-      ]),
-    );
-  });
-
   it("treats a database with a stray sidecar as unknown, even for an orphan", async () => {
     const journal = `${database}-journal`;
     writeFileSync(journal, "");
@@ -809,10 +790,10 @@ describe("check", () => {
     const alias = join(base, "alias-to-clean");
     symlinkSync(path("clean"), alias);
     const db = new DatabaseSync(file);
-    db.exec(`create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
-      insert into projection_threads values ('a', 'Through a link', '${join(linked, "dirty")}', null, null);
-      insert into projection_threads values ('b', 'Gone', '${join(linked, "never-existed")}', '2026-11-01T00:00:00Z', null);
-      insert into projection_threads values ('c', 'Aliased', '${alias}', null, null);`);
+    db.exec(`create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
+      insert into orchestration_v2_projection_threads values ('a', 'Through a link', null, null, json_object('worktreePath', '${join(linked, "dirty")}'));
+      insert into orchestration_v2_projection_threads values ('b', 'Gone', null, '2026-11-01T00:00:00Z', json_object('worktreePath', '${join(linked, "never-existed")}'));
+      insert into orchestration_v2_projection_threads values ('c', 'Aliased', null, null, json_object('worktreePath', '${alias}'));`);
     db.close();
     const threads = (await t3Threads(file))!;
     expect(threads.get(path("dirty"))?.title).toBe("Through a link");
@@ -825,20 +806,6 @@ describe("check", () => {
     expect((await readT3Threads(home, Infinity)).threads?.get(path("open-thread"))?.title).toBe(
       "Open work",
     );
-  });
-
-  it("keeps legacy-only open threads during a T3 upgrade", async () => {
-    const upgrade = join(base, "upgrade.sqlite");
-    const db = new DatabaseSync(upgrade);
-    db.exec(`create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
-      create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
-      insert into projection_threads values ('pending', 'Pending import', '${path("clean")}', null, null);`);
-    db.close();
-    expect((await t3Threads(upgrade))?.get(path("clean"))).toEqual({
-      title: "Pending import",
-      archivedAt: null,
-      deletedAt: null,
-    });
   });
 
   it("reads a WAL a library caller holds open, and writes nothing to it", async () => {
@@ -872,7 +839,7 @@ describe("check", () => {
     const db = new DatabaseSync(file);
     try {
       db.exec(`pragma journal_mode = wal;
-        create table projection_threads (thread_id text primary key, title text, worktree_path text, deleted_at text, archived_at text);
+        create table orchestration_v2_projection_threads (thread_id text primary key, title text not null, archived_at text, deleted_at text, payload_json text not null);
         pragma wal_checkpoint(truncate);`);
       chmodSync(file, 0o644);
       chmodSync(wal, 0o600);
@@ -891,15 +858,15 @@ describe("check", () => {
     const db = new DatabaseSync(file);
     try {
       db.exec(`pragma journal_mode = wal;
-        create table projection_threads (thread_id text, title text, worktree_path text, deleted_at text, archived_at text);
+        create table orchestration_v2_projection_threads (thread_id text, title text, archived_at text, deleted_at text, payload_json text);
         pragma wal_checkpoint(truncate);
-        insert into projection_threads values ('first', 'First', '/first', null, null);
-        insert into projection_threads values ('second', 'Second', '/second', null, null);
+        insert into orchestration_v2_projection_threads values ('first', 'First', null, null, json_object('worktreePath', '/first'));
+        insert into orchestration_v2_projection_threads values ('second', 'Second', null, null, json_object('worktreePath', '/second'));
         pragma wal_checkpoint(full);`);
       const mtime = statSync(file).mtimeMs;
       const checkpoint = `const { DatabaseSync } = require('node:sqlite');
         const writer = new DatabaseSync(${JSON.stringify(file)});
-        writer.exec('select count(*) from projection_threads');
+        writer.exec('select count(*) from orchestration_v2_projection_threads');
         const result = writer.prepare('pragma wal_checkpoint(truncate)').get();
         if (result.busy !== 0 || result.log !== 0) throw new Error('WAL was not truncated');
         writer.close();`;

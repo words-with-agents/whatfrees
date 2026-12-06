@@ -484,16 +484,9 @@ const T3_READER = String.raw`
         return db.prepare('select workspace_root as root from projection_projects where deleted_at is null').all();
       }
       const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
-      const v2 = tables.has('orchestration_v2_projection_threads');
-      const legacy = tables.has('projection_threads');
-      if (!v2 && !legacy) throw new Error('Unknown T3 schema');
-      const fields = 'title, deleted_at as deletedAt, archived_at as archivedAt';
-      const rows = v2 ? db.prepare("select json_extract(payload_json, '$.worktreePath') as path, " + fields +
-        ' from orchestration_v2_projection_threads where path is not null').all() : [];
-      const legacyRows = legacy ? db.prepare('select worktree_path as path, ' + fields +
-        ' from projection_threads where worktree_path is not null' + (v2 ?
-          ' and not exists (select 1 from orchestration_v2_projection_threads as current where current.thread_id = projection_threads.thread_id)' : '')).all() : [];
-      return rows.concat(legacyRows);
+      if (!tables.has('orchestration_v2_projection_threads')) throw new Error('Unknown T3 schema');
+      return db.prepare("select json_extract(payload_json, '$.worktreePath') as path, title, deleted_at as deletedAt, archived_at as archivedAt" +
+        ' from orchestration_v2_projection_threads where path is not null').all();
     } finally {
       db.close();
     }
