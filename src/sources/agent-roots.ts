@@ -784,6 +784,7 @@ function reading(send: (message: Message) => void): (order: Order) => void {
       try {
         dir = realpathSync(path);
       } catch (error) {
+        // SAFETY: realpathSync throws only Node system errors, which carry `code`.
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "ENOTDIR") send({ type: "claude-checked", dir: path });
         else uncertain = true;
