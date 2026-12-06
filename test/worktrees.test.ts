@@ -27,7 +27,7 @@ import type { Found, SourceContext } from "../src/source.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
-import { discover, readT3Threads, t3Threads } from "../src/sources/agent-roots.ts";
+import { claudeProjects, discover, readT3Threads, t3Threads } from "../src/sources/agent-roots.ts";
 import { buildOutputSources } from "../src/sources/build-output.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 import { WHOLE_TREE } from "./fixture.ts";
@@ -1097,6 +1097,19 @@ describe("earlier runs", () => {
     );
     expect(found.places.length).toBeGreaterThan(0);
     expect(found.complete).toBe(false);
+  });
+
+  it("reads Claude Code's projects again once ~/.claude.json changes", () => {
+    const config = mkdtempSync(join(base, "claude-config-"));
+    const input = { home, env: { CLAUDE_CONFIG_DIR: config } };
+    expect(claudeProjects(input)).toEqual([]);
+    writeFileSync(join(config, ".claude.json"), JSON.stringify({ projects: { "/a": {} } }));
+    expect(claudeProjects(input)).toEqual(["/a"]);
+    writeFileSync(
+      join(config, ".claude.json"),
+      JSON.stringify({ projects: { "/a": {}, "/b": {} } }),
+    );
+    expect(claudeProjects(input)).toEqual(["/a", "/b"]);
   });
 
   it("keeps Claude Code's worktrees in scope, wherever their repository is", () => {

@@ -5,7 +5,7 @@
 // lists the roots and hands what it finds to the others, which read each place. T3 Code's threads
 // are read by `readT3Threads` in a process of its own, started before discovery.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { availableParallelism, homedir } from "node:os";
@@ -175,13 +175,21 @@ export function agentRoots(
 /** The projects Claude Code has opened, from `~/.claude.json`; `claude --worktree` puts worktrees in `<project>/.claude/worktrees`. */
 export function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env">): string[] {
   const file = join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
-  let projects = projectsRead.get(file);
-  if (projects === undefined) projectsRead.set(file, (projects = readClaudeProjects(file)));
+  const st = statSync(file, { throwIfNoEntry: false });
+  if (st === undefined) return [];
+  const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  const last = projectsRead.get(file);
+  if (last?.stamp === stamp) return last.projects;
+  const projects = readClaudeProjects(file);
+  projectsRead.set(file, { stamp, projects });
   return projects;
 }
 
-/** What each `~/.claude.json` named, read once a run: several sources ask, and it can be large. */
-const projectsRead = new Map<string, string[]>();
+/**
+ * What each `~/.claude.json` named, parsed again only when the file changes: several sources ask
+ * in each scan, and it can be large.
+ */
+const projectsRead = new Map<string, { stamp: string; projects: string[] }>();
 
 function readClaudeProjects(file: string): string[] {
   const text = readText(file);
