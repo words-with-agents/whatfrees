@@ -60,6 +60,8 @@ When the disk is full or you're asked to free space, run `df -h ~` and `npx what
 
 `pnpm eval` runs a real agent in a disposable Linux container with no host directories or sockets mounted. It checks what the agent deleted and what it left alone. It requires a working Docker daemon, network access, and a dedicated `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for the agent. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
 
+If `ANTHROPIC_BASE_URL` points to a loopback proxy, the eval uses Docker's [host networking](https://docs.docker.com/engine/network/drivers/host/). On Docker Desktop this requires version 4.34 or later and **Enable host networking** in Settings. In this mode, the agent can reach other host-local network services as well as the proxy. Unset the base URL or use a non-loopback endpoint to keep the default network.
+
 ## License
 
 MIT

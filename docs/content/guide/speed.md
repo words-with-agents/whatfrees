@@ -5,7 +5,7 @@ navigation.order: 3
 icon: i-lucide-gauge
 ---
 
-A scan has a budget of 5 seconds, or 2 once an earlier run left records to fall back on. The clock starts when `whatfrees` starts. The CLI aims to report within a second of that budget: owners get at least 150 ms from startup, slow sizes get another 400 ms after the owners' deadline, and disk stats and cache writes have their own limits. Startup, synchronous source work and writing the output are not interrupted by the timers.
+A scan has a budget of 5 seconds, or 2 once an earlier run left records to fall back on. The clock starts when `whatfrees` starts. Owners get at least 150 ms from startup, slow sizes get another 400 ms after the owners' deadline, and disk stats and cache writes have their own limits. Startup, synchronous source work and writing the output are not interrupted by the timers, so a busy disk adds to the budget: on a machine whose IO pressure stood at 55–94 %, the slowest of 10 runs took 3,591 ms at the 2 second budget and 2,195 ms with `--budget 0`.
 
 ## Owners first
 
@@ -17,7 +17,7 @@ The owner of a thing already knows its size and its state. whatfrees asks the ow
 
 Agent roots are listed in one thread while others read the checkouts it finds. Whether a folder holds checkouts is remembered by the folder's mtime.
 
-A source that can't answer in time shows what it reported last time, dated. One that never reported is skipped and named in `skipped`. The rest of the report still prints.
+A source that can't answer in time shows what it reported last time, dated. One with nothing to show, because it never reported or the records couldn't be read in time, is named in `skipped` with reason `budget`. So is one whose deadline came before it listed anything, while one that ran to the end and found nothing is not named. The rest of the report still prints.
 
 ## A walker with a deadline
 
@@ -71,7 +71,7 @@ A `git status` the budget stopped is kept with its date and the time it ran. Sca
 A report is always whole entries. A budget cut never leaves half an entry. Three fields say what is missing:
 
 - `partial` is `true` when a source or a walk didn't finish.
-- `skipped` names each source that had no answer, with `budget`, `error` or `remote` as the reason.
+- `skipped` names each source that has nothing in the report because it had no answer in time (`budget`), failed (`error`) or measures another machine (`remote`).
 - Each entry's `bytes.precision` says how far to trust its size. See [the JSON report](/reference/report#precision).
 
 ## The cache

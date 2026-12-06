@@ -61,9 +61,9 @@ Run `whatfrees` again. `disk[].free` should have grown by about the `frees` you 
 ## Rules
 
 - whatfrees deletes nothing. The agent does, and the agent is responsible for the delete.
-- A scan's `safe` means clean when `git status` last ran; `checkedAt` dates a check from an earlier run. A person or another agent may start work afterwards. That is why `whatfrees check` comes right before each delete.
+- A worktree's `safe` means clean when `git status` last ran; `checkedAt` dates a check from an earlier run. A person or another agent may start work afterwards. Run `whatfrees check` right before deleting a worktree.
 - Don't pass `--all` to find more to delete. It adds entries that are in use or small, and `live` stays `live`.
-- When `partial` is `true`, sizes are lower bounds or missing. Run the first `next` command to get a longer budget, or pass `--exact`.
+- When `partial` is `true`, sizes are lower bounds or missing, and places the budget didn't reach may be absent from `entries`. Run the first `next` command to get a longer budget, or pass `--exact`.
 - A source in `skipped` has no entries in this report. It doesn't mean the thing is empty.
 - Don't read the text report to parse it. Use `--json` and the fields in [the JSON report](/reference/report).
 

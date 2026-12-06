@@ -862,6 +862,9 @@ export const worktrees = defineSource({
         );
       }
     }
+    // Cut before it listed a place, with no records to stand in, the source has no answer: T3
+    // Code's database alone would keep it out of `skipped`.
+    if (!found.listed && entries.length === 0) return [];
     if (database !== undefined)
       entries.push({
         key: "t3-database",

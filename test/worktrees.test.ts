@@ -236,6 +236,23 @@ async function found(): Promise<Map<string, Found>> {
 }
 
 describe("worktrees", () => {
+  it("does not skip worktrees when a short budget lists an empty root", async () => {
+    const empty = mkdtempSync(join(base, "empty-worktrees-"));
+    try {
+      const report = await scan({
+        sources: [{ ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, home: empty }) }],
+        roots: [empty],
+        budget: 0.55,
+        cache: false,
+      });
+      expect(report.entries).toEqual([]);
+      expect(report.skipped).toEqual([]);
+      expect(report.partial).toBe(false);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
   it("reports a discovery timeout even before any entries are found", async () => {
     const report = await scan({
       sources: [
@@ -245,8 +262,9 @@ describe("worktrees", () => {
       exact: true,
       cache: false,
     });
-    // T3 Code's database is named without discovery; no place is.
-    expect(report.entries.map((e) => e.id)).toEqual(["worktrees:t3-database"]);
+    // T3 Code's database is found without discovery, but alone it doesn't answer for the source.
+    expect(report.entries).toEqual([]);
+    expect(report.skipped).toEqual([{ source: "worktrees", reason: "budget" }]);
     expect(report.partial).toBe(true);
     expect(report.next).toContainEqual(
       expect.objectContaining({ command: "whatfrees --budget 10" }),

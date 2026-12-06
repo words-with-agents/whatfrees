@@ -30,6 +30,11 @@ try {
     ["build", "--load", "--iidfile", imageId, "--file", join(root, "eval/Dockerfile"), context],
     { stdio: "inherit" },
   );
+  // A proxy on the host's loopback, such as ANTHROPIC_BASE_URL=http://127.0.0.1:8317, is only
+  // reachable from the host's network; Docker's bridge sees another 127.0.0.1.
+  const base = process.env.ANTHROPIC_BASE_URL;
+  const loopback =
+    base !== undefined && /^(?:127\.|localhost$|\[::1\]$)/.test(new URL(base).hostname);
   const noProxy = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap(
     (name) => ["--env", `${name}=`, "--env", `${name.toLowerCase()}=`],
   );
@@ -44,7 +49,11 @@ try {
       "--security-opt=no-new-privileges",
       "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=1g,mode=1777",
       ...noProxy,
-      ...credentials.flatMap((name) => ["--env", name]),
+      ...(loopback ? ["--network=host"] : []),
+      ...[...credentials, ...(base === undefined ? [] : ["ANTHROPIC_BASE_URL"])].flatMap((name) => [
+        "--env",
+        name,
+      ]),
       readFileSync(imageId, "utf8").trim(),
     ],
     { stdio: "inherit" },

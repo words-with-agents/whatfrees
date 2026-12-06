@@ -17,7 +17,10 @@ import { main } from "../src/main.ts";
 import * as scanModule from "../src/scan.ts";
 import type { Report } from "../src/schema.ts";
 import { defineSource, type Found } from "../src/sources.ts";
+import { worktrees } from "../src/sources/worktrees.ts";
 import { exampleSource, makeDisk, WHOLE_TREE } from "./fixture.ts";
+
+vi.mock("../src/cache.ts", { spy: true });
 
 const base = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-sources-"));
 const disk = makeDisk(base);
@@ -265,6 +268,32 @@ describe("running sources", () => {
     ]);
     expect(report.partial).toBe(true);
     expect(report.next[0]!.command).toBe("whatfrees --budget 10");
+  });
+
+  it("names in skipped a source that listed nothing because the cache read used up the budget", async () => {
+    const home = join(base, "stalled-home");
+    mkdirSync(join(home, ".t3/worktrees/repo/.git"), { recursive: true });
+    // T3 Code's database is found without listing anything; alone, it isn't an answer.
+    mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+    writeFileSync(join(home, ".t3/userdata/statev2.sqlite"), "");
+    vi.stubEnv("HOME", home);
+    vi.mocked(openCache).mockReturnValueOnce(new Promise(() => {}));
+    const empty = defineSource({
+      id: "empty",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [],
+    });
+    try {
+      const started = performance.now();
+      const report = await scan({ budget: 0, sources: [worktrees, empty] });
+      expect(performance.now() - started).toBeLessThan(1500);
+      expect(report.entries).toEqual([]);
+      expect(report.partial).toBe(true);
+      expect(report.skipped).toEqual([{ source: "worktrees", reason: "budget" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not start entries after detection times out", async () => {
