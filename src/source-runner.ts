@@ -95,12 +95,12 @@ function fromRecords(records: readonly Recorded[], now: number): Entry[] {
   );
 }
 
-/** Facts that are written but never read, for `--exact`: it asks everything again and keeps the answers. */
-function writeOnly(facts: Facts): Facts {
+function runFacts(facts: Facts, refresh = false): Facts {
   return {
-    fact: () => undefined,
-    lastFact: () => undefined,
+    fact: (key, stamp) => (refresh ? undefined : facts.fact(key, stamp)),
+    lastFact: (key) => (refresh ? undefined : facts.lastFact(key)),
     setFact: (key, stamp, value) => facts.setFact(key, stamp, value),
+    updateFact: (key, stamp, update) => facts.setFact(key, stamp, update(facts.lastFact(key))),
   };
 }
 
@@ -412,7 +412,7 @@ export async function runSourcesWithOutcome(
     roots: options.roots ?? [],
     signal: controller.signal,
     deadline: ownerEnd,
-    ...(cache === undefined ? {} : { facts: refresh ? writeOnly(cache) : cache }),
+    ...(cache === undefined ? {} : { facts: runFacts(cache, refresh) }),
   };
   // One set of walker threads for every source, so they share the machine instead of competing.
   const pool = createWalkHost({
@@ -441,6 +441,7 @@ export async function runSourcesWithOutcome(
       // Only records of places this run covers stand in for it, such as worktrees under its roots.
       let scope: ((entry: Entry) => boolean) | undefined;
       const includes = (entry: Entry) => (scope ??= source.scope?.(ctx) ?? (() => true))(entry);
+      let pruningScope = includes;
       const inScope = (recorded: Recorded | undefined) =>
         recorded !== undefined && includes(recorded.entry) ? recorded : undefined;
       const records = (): Recorded[] =>
@@ -452,6 +453,9 @@ export async function runSourcesWithOutcome(
           ...ctx,
           reportTimeout: () => {
             sourceTimedOut = true;
+          },
+          setPruningScope: (scope) => {
+            pruningScope = scope;
           },
           ...(cache && !refresh
             ? {
@@ -486,7 +490,7 @@ export async function runSourcesWithOutcome(
             }),
             timedOut: true,
             complete: false,
-            includes,
+            pruningScope,
           };
         }
         // A source the deadline cut before it listed anything, such as worktrees when the cache
@@ -497,7 +501,7 @@ export async function runSourcesWithOutcome(
           entries: result.entries,
           timedOut: sourceTimedOut || result.timedOut,
           complete: !sourceTimedOut,
-          includes,
+          pruningScope,
         };
       } catch (error) {
         const earlier = error instanceof BudgetSpent ? records() : [];
@@ -552,8 +556,8 @@ export async function runSourcesWithOutcome(
       });
     }
     // With no time to walk nothing is saved, so the records stay as they were read.
-    if ("includes" in result && options.budgetMs > 0)
-      cache?.setRecords(running[i]!.id, kept, result.complete, result.includes);
+    if ("pruningScope" in result && options.budgetMs > 0)
+      cache?.setRecords(running[i]!.id, kept, result.complete, result.pruningScope);
   }
   // The walkers' process writes the cache, so a slow disk holds the report at most SAVE_MS past
   // the deadline; an accepted write can finish independently. With no time to walk there's no process,

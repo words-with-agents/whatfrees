@@ -3,9 +3,12 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  closeSync,
+  constants,
   mkdirSync,
   existsSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   readdirSync,
@@ -24,7 +27,6 @@ import { openCache, type Cache } from "../src/cache.ts";
 import { main } from "../src/main.ts";
 import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
-import type { Entry } from "../src/schema.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
 import { claudeProjects, discover, readT3Threads, t3Threads } from "../src/sources/agent-roots.ts";
@@ -1162,12 +1164,181 @@ describe("earlier runs", () => {
     },
   );
 
-  it("keeps Claude Code's worktrees in scope, wherever their repository is", () => {
-    const inScope = worktrees.scope!(ctx());
-    const entry = (path: string) => ({ id: `worktrees:${path}`, path }) as Entry;
-    expect(inScope(entry("/elsewhere/repo/.claude/worktrees/agent-1"))).toBe(true);
-    expect(inScope(entry("/elsewhere/repo/leftover"))).toBe(false);
+  it("replays a Claude Code worktree a run found through its roots, and drops it once it's gone", async () => {
+    // A repository with a Claude Code worktree, reached through a checkout under root A only.
+    const claudeRepo = join(base, "claude-repo");
+    await git(base, "clone", "-q", origin, claudeRepo);
+    const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+    await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+    const rootA = mkdtempSync(join(base, "claude-a-"));
+    const rootB = mkdtempSync(join(base, "claude-b-"));
+    await git(claudeRepo, "worktree", "add", "-q", "--detach", join(rootA, "co"), "origin/main");
+    writeFileSync(join(rootB, "leftover"), "b");
+    cache = await openCache(cacheHome);
+    const options = (roots: string[], budgetMs = 5000) => ({
+      budgetMs,
+      platform: ctx().platform,
+      home,
+      env,
+      roots,
+      cache,
+    });
+    const cut = {
+      ...worktrees,
+      entries: (c: SourceContext) => worktrees.entries({ ...c, deadline: 0 }),
+    };
+    const paths = (run: { entries: readonly { path?: string }[] }) =>
+      run.entries.map((e) => e.path);
+    expect(paths(await runSources([worktrees], options([rootA])))).toContain(agent);
+    // A whole run of root B never meets the repository, so it leaves the record alone.
+    expect(paths(await runSources([worktrees], options([rootB])))).not.toContain(agent);
+    const replay = await runSources([cut], options([rootA], 200));
+    expect(replay.entries.find((e) => e.path === agent)).toMatchObject({
+      checkedAt: expect.any(String),
+    });
+    expect(paths(await runSources([cut], options([rootB], 200)))).not.toContain(agent);
+    // A whole run of root A that finds the worktree gone drops its record.
+    await git(claudeRepo, "worktree", "remove", "--force", agent);
+    await runSources([worktrees], options([rootA]));
+    expect(paths(await runSources([cut], options([rootA], 200)))).not.toContain(agent);
+    await git(claudeRepo, "worktree", "remove", "--force", join(rootA, "co"));
   });
+
+  it.each(["removed checkout", "unrelated exact scan"])(
+    "keeps a shared Claude Code worktree replayable after %s",
+    async (scenario) => {
+      const claudeRepo = mkdtempSync(join(base, "claude-shared-"));
+      await git(base, "clone", "-q", origin, claudeRepo);
+      const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+      const rootA = mkdtempSync(join(base, "shared-a-"));
+      const rootB = mkdtempSync(join(base, "shared-b-"));
+      const checkout = join(rootA, "co");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", join(rootB, "co"), "origin/main");
+      cache = await openCache(cacheHome);
+      const run = (roots: string[], budgetMs = Infinity, refresh = false) =>
+        runSources([worktrees], {
+          platform: ctx().platform,
+          home,
+          env,
+          roots,
+          cache,
+          budgetMs,
+          refresh,
+        });
+      const agentEntry = (result: Awaited<ReturnType<typeof run>>) =>
+        result.entries.find((entry) => entry.path === agent);
+
+      expect(agentEntry(await run([rootA, rootB]))).toBeDefined();
+      if (scenario === "removed checkout") {
+        await git(claudeRepo, "worktree", "remove", "--force", checkout);
+        expect(agentEntry(await run([rootA]))).toBeUndefined();
+        expect(agentEntry(await run([rootA], 0))).toBeUndefined();
+      } else {
+        const rootC = mkdtempSync(join(base, "shared-c-"));
+        expect(agentEntry(await run([rootC], Infinity, true))).toBeUndefined();
+      }
+      cache = await openCache(cacheHome);
+      expect(agentEntry(await run([rootB], 0))).toMatchObject({ checkedAt: expect.any(String) });
+      await git(claudeRepo, "worktree", "remove", "--force", agent);
+      expect(agentEntry(await run([rootB], Infinity, true))).toBeUndefined();
+      expect(agentEntry(await run([rootB], 0))).toBeUndefined();
+    },
+  );
+
+  it.each(["overlapping roots", "unreadable root", "unreadable group"])(
+    "preserves Claude Code replay coverage with %s",
+    async (scenario) => {
+      if (scenario !== "overlapping roots" && process.getuid?.() === 0) return;
+      const claudeRepo = mkdtempSync(join(base, "claude-coverage-"));
+      await git(base, "clone", "-q", origin, claudeRepo);
+      const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+      const outer = mkdtempSync(join(base, "coverage-root-"));
+      const inner = join(outer, "inner");
+      mkdirSync(inner);
+      const root = scenario === "unreadable group" ? outer : inner;
+      const checkout = join(inner, "co");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", checkout, "origin/main");
+      cache = await openCache(cacheHome);
+      const run = async (roots: string[], budgetMs = Infinity, refresh = false) => {
+        const result = await runSources([worktrees], {
+          platform: ctx().platform,
+          home,
+          env,
+          roots,
+          cache,
+          budgetMs,
+          refresh,
+        });
+        return result.entries.find((entry) => entry.path === agent);
+      };
+
+      expect(await run([root])).toBeDefined();
+      if (scenario === "overlapping roots") {
+        expect(await run([outer, inner])).toBeDefined();
+      } else {
+        chmodSync(inner, 0o000);
+        try {
+          expect(await run([root], Infinity, true)).toBeUndefined();
+        } finally {
+          chmodSync(inner, 0o700);
+        }
+      }
+      cache = await openCache(cacheHome);
+      expect(await run([root], 0)).toMatchObject({ checkedAt: expect.any(String) });
+
+      await git(claudeRepo, "worktree", "remove", "--force", checkout);
+      expect(await run([root])).toBeUndefined();
+      expect(await run([root], 0)).toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "lists a repository's Claude Code worktrees as soon as a reader meets it, before discovery ends",
+    async () => {
+      const claudeRepo = join(base, "claude-early");
+      await git(base, "clone", "-q", origin, claudeRepo);
+      const agent = join(claudeRepo, ".claude", "worktrees", "agent-1");
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", agent, "origin/main");
+      const rootA = mkdtempSync(join(base, "early-a-"));
+      await git(claudeRepo, "worktree", "add", "-q", "--detach", join(rootA, "co"), "origin/main");
+      // Checkouts whose gitdir holds a FIFO: a reader that reads one waits until someone writes.
+      // There are enough for every reader, so discovery never ends.
+      const rootB = mkdtempSync(join(base, "early-b-"));
+      const stuck = join(base, "early-gitdir");
+      mkdirSync(stuck);
+      await exec("mkfifo", [join(stuck, "commondir")]);
+      for (let i = 0; i < 64; i++) {
+        mkdirSync(join(rootB, `stuck-${i}`));
+        writeFileSync(join(rootB, `stuck-${i}`, ".git"), `gitdir: ${stuck}\n`);
+      }
+      const emptyHome = mkdtempSync(join(base, "early-home-"));
+      try {
+        const found = await discover(
+          { home: emptyHome, env: { CLAUDE_CONFIG_DIR: emptyHome }, roots: [rootA, rootB] },
+          performance.now() + 2000,
+        );
+        expect(found.complete).toBe(false);
+        expect(found.places.map((p) => p.path)).toContain(agent);
+        expect(found.claude).toEqual({ [join(claudeRepo, ".claude", "worktrees")]: [rootA] });
+      } finally {
+        // Each blocked read ends at the writer's close; the terminated readers then stop.
+        for (let i = 0; i < 200; i++) {
+          let fd: number;
+          try {
+            fd = openSync(join(stuck, "commondir"), constants.O_WRONLY | constants.O_NONBLOCK);
+          } catch {
+            // ENXIO: no reader left waiting.
+            break;
+          }
+          closeSync(fd);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+    },
+  );
 
   it("lists known places from the last listing and still finds checkouts a folder gains", async () => {
     const extra = mkdtempSync(join(base, "listed-"));
