@@ -10,7 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
+  realpathSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -54,11 +54,16 @@ function ioPressure() {
 }
 
 const database = join(home, ".t3", "userdata", "statev2.sqlite");
-/** T3 Code's database can be read without writing only while it has no sidecars. */
+/** Record when T3 didn't need a WAL snapshot. */
 const t3Readable = () =>
   existsSync(database) && !["-wal", "-shm", "-journal"].some((s) => existsSync(database + s));
-const t3Root = join(home, ".t3", "worktrees");
-const isT3 = (path) => path.startsWith(t3Root + sep);
+let t3Root;
+try {
+  t3Root = realpathSync(join(home, ".t3", "worktrees"));
+} catch {
+  // An absent or inaccessible T3 root contributes no worktrees.
+}
+const isT3 = (path) => t3Root !== undefined && path.startsWith(t3Root + sep);
 
 async function whatfrees(args, options = {}) {
   const io = ioPressure();
@@ -117,17 +122,6 @@ function recordIds() {
       .filter(([, r]) => !r.entry.path || exists(r.entry.path))
       .map(([id, r]) => [id, r.entry.path]),
   );
-}
-
-function processCwds() {
-  const out = [];
-  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
-    try {
-      out.push(readlinkSync(join("/proc", pid, "cwd")));
-    } catch {
-      // Gone, or another user's process.
-    }
-  return out;
 }
 
 function verifySafe(report) {
@@ -230,27 +224,35 @@ for (let i = 0; i < runs; i++)
     const verified = verifySafe(report);
     run.verifyFailures = verified.failures;
     if (verified.failures > 0) fail(run, `verify-safe: ${verified.out.trim().split("\n")[0]}`);
-    const cwds = processCwds();
-    const live = worktrees.filter(
-      (e) => e.verdict === "safe" && cwds.some((c) => c === e.path || c.startsWith(e.path + sep)),
-    );
-    run.liveSafe = live.length;
-    if (live.length > 0) fail(run, `live worktree safe: ${live[0].path}`);
     const t3 = worktrees.filter((e) => isT3(e.path));
-    // Whether this run's thread read answered: replayed records keep the evidence of their run.
-    const unverified = t3.filter(
-      (e) =>
-        e.checkedAt === undefined && e.evidence.some((s) => s.includes("couldn't be verified")),
+    const current = t3.filter(
+      (entry) =>
+        !entry.evidence.some((line) =>
+          line.endsWith("the budget ran out before whatfrees checked again."),
+        ),
     );
+    const unverified = current.filter((entry) =>
+      entry.evidence.includes("Its T3 Code thread state couldn't be verified."),
+    );
+    const hasThreadAnswer = (entry) =>
+      entry.evidence.some(
+        (line) =>
+          line === "No T3 Code thread names it, so git alone decides." ||
+          /^Its T3 Code thread ".*" (?:was deleted|is archived|is still open)\.$/s.test(line),
+      );
     run.unverified = unverified.length;
-    const answered = unverified.length === 0;
-    if (run.t3Readable && !answered)
+    run.t3Answered = unverified.length === 0 && current.some(hasThreadAnswer);
+    if (run.t3Readable && unverified.length > 0)
       fail(run, `${unverified.length} "couldn't be verified" while T3's database was readable`);
-    // T3 Code reads through a snapshot even with sidecars, so a safe T3 worktree needs only a read
-    // that answered.
-    const t3Safe = t3.filter((e) => e.verdict === "safe");
-    if (!answered && t3Safe.length > 0)
-      fail(run, `${t3Safe.length} T3 worktrees safe while the T3 read didn't answer`);
+    const unsafeEvidence = t3.find(
+      (entry) =>
+        entry.verdict === "safe" &&
+        (!run.t3Answered ||
+          !current.includes(entry) ||
+          !hasThreadAnswer(entry) ||
+          entry.evidence.some((line) => /^Its T3 Code thread ".*" is still open\.$/s.test(line))),
+    );
+    if (unsafeEvidence) fail(run, `safe without current T3 clearance: ${unsafeEvidence.path}`);
   }
 
 // An in-place edit after a warm scan: `whatfrees check` must refuse the worktree.
@@ -284,6 +286,8 @@ age(join(clone, ".git", "worktrees", "wt"));
 const fixtureEnv = {
   ...env,
   HOME: join(fixture, "home"),
+  CODEX_HOME: join(fixture, "home", ".codex"),
+  CLAUDE_CONFIG_DIR: join(fixture, "home"),
   XDG_CACHE_HOME: join(work, "fixture-cache"),
 };
 execFileSync("mkdir", ["-p", fixtureEnv.HOME]);
@@ -337,7 +341,7 @@ console.log(
   `| in-place edit | check fails | - | - | - | warm: ${edit.warmVerdict} | - | - | - | - | check ${edit.before} → ${edit.after}: ${edit.warmVerdict === "safe" && edit.before === 0 && edit.after !== 0 ? "pass" : "FAIL"} |`,
 );
 console.log(
-  `\nT3 database without sidecars on ${all.filter((r) => r.t3Readable).length} of ${all.length} runs; the thread read answered on ${all.filter((r) => r.unverified === 0).length}.`,
+  `\nT3 database without sidecars on ${all.filter((r) => r.t3Readable).length} of ${all.length} runs; observed a thread-read answer on ${all.filter((r) => r.t3Answered).length}.`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);

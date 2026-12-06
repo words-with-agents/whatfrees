@@ -1112,6 +1112,38 @@ describe("earlier runs", () => {
     expect(claudeProjects(input)).toEqual(["/a", "/b"]);
   });
 
+  it.skipIf(process.getuid?.() === 0)(
+    "keeps scanning explicit roots when Claude's config directory is inaccessible",
+    async () => {
+      const config = mkdtempSync(join(base, "claude-inaccessible-"));
+      const extra = mkdtempSync(join(base, "explicit-root-"));
+      const leftover = join(extra, "leftover");
+      writeFileSync(leftover, "");
+      chmodSync(config, 0o600);
+      try {
+        const entries = await worktrees.entries(
+          ctx({ roots: [extra], env: { ...env, CLAUDE_CONFIG_DIR: config } }),
+        );
+        expect(entries.some(({ path }) => path === leftover)).toBe(true);
+      } finally {
+        chmodSync(config, 0o700);
+      }
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "retries Claude's config after read permission is restored",
+    () => {
+      const config = mkdtempSync(join(base, "claude-unreadable-"));
+      const file = join(config, ".claude.json");
+      const input = { home, env: { CLAUDE_CONFIG_DIR: config } };
+      writeFileSync(file, JSON.stringify({ projects: { "/a": {} } }), { mode: 0 });
+      expect(claudeProjects(input)).toEqual([]);
+      chmodSync(file, 0o600);
+      expect(claudeProjects(input)).toEqual(["/a"]);
+    },
+  );
+
   it("keeps Claude Code's worktrees in scope, wherever their repository is", () => {
     const inScope = worktrees.scope!(ctx());
     const entry = (path: string) => ({ id: `worktrees:${path}`, path }) as Entry;

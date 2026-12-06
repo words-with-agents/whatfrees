@@ -82,6 +82,6 @@ One file, `records-v4.json`, holds three things:
 - **Answers that are slow to get**, such as `git status` and which folders hold checkouts, by the stamp they were given under.
 - **Records**, the last entry each source reported for each place.
 
-Budgeted scans stop waiting for the cache read 150 ms after startup and for disk stats 150 ms after the budget. The file is written whole to a temporary name and renamed over the old one. A budgeted scan skips the write when no walker process is available. The report waits for the write no more than half a second past the budget; a write the walker starts by then can finish after `whatfrees` exits. `--budget 0` can read the cache but doesn't write it.
+Budgeted scans stop waiting for the cache read 500 ms after startup and for disk stats 150 ms after the budget. A pending filesystem read can still delay process exit after the report is printed. The file is written whole to a temporary name and renamed over the old one. A budgeted scan skips the write when no walker process is available. The report waits for the write no more than half a second past the budget. A write the walker has received can finish after `whatfrees` exits; a write still queued in the CLI may not get through. `--budget 0` can read the cache but doesn't write it.
 
 See [Installation](/guide/installation#where-the-cache-goes) for the folder. `--exact` writes the cache but reads none of it. `--no-cache` neither reads nor writes it.

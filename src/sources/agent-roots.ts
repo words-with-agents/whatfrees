@@ -175,14 +175,20 @@ export function agentRoots(
 /** The projects Claude Code has opened, from `~/.claude.json`; `claude --worktree` puts worktrees in `<project>/.claude/worktrees`. */
 export function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env">): string[] {
   const file = join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
-  const st = statSync(file, { throwIfNoEntry: false });
-  if (st === undefined) return [];
-  const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
-  const last = projectsRead.get(file);
-  if (last?.stamp === stamp) return last.projects;
-  const projects = readClaudeProjects(file);
-  projectsRead.set(file, { stamp, projects });
-  return projects;
+  try {
+    const st = statSync(file, { throwIfNoEntry: false });
+    if (st === undefined) return [];
+    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    const last = projectsRead.get(file);
+    if (last?.stamp === stamp) return last.projects;
+    const projects = readClaudeProjects(file);
+    if (projects === undefined) return [];
+    projectsRead.set(file, { stamp, projects });
+    return projects;
+  } catch {
+    // An inaccessible Claude config must not hide the other agents' roots.
+    return [];
+  }
 }
 
 /**
@@ -191,9 +197,9 @@ export function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env
  */
 const projectsRead = new Map<string, { stamp: string; projects: string[] }>();
 
-function readClaudeProjects(file: string): string[] {
+function readClaudeProjects(file: string): string[] | undefined {
   const text = readText(file);
-  if (text === undefined) return [];
+  if (text === undefined) return undefined;
   try {
     const data: unknown = JSON.parse(text);
     const projects =
@@ -202,7 +208,7 @@ function readClaudeProjects(file: string): string[] {
     return Object.keys(projects).map((path) => path.split("/.claude/worktrees/")[0]!);
   } catch {
     // Claude Code rewrites this file often; a half-written one only hides its own projects.
-    return [];
+    return undefined;
   }
 }
 
@@ -794,10 +800,12 @@ export function discover(
     const workers = [lister, ...readers];
     let running = workers.length;
     let listing = true;
+    let overtime = false;
     // Places listed but not yet handed out, the most wanted last so `pop` takes it.
     const queue: { place: Place; rank: number }[] = [];
     const idle = new Set(readers);
     const feed = () => {
+      if (overtime || performance.now() >= deadline) return;
       for (const reader of idle) {
         if (queue.length === 0) {
           if (listing) return;
@@ -822,13 +830,14 @@ export function discover(
       if (error === undefined) done(result);
       else fail(error);
     };
-    let overtime = false;
     let timer = Number.isFinite(deadline)
       ? setTimeout(
           () => {
             if (!listing || listDeadline <= deadline) return finish();
-            timer = setTimeout(finish, Math.max(0, listDeadline - performance.now()));
             overtime = true;
+            timer = Number.isFinite(listDeadline)
+              ? setTimeout(finish, Math.max(0, listDeadline - performance.now()))
+              : undefined;
           },
           Math.max(0, deadline - performance.now()),
         )
@@ -853,7 +862,7 @@ export function discover(
             result.places.push(place);
           }
           // The lister's places wait for an idle reader; a reader reads the ones it found itself.
-          if (worker === lister) {
+          if (worker === lister && readers.length > 0 && !overtime) {
             for (const place of fresh) queue.push({ place, rank: rank(place.path) });
             queue.sort((a, b) => b.rank - a.rank);
             feed();
