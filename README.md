@@ -33,7 +33,7 @@ Node.js 22.20 or later, on Linux or macOS.
 whatfrees --min 10MB
 ```
 
-It prints what deleting each thing frees, a verdict (`safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`) with its evidence, and a command. Run `whatfrees check --json <path>` right before deleting a worktree. Require exit code 0 and a `safe` verdict for automatic cleanup. An `orphan` may still contain unique work, so have a person inspect it and approve deletion even when the check exits with 0.
+It prints what deleting each thing frees, a verdict (`safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`) with its evidence, and a command. A worktree's `safe` means clean when `git status` last ran, which `checkedAt` dates when that was an earlier run. Run `whatfrees check --json <path>` right before deleting a worktree. Require exit code 0 and a `safe` verdict for automatic cleanup. An `orphan` may still contain unique work, so have a person inspect it and approve deletion even when the check exits with 0.
 
 ```ts
 import { check, scan } from "whatfrees";

@@ -14,8 +14,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { emptyMachine, exampleSource, fingerprint, makeDisk } from "./fixture.ts";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { emptyMachine, exampleSource, fingerprint, makeDisk, WHOLE_TREE } from "./fixture.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
@@ -45,6 +45,115 @@ describe("the packed package", () => {
     const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
   });
+
+  it.each(["fifo", "slow-open"])(
+    "returns despite %s cache access and a stalled disk query",
+    (mode) => {
+      const home = join(unpacked, `blocked-home-${mode}`);
+      const cache = join(unpacked, `blocked-cache-${mode}`);
+      mkdirSync(home);
+      mkdirSync(join(cache, "whatfrees"), { recursive: true });
+      if (mode === "fifo") execFileSync("mkfifo", [join(cache, "whatfrees", "records-v4.json")]);
+      const preload = join(unpacked, `slow-disk-${mode}.cjs`);
+      writeFileSync(
+        preload,
+        `
+      const fs = require('node:fs');
+      const open = fs.promises.open;
+      if (${mode === "slow-open"}) fs.promises.open = (file, ...args) => file.endsWith('records-v4.json')
+        ? new Promise(() => {}) : open(file, ...args);
+      fs.promises.statfs = () => new Promise(() => {});
+      fs.statfsSync = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+      for (const name of ['existsSync', 'statSync', 'lstatSync', 'accessSync']) {
+        const sync = fs[name];
+        fs[name] = (file, ...args) => String(file).endsWith('records-v4.json')
+          ? Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000) : sync(file, ...args);
+      }
+      require('node:module').syncBuiltinESMExports();
+    `,
+      );
+      const bin = join(unpacked, "package/dist/cli.mjs");
+      const out = execFileSync(
+        process.execPath,
+        ["--require", preload, bin, "--only", "docker", "--json", "--budget", "0.1"],
+        {
+          encoding: "utf8",
+          env: { ...emptyMachine(home), XDG_CACHE_HOME: cache },
+          timeout: 2400,
+        },
+      );
+      expect(JSON.parse(out)).toMatchObject({ disk: [], partial: true });
+    },
+  );
+
+  it.each(["expired", "late", "accepted"])(
+    "does not block on a %s cache write",
+    async (mode) => {
+      const cache = join(unpacked, `write-cache-${mode}`);
+      const records = join(cache, "whatfrees", "records-v4.json");
+      const handled = join(cache, "handled");
+      const preload = join(unpacked, `write-${mode}.cjs`);
+      mkdirSync(cache);
+      writeFileSync(
+        preload,
+        `
+      const fs = require('node:fs');
+      const stall = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      const write = fs.writeFileSync;
+      const mode = ${JSON.stringify(mode)};
+      if (!process.send) fs.writeFileSync = () => stall(3400);
+      if (process.send && mode === 'late') process.prependListener('message', (message) => {
+        if (message.type !== 'write') return;
+        stall(1600);
+        process.on('exit', () => write(${JSON.stringify(handled)}, 'handled'));
+      });
+      if (process.send && mode === 'accepted') fs.writeFileSync = (...args) => {
+        stall(3200);
+        return write(...args);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `,
+      );
+      const entry = pathToFileURL(join(unpacked, "package/dist/index.mjs")).href;
+      const out = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+      import { scan } from ${JSON.stringify(entry)};
+      const report = await scan({
+        budget: ${mode === "expired" ? "0.001, startedAt: performance.now() - 10" : "0.5"},
+        sources: [{ id: 'fixture', platforms: [process.platform], detect: () => true, entries: () => [{
+          key: 'entry', what: 'fixture', verdict: 'ask', command: ['whatfrees', 'check', '/tmp'],
+          bytes: { frees: 1, apparent: 1, shared: 0, precision: 'exact' },
+        }] }],
+      });
+      console.log(JSON.stringify(report.entries));
+    `,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+            XDG_CACHE_HOME: cache,
+          },
+          timeout: 2400,
+        },
+      );
+      expect(JSON.parse(out)).toMatchObject([{ id: "fixture:entry" }]);
+      // The report doesn't wait for the write, and the child still finishes one it was given.
+      if (mode === "expired") expect(existsSync(records)).toBe(false);
+      else {
+        if (mode === "late")
+          await vi.waitFor(() => expect(existsSync(handled)).toBe(true), { timeout: 2400 });
+        await vi.waitFor(() => expect(existsSync(records)).toBe(true), { timeout: 4300 });
+        expect(readFileSync(records, "utf8")).toContain("fixture:entry");
+      }
+    },
+    8000,
+  );
 
   it("rejects an orphan under a safe-only cleanup guard without changing plain check", () => {
     const home = join(unpacked, "guard-home");
@@ -95,7 +204,7 @@ describe("the packed package", () => {
       const lib = (await import(
         pathToFileURL(join(unpacked, "package/dist/index.mjs")).href
       )) as typeof import("../src/index.ts");
-      const cacheFile = join(cache, "whatfrees/measure.json");
+      const cacheFile = join(cache, "whatfrees/records-v4.json");
       const previous = process.env.XDG_CACHE_HOME;
       process.env.XDG_CACHE_HOME = cache;
       try {
@@ -132,6 +241,49 @@ describe("the packed package", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  it("starts a bundled app once, with the walker from its own entry", async () => {
+    const pkgDir = join(unpacked, "package");
+    expect(existsSync(join(pkgDir, "dist/measure/walk-host.mjs"))).toBe(true);
+    const app = join(pkgDir, "bundled-app.mjs");
+    writeFileSync(
+      app,
+      `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { scan } from "whatfrees";
+const [log, tree] = process.argv.slice(2);
+appendFileSync(log, "started\\n");
+mkdirSync(tree, { recursive: true });
+writeFileSync(tree + "/blob", Buffer.alloc(64 * 1024, 1));
+const source = { id: "fixture", platforms: ["linux", "darwin"], detect: () => true,
+  entries: () => [{ what: "tree", path: tree, verdict: "ask", command: ["rm", "-rf", "--", tree] }] };
+const report = await scan({ sources: [source], cache: false, budget: 5 });
+console.log(JSON.stringify(report.entries[0].bytes));
+`,
+    );
+    const { build } = await import("vite-plus");
+    // One file holding the app and the library, as an app bundler would emit it.
+    await build({
+      logLevel: "silent",
+      configFile: false,
+      root: pkgDir,
+      build: {
+        ssr: "bundled-app.mjs",
+        outDir: "bundled",
+        rollupOptions: { output: { codeSplitting: false } },
+      },
+      ssr: { noExternal: true },
+    });
+    expect(readdirSync(join(pkgDir, "bundled"))).toEqual(["bundled-app.js"]);
+    const log = join(unpacked, "bundled.log");
+    const out = execFileSync(
+      process.execPath,
+      [join(pkgDir, "bundled/bundled-app.js"), log, join(unpacked, "bundled-tree")],
+      { encoding: "utf8" },
+    );
+    expect(readFileSync(log, "utf8")).toBe("started\n");
+    expect(JSON.parse(out)).toMatchObject({ precision: WHOLE_TREE });
+    expect(JSON.parse(out).frees).toBeGreaterThanOrEqual(64 * 1024);
   }, 60_000);
 
   it("holds the bin", () => {

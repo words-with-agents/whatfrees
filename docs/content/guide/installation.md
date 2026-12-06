@@ -65,6 +65,6 @@ It exits with 0 when the path is `safe` or `orphan`. Check the verdict too: an o
 
 whatfrees prints the command and stops there. An agent should run it automatically only for a `safe` entry after a recheck both succeeds and still reports `safe`. Leave orphans for manual review.
 
-## Where the size cache goes
+## Where the cache goes
 
-whatfrees keeps the sizes of single files in `measure.json`, keyed by path and modification time. The folder is `$XDG_CACHE_HOME/whatfrees` when that is set. Otherwise it is `~/Library/Caches/whatfrees` on macOS and `~/.cache/whatfrees` elsewhere. `--no-cache` neither reads nor writes it.
+whatfrees keeps sizes, slow answers such as `git status`, and the last entry it reported for each place in `records-v4.json`. See [How it stays fast](/guide/speed#the-cache). The folder is `$XDG_CACHE_HOME/whatfrees` when that is set. Otherwise it is `~/Library/Caches/whatfrees` on macOS and `~/.cache/whatfrees` elsewhere. `--no-cache` neither reads nor writes it.

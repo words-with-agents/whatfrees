@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -167,6 +168,90 @@ describe("running sources", () => {
     expect(report.next[0]!.command).toBe("whatfrees --budget 10");
   });
 
+  it("shows a late source's last records, dated, and ends within the budget and a second", async () => {
+    let hang = false;
+    const flaky = defineSource({
+      id: "flaky",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () =>
+        hang ? new Promise<Found[]>(() => {}) : [owned(), owned({ key: "kept", verdict: "ask" })],
+    });
+    const fast = defineSource({
+      id: "fast",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [owned()],
+    });
+    const first = await scan({ sources: [flaky, fast] });
+    expect(first.budget.ms).toBe(scanModule.DEFAULT_BUDGET * 1000);
+    expect(first.entries.every((e) => e.checkedAt === undefined)).toBe(true);
+    // With records to fall back on, a scan with no budget set takes the shorter one.
+    expect((await scan({ sources: [fast] })).budget.ms).toBe(scanModule.WARM_BUDGET * 1000);
+
+    hang = true;
+    const started = performance.now();
+    const report = await scan({ budget: 0.5, sources: [flaky, fast] });
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(report.skipped).toEqual([]);
+    expect(report.partial).toBe(true);
+    const late = report.entries.filter((e) => e.source === "flaky");
+    expect(late.map((e) => [e.id, e.verdict])).toEqual([
+      ["flaky:store", "ask"],
+      ["flaky:kept", "ask"],
+    ]);
+    for (const entry of late) {
+      expect(entry.checkedAt).toBe(new Date(entry.checkedAt!).toISOString());
+      expect(entry.evidence.join(" ")).toMatch(
+        /Checked less than a minute ago; the budget ran out/,
+      );
+      expect(entry.bytes).toEqual({ ...owned().bytes, measuredAt: expect.any(String) });
+    }
+    expect(late[0]!.evidence.join(" ")).toMatch(/It was safe then/);
+    expect(report.entries.find((e) => e.source === "fast")!.checkedAt).toBeUndefined();
+
+    // The records stay as the source last reported them, so a second late run dates them once.
+    const again = await scan({ budget: 0.5, sources: [flaky, fast] });
+    const kept = again.entries.find((e) => e.id === "flaky:kept")!;
+    expect(kept.evidence.filter((line) => line.startsWith("Checked"))).toHaveLength(1);
+  });
+
+  it("estimates a sampled entry by scaling up the folders it walks, and walks it whole with exact", async () => {
+    const tree = mkdtempSync(join(base, "buckets-"));
+    for (let i = 0; i < 64; i++) {
+      const bucket = join(tree, i.toString(16).padStart(2, "0"));
+      mkdirSync(bucket);
+      writeFileSync(join(bucket, "blob"), Buffer.alloc(64 * 1024, 1));
+    }
+    const paths = Array.from({ length: 16 }, (_, i) =>
+      join(tree, (i * 4).toString(16).padStart(2, "0")),
+    );
+    const source = defineSource({
+      id: "sampled",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [
+        {
+          what: "buckets",
+          path: tree,
+          verdict: "ask",
+          command: ["rm", "-rf", "--", tree],
+          sample: { paths, scale: 4 },
+        },
+      ],
+    });
+    const estimate = (await scan({ sources: [source], cache: false })).entries[0]!;
+    const exact = (await scan({ sources: [source], exact: true })).entries[0]!;
+    expect(estimate.bytes.precision).toBe("estimate");
+    expect(estimate.evidence.join(" ")).toMatch(/estimated from 16 of its 64 folders/);
+    expect(exact.bytes.precision).toBe(WHOLE_TREE);
+    // The tree's own folder isn't in the sample; the 64 blobs are.
+    expect(estimate.bytes.frees).toBeGreaterThanOrEqual(64 * 64 * 1024);
+    expect(Math.abs(estimate.bytes.frees - exact.bytes.frees)).toBeLessThan(
+      exact.bytes.frees * 0.1,
+    );
+  });
+
   it("asks owners but walks nothing with a budget of 0", async () => {
     const report = await scan({
       budget: 0,
@@ -294,6 +379,22 @@ describe("running sources", () => {
     );
   });
 
+  it("keys records by the build that wrote them, so another build's start empty", async () => {
+    const dir = join(cacheHome, "whatfrees");
+    const cache = await openCache(dir);
+    cache.set("/somewhere", "stamp", { frees: 1, apparent: 1, shared: 0, precision: "exact" });
+    await cache.save();
+    const file = join(dir, "records-v4.json");
+    const written = JSON.parse(readFileSync(file, "utf8"));
+    const { version } = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    expect(written.build).toBe(`${version}+4`);
+    expect((await openCache(dir)).last("/somewhere")).toBeDefined();
+    writeFileSync(file, JSON.stringify({ ...written, build: "0.0.0-other+4" }));
+    expect((await openCache(dir)).last("/somewhere")).toBeUndefined();
+  });
+
   it("applies current source precision to an already measured leaf", async () => {
     const parent = mkdtempSync(join(base, "leaf-precision-"));
     const path = join(parent, "file");
@@ -403,5 +504,27 @@ describe("running sources", () => {
     await expect(
       scan({ sources: [exampleSource(disk.leftovers)], only: ["nope"] }),
     ).rejects.toThrow(/No source named nope/);
+  });
+
+  it("shows dated liveness even without --all", async () => {
+    const source = defineSource({
+      id: "owned",
+      platforms: ["linux", "darwin"],
+      detect: () => true,
+      entries: () => [owned({ verdict: "live", command: ["whatfrees", "check", disk.leftovers] })],
+    });
+    const fresh = await scan({ sources: [source] });
+    expect(fresh.entries).toEqual([]);
+    const silent = { ...source, entries: () => new Promise<never>(() => {}) };
+    for (const all of [false, true]) {
+      const report = await scan({ sources: [silent], budget: 0, all });
+      expect(report.entries).toMatchObject([
+        {
+          verdict: "live",
+          checkedAt: expect.any(String),
+          command: expect.stringMatching(/^whatfrees check /),
+        },
+      ]);
+    }
   });
 });

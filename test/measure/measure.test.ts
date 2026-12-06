@@ -1,9 +1,12 @@
 import {
   closeSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
+  readFileSync,
   rmSync,
   statfsSync,
   symlinkSync,
@@ -16,6 +19,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { WHOLE_TREE } from "../fixture.ts";
 import { makeScratch } from "../scratch.ts";
 import { diskUsage, measure } from "../../src/measure.ts";
+import { createWalkHost } from "../../src/measure/index.ts";
 
 // The free-space delta is exact on a file system no one else writes to: tmpfs, or an APFS volume
 // of its own on macOS. The test still retries.
@@ -163,6 +167,33 @@ describe("measure", () => {
     // From the base, kept.bin has both links inside.
     expect(here[1]!.frees).toBeGreaterThan(here[0]!.frees + 2700 * KB);
     expect(here[1]!.shared).toBe(0);
+  });
+
+  it("gives the same numbers from walkers in a child process, and lets them go on close", async () => {
+    const { base, tree } = mixedTree();
+    const here = await measure([tree, base], { workers: 0 });
+    const host = createWalkHost({ workers: 2 });
+    const hosted = await host.measure([tree, base]);
+    const left = host.measure([tree]);
+    host.close();
+    rmSync(base, { recursive: true });
+    expect(hosted).toEqual({ measured: here, timedOut: false });
+    expect(await left).toEqual({
+      measured: [expect.objectContaining({ path: tree, precision: "unmeasured" })],
+      timedOut: true,
+    });
+  });
+
+  it("writes a file whole from the child, even past the wait and after close", async () => {
+    const dir = join(scratch, `written-${fixtures++}`);
+    const file = join(dir, "records.json");
+    const text = "x".repeat(8 * 1024 * KB);
+    const host = createWalkHost({ workers: 1 });
+    // Waits only until the child has the text.
+    await host.write(file, text, performance.now());
+    host.close();
+    await expect.poll(() => existsSync(file) && readFileSync(file, "utf8")).toBe(text);
+    expect(readdirSync(dir)).toEqual(["records.json"]);
   });
 
   it("measures a file, and a symlink without following it", async () => {
