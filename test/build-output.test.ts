@@ -151,6 +151,44 @@ const summary = (entries: Entry[]) =>
     .sort((a, b) => a[0]!.localeCompare(b[0]!));
 
 describe("build-output", () => {
+  it("reads project additions and deletions committed to T3's WAL and falls back without a snapshot", async () => {
+    const added = join(base, "added");
+    const deleted = join(base, "deleted");
+    const fallback = join(home, ".t3/worktrees/bucket/project");
+    for (const crate of [added, deleted, fallback]) {
+      mkdirSync(join(crate, ".git"), { recursive: true });
+      write(join(crate, "Cargo.toml"), "[package]\n");
+      put(join(crate, "target/debug/bin"));
+      age(crate);
+    }
+    const file = join(home, ".t3/userdata/statev2.sqlite");
+    mkdirSync(dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`pragma journal_mode = wal;
+        pragma wal_autocheckpoint = 0;
+        create table projection_projects (workspace_root text not null, deleted_at text);`);
+      const insert = db.prepare("insert into projection_projects values (?, null)");
+      insert.run(deleted);
+      db.exec("pragma wal_checkpoint(truncate); begin");
+      db.prepare("update projection_projects set deleted_at = '2026-01-01'").run();
+      insert.run(added);
+      db.exec("commit");
+
+      vi.stubEnv("XDG_CACHE_HOME", join(base, "cache"));
+      expect((await scan(["build-output"])).map((entry) => entry.path)).toEqual([
+        join(added, "target"),
+      ]);
+      vi.stubEnv("XDG_CACHE_HOME", file);
+      expect((await scan(["build-output"])).map((entry) => entry.path)).toEqual([
+        join(fallback, "target"),
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      db.close();
+    }
+  });
+
   it("finds each project's output and asks before the ones that take hours to rebuild", async () => {
     const p = projects();
     for (const dir of [p.aosp, p.linux, p.inTree, p.app, p.crate, p.wasm]) age(dir);

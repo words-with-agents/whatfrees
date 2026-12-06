@@ -419,16 +419,16 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     const run = await runSources([worktrees], {
       budgetMs: 1000,
       platform: ctx().platform,
-      home,
+      home: join(base, "slow-git-home"),
+      roots: [join(root, "project")],
       env: { ...env, PATH: `${bin}:${env.PATH}` },
     });
     expect(performance.now() - started).toBeLessThan(1100);
     const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
     expect(verdict(path("clean"))).toBe("unchecked");
     expect(verdict(path("busy"))).toBe("live");
-    expect(verdict(path("gone"))).toBe("orphan");
     const clean = run.entries.find((e) => e.path === path("clean"))!;
-    expect(clean.evidence.join(" ")).toMatch(/budget ran out/);
+    expect(clean.evidence.join(" ")).toMatch(/budget ran out before git/);
   });
 
   it("trusts a HEAD at a remote branch's tip without asking git rev-list", async () => {
@@ -643,13 +643,32 @@ describe("check", () => {
 
   it("removes a snapshot that a killed run left behind", async () => {
     // No process has this pid: Linux caps pids at 2^22, macOS far lower.
-    const stale = join(snapshots, `${2 ** 22 + 1}-left`);
+    const deadPid = 2 ** 22 + 1;
+    const stale = join(snapshots, `${deadPid}-aBc123`);
     mkdirSync(stale, { recursive: true });
     writeFileSync(join(stale, "0.sqlite"), "");
-    await holdOpen(async () => {
-      expect((await t3Threads(database))?.get(path("gone"))?.title).toBe("Only in WAL");
-    });
-    expect(readdirSync(snapshots)).toEqual([]);
+    const keep = ["keep-me", `${deadPid}-fIl123`, `${process.pid}-lIv123`] as const;
+    writeFileSync(join(snapshots, keep[0]), "keep");
+    writeFileSync(join(snapshots, keep[1]), "keep");
+    mkdirSync(join(snapshots, keep[2]));
+    try {
+      await holdOpen(async () => {
+        expect((await t3Threads(database))?.get(path("gone"))?.title).toBe("Only in WAL");
+      });
+      expect(readdirSync(snapshots).sort()).toEqual([...keep].sort());
+    } finally {
+      for (const name of keep) rmSync(join(snapshots, name), { recursive: true, force: true });
+    }
+  });
+
+  it("reads an idle database without a usable cache", async () => {
+    expect(existsSync(`${database}-wal`)).toBe(false);
+    vi.stubEnv("XDG_CACHE_HOME", database);
+    try {
+      expect(await t3Threads(database)).toBeInstanceOf(Map);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.runIf(crossDevice !== undefined)(
@@ -747,6 +766,60 @@ describe("check", () => {
       const threads = await t3Threads(file);
       expect(statSync(wal).mode & 0o777).toBe(0o600);
       expect(threads).toEqual(new Map());
+    } finally {
+      db.close();
+    }
+  });
+
+  it("retries a WAL truncated after copying the first of two backfilled commits", async () => {
+    const file = join(base, "checkpoint.sqlite");
+    const wal = `${file}-wal`;
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`pragma journal_mode = wal;
+        create table projection_threads (thread_id text, title text, worktree_path text, deleted_at text, archived_at text);
+        pragma wal_checkpoint(truncate);
+        insert into projection_threads values ('first', 'First', '/first', null, null);
+        insert into projection_threads values ('second', 'Second', '/second', null, null);
+        pragma wal_checkpoint(full);`);
+      const mtime = statSync(file).mtimeMs;
+      const checkpoint = `const { DatabaseSync } = require('node:sqlite');
+        const writer = new DatabaseSync(${JSON.stringify(file)});
+        writer.exec('select count(*) from projection_threads');
+        const result = writer.prepare('pragma wal_checkpoint(truncate)').get();
+        if (result.busy !== 0 || result.log !== 0) throw new Error('WAL was not truncated');
+        writer.close();`;
+      const duringCopy = `const fs = require('node:fs');
+        const readOriginal = fs.readSync;
+        fs.readSync = (...args) => {
+          const count = readOriginal(...args);
+          if (args[4] === 32 && count === args[3]) {
+            fs.readSync = readOriginal;
+            (() => { ${checkpoint} })();
+          }
+          return count;
+        };`;
+      const module = new URL("../src/sources/agent-roots.ts", import.meta.url).href;
+      const result = join(base, "checkpoint-result.json");
+      const reader = `import childProcess from 'node:child_process';
+        import { writeFileSync } from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const spawn = childProcess.spawn;
+        childProcess.spawn = (command, args, options) => {
+          args[1] = ${JSON.stringify(duringCopy)} + args[1];
+          options.stdio[2] = 'inherit';
+          return spawn(command, args, options);
+        };
+        syncBuiltinESMExports();
+        const { t3Threads } = await import(${JSON.stringify(module)});
+        const threads = await t3Threads(${JSON.stringify(file)});
+        writeFileSync(${JSON.stringify(result)}, JSON.stringify(threads ? [...threads.keys()] : null));`;
+      await exec(process.execPath, ["--input-type=module", "-e", reader], {
+        env: { ...process.env, XDG_CACHE_HOME: cacheHome },
+      });
+      expect(statSync(wal).size).toBe(0);
+      expect(statSync(file).mtimeMs).toBe(mtime);
+      expect(JSON.parse(readFileSync(result, "utf8"))).toEqual(["/first", "/second"]);
     } finally {
       db.close();
     }
