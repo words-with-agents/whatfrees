@@ -57,10 +57,12 @@ const NO_THREAD = "No T3 Code thread names it, so git alone decides.";
 // The gates read both lines; a release that never prints them would fail runs that went right.
 if (flags.package !== undefined) {
   const dist = join(installed, "dist");
-  const code = readdirSync(dist, { recursive: true })
-    .filter((name) => name.endsWith(".mjs"))
-    .map((name) => readFileSync(join(dist, name), "utf8"))
-    .join("\n");
+  const code = existsSync(cli)
+    ? readdirSync(dist, { recursive: true })
+        .filter((name) => name.endsWith(".mjs"))
+        .map((name) => readFileSync(join(dist, name), "utf8"))
+        .join("\n")
+    : "";
   if (![REPLAYED, NO_THREAD].every((line) => code.includes(line))) {
     console.error(
       `whatfrees@${version} doesn't report fresh T3 thread-read evidence, so these gates can't judge it. The first release after 0.0.1 does; test that one or the local build.`,
@@ -267,7 +269,7 @@ if (!all.some((r) => r.mode === "warm default" && r.answered))
 // Completeness: every place some run listed that existed when a run started must be in that run.
 // `--no-cache` has no records to fall back on, so it may list less, but must say it's partial.
 const union = new Set(all.flatMap((r) => (r.listed ? [...r.listed] : [])));
-for (const run of all.slice(2)) {
+for (const run of all.slice(1)) {
   if (run.listed === undefined) continue;
   const missing = [...union].filter(
     (p) => !run.listed.has(p) && exists(p) && born(p) < run.startedAt,
