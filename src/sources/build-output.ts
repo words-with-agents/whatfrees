@@ -98,19 +98,16 @@ async function text(path: string, limit?: number): Promise<string | undefined> {
   }
 }
 
-/** The projects T3 Code has open, from its database, read without writing to it or its sidecars. */
+/**
+ * The projects T3 Code has open, from its database. An immutable read opens the main file alone,
+ * read-only, and ignores the WAL, so a project added since T3's last checkpoint is missed; that
+ * only hides its build output. A hot rollback journal could only be read by writing.
+ */
 async function t3Projects(home: string): Promise<string[]> {
   const file = t3Database(home);
-  if (file === undefined) return [];
-  const sidecars = ["-wal", "-shm", "-journal"].filter((s) => lstatSync(file + s) !== undefined);
+  if (file === undefined || lstatSync(file + "-journal") !== undefined) return [];
   const uri = pathToFileURL(file);
-  // While T3 Code runs, `readonly_shm` reads its WAL without writing; with no sidecars nothing
-  // else has the file open. A hot rollback journal could only be read by writing.
-  if (sidecars.join() === "-wal,-shm") {
-    uri.searchParams.set("mode", "ro");
-    uri.searchParams.set("readonly_shm", "1");
-  } else if (sidecars.length === 0) uri.searchParams.set("immutable", "1");
-  else return [];
+  uri.searchParams.set("immutable", "1");
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(uri.href, { readOnly: true, timeout: 500 });

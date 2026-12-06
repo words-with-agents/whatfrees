@@ -3,10 +3,20 @@
 // plus T3 Code's thread records. `discover` reads it all in worker threads, so a slow disk stalls
 // them instead of the event loop, and the caller can cut them off at its deadline.
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { availableParallelism } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { cacheDir } from "../cache.ts";
 
 /** Children of a leftover whose mtimes count as its last use; a bigger folder's own mtime covers the rest. */
 const LEFTOVER_CHILDREN = 256;
@@ -338,47 +348,129 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
   return all;
 }
 
-// SQLite can write to a live WAL even with a read-only connection. An immutable connection
-// avoids those writes but ignores the WAL, so only trust it if there are no sidecars and the
-// main file stays unchanged across the read.
-function readState(file: string): string | undefined {
-  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size === 0n) return undefined;
-  if (["-wal", "-shm", "-journal"].some((suffix) => lstat(file + suffix))) return undefined;
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
-}
-
+// SQLite opens the `-wal` read-write even for a read-only connection, so only its own logic keeps
+// it from writing T3 Code's files. While T3 runs, the reader works on a snapshot instead: a hard
+// link to the main file, opened read-only, and a private copy of the WAL. SQLite rebuilds its own
+// `-shm` from that copy and never touches T3's sidecars. With no sidecars, nothing else has the file
+// open and an immutable read needs none. A hot rollback journal can only be read by writing.
+// A T3 checkpoint during the read writes newer pages into the shared main file than the copied WAL
+// knows, so the main file must keep its size, mtime and ctime across the read: one retry, then
+// unknown.
 const THREAD_READER = `
   const { DatabaseSync } = require('node:sqlite');
+  const { closeSync, linkSync, lstatSync, openSync, readSync, rmSync, writeSync } = require('node:fs');
+  const { join } = require('node:path');
   const { pathToFileURL } = require('node:url');
-  const [file] = process.argv.slice(1);
-  const uri = pathToFileURL(file);
-  uri.search = 'immutable=1';
-  const db = new DatabaseSync(uri.href, { readOnly: true });
-  try {
-    db.exec('pragma temp_store = memory; begin');
-    const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
-    const v2 = tables.has('orchestration_v2_projection_threads');
-    const legacy = tables.has('projection_threads');
-    if (!v2 && !legacy) throw new Error('Unknown T3 schema');
-    const fields = 'title, deleted_at as deletedAt, archived_at as archivedAt';
-    const rows = v2 ? db.prepare("select json_extract(payload_json, '$.worktreePath') as path, " + fields +
-      ' from orchestration_v2_projection_threads where path is not null').all() : [];
-    const legacyRows = legacy ? db.prepare('select worktree_path as path, ' + fields +
-      ' from projection_threads where worktree_path is not null' + (v2 ?
-        ' and not exists (select 1 from orchestration_v2_projection_threads as current where current.thread_id = projection_threads.thread_id)' : '')).all() : [];
-    process.send(rows.concat(legacyRows));
-  } finally {
-    db.close();
+  const [file, dir] = process.argv.slice(1);
+  const stat = (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  const stamp = (path) => {
+    const st = stat(path);
+    return st?.isFile() && st.size > 0n ? [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':') : undefined;
+  };
+  const sidecars = () => ['-wal', '-shm', '-journal'].filter((suffix) => stat(file + suffix));
+  function query(uri) {
+    const db = new DatabaseSync(uri.href, { readOnly: true });
+    try {
+      db.exec('pragma temp_store = memory; begin');
+      const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
+      const v2 = tables.has('orchestration_v2_projection_threads');
+      const legacy = tables.has('projection_threads');
+      if (!v2 && !legacy) throw new Error('Unknown T3 schema');
+      const fields = 'title, deleted_at as deletedAt, archived_at as archivedAt';
+      const rows = v2 ? db.prepare("select json_extract(payload_json, '$.worktreePath') as path, " + fields +
+        ' from orchestration_v2_projection_threads where path is not null').all() : [];
+      const legacyRows = legacy ? db.prepare('select worktree_path as path, ' + fields +
+        ' from projection_threads where worktree_path is not null' + (v2 ?
+          ' and not exists (select 1 from orchestration_v2_projection_threads as current where current.thread_id = projection_threads.thread_id)' : '')).all() : [];
+      return rows.concat(legacyRows);
+    } finally {
+      db.close();
+    }
   }
-  process.disconnect();
+  // The WAL's header and the frames that carry its salts: SQLite stops reading at the first frame
+  // that doesn't, so the frames past it, from before T3's last checkpoint, need no copy.
+  function copyWal(from, to) {
+    const source = openSync(from, 'r');
+    const copy = openSync(to, 'wx', 0o600);
+    try {
+      const header = Buffer.alloc(32);
+      if (readSync(source, header, 0, 32, 0) < 32) return;
+      writeSync(copy, header);
+      const size = header.readUInt32BE(8);
+      if (size < 512 || size > 65536 || (size & (size - 1)) !== 0) return;
+      const frame = Buffer.alloc(24 + size);
+      for (let at = 32; readSync(source, frame, 0, frame.length, at) === frame.length; at += frame.length) {
+        if (frame.readUInt32BE(8) !== header.readUInt32BE(16) || frame.readUInt32BE(12) !== header.readUInt32BE(20)) return;
+        writeSync(copy, frame);
+      }
+    } finally {
+      closeSync(source);
+      closeSync(copy);
+    }
+  }
+  function attempt(n) {
+    const found = sidecars();
+    if (found.includes('-journal')) return;
+    const target = found.length === 0 ? file : join(dir, n + '.sqlite');
+    if (target !== file) linkSync(file, target);
+    const before = stamp(target);
+    if (before === undefined) return;
+    const uri = pathToFileURL(target);
+    if (target === file) uri.search = 'immutable=1';
+    else {
+      uri.search = 'mode=ro';
+      if (found.includes('-wal')) copyWal(file + '-wal', target + '-wal');
+    }
+    const rows = query(uri);
+    if (stamp(target) !== before || (target === file && sidecars().length > 0)) return;
+    return rows;
+  }
+  let rows;
+  try {
+    rows = attempt(0) ?? attempt(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Disconnecting before a large message has gone out drops it.
+  if (rows === undefined) process.disconnect();
+  else process.send(rows, () => process.disconnect());
 `;
 
 type ThreadRow = { path: string } & Thread;
 
+/**
+ * Where readers keep their snapshots: whatfrees' cache folder, which sits on the same filesystem as
+ * T3 Code's database on a usual home folder. Each read gets a folder named after this process.
+ */
+function snapshots(): string {
+  return join(cacheDir(process.env, process.platform, homedir()), "t3-snapshots");
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 function readThreads(file: string): Promise<ThreadRow[] | undefined> {
+  const root = snapshots();
+  // A process killed mid-read leaves its folder behind, holding a link to the database.
+  for (const name of list(root)) {
+    const pid = Number.parseInt(name, 10);
+    if (pid !== process.pid && !alive(pid))
+      rmSync(join(root, name), { recursive: true, force: true });
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(root, `${process.pid}-`));
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", THREAD_READER, "--", file], {
+    const done = (rows: ThreadRow[] | undefined) => {
+      rmSync(dir, { recursive: true, force: true });
+      resolve(rows);
+    };
+    const child = spawn(process.execPath, ["-e", THREAD_READER, "--", file, dir], {
       signal: AbortSignal.timeout(2000),
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: {},
@@ -388,8 +480,8 @@ function readThreads(file: string): Promise<ThreadRow[] | undefined> {
       // SAFETY: the reader sends the rows selected by the two queries above.
       if (Array.isArray(message)) rows = message as ThreadRow[];
     });
-    child.once("error", () => resolve(undefined));
-    child.once("close", (code) => resolve(code === 0 ? rows : undefined));
+    child.once("error", () => done(undefined));
+    child.once("close", (code) => done(code === 0 ? rows : undefined));
   });
 }
 
@@ -404,10 +496,8 @@ export function t3Database(home: string): string | undefined {
 /** Threads by physical worktree path; undefined when the database can't be read. */
 export async function t3Threads(file: string): Promise<Map<string, Thread> | undefined> {
   try {
-    const state = readState(file);
-    if (state === undefined) return undefined;
     const rows = await readThreads(file);
-    if (rows === undefined || readState(file) !== state) return undefined;
+    if (rows === undefined) return undefined;
     const threads = new Map<string, Thread>();
     const keys = new Map<string, string>();
     for (const { path, ...thread } of rows) {
