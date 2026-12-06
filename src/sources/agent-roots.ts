@@ -880,6 +880,10 @@ export function discover(
           if (worker === lister) {
             listing = false;
             result.listed = true;
+            if (result.places.length === 0) {
+              result.complete = true;
+              return finish();
+            }
             if (overtime) return finish();
             feed();
           }

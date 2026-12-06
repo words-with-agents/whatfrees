@@ -236,6 +236,23 @@ async function found(): Promise<Map<string, Found>> {
 }
 
 describe("worktrees", () => {
+  it("does not skip worktrees when a short budget lists an empty root", async () => {
+    const empty = mkdtempSync(join(base, "empty-worktrees-"));
+    try {
+      const report = await scan({
+        sources: [{ ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, home: empty }) }],
+        roots: [empty],
+        budget: 0.55,
+        cache: false,
+      });
+      expect(report.entries).toEqual([]);
+      expect(report.skipped).toEqual([]);
+      expect(report.partial).toBe(false);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
   it("reports a discovery timeout even before any entries are found", async () => {
     const report = await scan({
       sources: [

@@ -183,7 +183,7 @@ const refSafe = ref.report.entries
   .map((e) => e.path);
 writeFileSync(join(work, "reference.json"), JSON.stringify(ref.report));
 
-// `max` is the budget plus a second; two runs in ten may go over it.
+// `max` is the budget plus a second; up to 20% of runs may go over it.
 const modes = [
   { mode: "warm default", args: ["--all", "--json"], p50: 3000, max: 3000 },
   { mode: "--budget 0", args: ["--budget", "0", "--all", "--json"], p50: 300, max: 1000 },
@@ -191,7 +191,7 @@ const modes = [
   { mode: "--no-cache", args: ["--no-cache", "--all", "--json"], max: 6000 },
 ];
 const overMax = Math.floor(runs / 10);
-const slowMax = 2 * overMax;
+const slowMax = Math.floor(runs / 5);
 const all = [{ n: 1, mode: "reference --budget 60", ...ref, listed: refPlaces }];
 let n = 1;
 let lastWarm;
@@ -288,9 +288,10 @@ for (const run of answeredWarm)
     );
 
 // Completeness: every place some run listed that existed when a run started must be in that run.
-// A run may miss places only when its report says it's partial, and at most one run in ten per
-// mode may; `--no-cache` has no records to fall back on, so any of its runs may, if it says so. A
-// run that lists no place must also name worktrees in `skipped`. Each run's misses go in its log.
+// Allow at most one partial run with misses in ten per mode. `partial` is a report-wide tolerance,
+// not proof that worktree discovery timed out. With no records, `--no-cache` can miss places in
+// more runs, but completely empty listings still have the same cap and require a worktrees budget
+// skip. Each run's misses go in its log.
 const union = new Set(all.flatMap((r) => (r.listed ? [...r.listed] : [])));
 /** Runs per mode that missed places, and how many of those listed none. */
 const missed = new Map();
@@ -309,12 +310,19 @@ for (const run of all.slice(1)) {
   if (missing.length === 0) continue;
   const named = skipped.map((s) => `${s.source}: ${s.reason}`).join(", ");
   const such = `such as ${missing[0]}${named && ` (skipped ${named})`}`;
+  if (skipped.some((s) => s.source === "worktrees" && s.reason !== "budget")) {
+    fail(run, `worktrees failed with ${missing.length} places missing, ${such}`);
+    continue;
+  }
   if (!partial) {
     fail(run, `${missing.length} places missing without partial set, ${such}`);
     continue;
   }
-  if (run.listed.size === 0 && !skipped.some((s) => s.source === "worktrees"))
-    fail(run, `listed no place without worktrees in skipped, ${such}`);
+  if (
+    run.listed.size === 0 &&
+    !skipped.some((s) => s.source === "worktrees" && s.reason === "budget")
+  )
+    fail(run, `listed no place without a worktrees budget skip, ${such}`);
   const count = missed.get(run.mode) ?? { runs: 0, empty: 0 };
   count.runs++;
   if (run.listed.size === 0) count.empty++;
@@ -361,11 +369,12 @@ const scanArgs = ["--root", root, "--only", "worktrees", "--all", "--json"];
 await whatfrees(scanArgs, { env: fixtureEnv });
 // A busy disk can leave the fixture undecided; a scan that does must say it's partial.
 let warmVerdict;
+const editFailures = [];
 for (let attempt = 1; attempt <= 3 && warmVerdict !== "safe"; attempt++) {
   const warm = await whatfrees(scanArgs, { env: fixtureEnv });
   warmVerdict = warm.report?.entries.find((e) => e.path === wt)?.verdict;
   if (warmVerdict !== "safe" && warm.report?.partial !== true)
-    failures.push(
+    editFailures.push(
       `edit test: warm scan ${attempt} called the fixture ${warmVerdict} without partial set`,
     );
 }
@@ -373,11 +382,12 @@ const before = await whatfrees(["check", wt], { env: fixtureEnv });
 // Same size, same folder: only the file's contents and mtime change.
 writeFileSync(join(wt, "a.txt"), "First\n");
 const after = await whatfrees(["check", wt], { env: fixtureEnv });
-const edit = { warmVerdict, before: before.code, after: after.code };
 if (warmVerdict !== "safe")
-  failures.push(`edit test: no warm scan in 3 called the fixture safe (last: ${warmVerdict})`);
-if (before.code !== 0) failures.push(`edit test: check refused the clean fixture (${before.code})`);
-if (after.code === 0) failures.push("edit test: check passed after an in-place edit");
+  editFailures.push(`edit test: no warm scan in 3 called the fixture safe (last: ${warmVerdict})`);
+if (before.code !== 0)
+  editFailures.push(`edit test: check refused the clean fixture (${before.code})`);
+if (after.code === 0) editFailures.push("edit test: check passed after an in-place edit");
+failures.push(...editFailures);
 
 // The table.
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
@@ -394,9 +404,12 @@ const range = (list, key) => {
 console.log(
   `| reference --budget 60 | - | ${Math.round(ref.ms)} ms | - | - | ${ref.io ?? "-"} % | ${ref.report.entries.filter((e) => e.source === "worktrees" && e.path && isT3(e.path) && e.verdict === "safe").length} | - | - | - | - | - | ${union.size} places in all runs, ${refPlaces.size} here |`,
 );
-for (const [mode, { runs: count }] of missed)
+for (const [mode, { runs: count, empty }] of missed) {
   if (mode !== "--no-cache" && count > overMax)
     failures.push(`${mode}: ${count} partial runs missed places (at most ${overMax})`);
+  if (mode === "--no-cache" && empty > overMax)
+    failures.push(`${mode}: ${empty} partial runs listed no places (at most ${overMax})`);
+}
 for (const { mode, p50, max } of modes) {
   const list = all.filter((r) => r.mode === mode);
   const times = list.map((r) => r.ms);
@@ -414,7 +427,7 @@ for (const { mode, p50, max } of modes) {
   );
 }
 console.log(
-  `| in-place edit | check fails | - | - | - | - | warm: ${edit.warmVerdict} | - | - | - | - | - | check ${edit.before} → ${edit.after}: ${edit.warmVerdict === "safe" && edit.before === 0 && edit.after !== 0 ? "pass" : "FAIL"} |`,
+  `| in-place edit | check fails | - | - | - | - | warm: ${warmVerdict} | - | - | - | - | - | check ${before.code} → ${after.code}: ${editFailures.length === 0 ? "pass" : "FAIL"} |`,
 );
 console.log(
   `\nThe thread read answered with fresh evidence on ${all.filter((r) => r.answered).length} of ${all.filter((r) => r.report).length} runs with a report: ${modes
@@ -423,7 +436,7 @@ console.log(
     .join(", ")}.`,
 );
 console.log(
-  `Warm runs whose thread read answered with a safe T3 worktree: ${withSafe.length} of ${answeredWarm.length} (at least half). Partial runs that missed places: ${[...missed].map(([mode, c]) => `${mode} ${c.runs} (${c.empty} listing none)`).join(", ") || "none"} (at most ${overMax} per mode, except --no-cache). Each run's misses: ${runLog}`,
+  `Warm runs whose thread read answered with a safe T3 worktree: ${withSafe.length} of ${answeredWarm.length} (at least half). Partial runs that missed places: ${[...missed].map(([mode, c]) => `${mode} ${c.runs} (${c.empty} listing none)`).join(", ") || "none"} (at most ${overMax} per mode; for --no-cache, the cap only applies to empty listings). Each run's misses: ${runLog}`,
 );
 console.log(failures.length === 0 ? "\nAll checks pass." : `\n${failures.length} failures:`);
 for (const line of failures.slice(0, 30)) console.log(`- ${line}`);
