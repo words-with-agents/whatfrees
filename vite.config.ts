@@ -1,4 +1,12 @@
+import { readFileSync } from "node:fs";
 import { defineConfig, type UserConfig } from "vite-plus";
+
+// The records cache is keyed by it, so another build's records start empty.
+const pkg: unknown = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
+const version =
+  typeof pkg === "object" && pkg !== null && "version" in pkg ? String(pkg.version) : undefined;
+if (version === undefined) throw new Error("package.json has no version.");
+const define = { __WHATFREES_VERSION__: JSON.stringify(version) };
 
 const truth = [
   "test/build-output.test.ts",
@@ -7,8 +15,10 @@ const truth = [
 ];
 
 const config: UserConfig = defineConfig({
+  define,
   // ESM with types, one entry per subpath export and the bin, and publint on the result. One file per
   // source module, so a bundler that takes one function from an entry loads only the modules it needs.
+  // `measure/walk-host` is the walker process's own entry, spawned by path, not imported.
   pack: {
     entry: {
       index: "src/index.ts",
@@ -16,6 +26,7 @@ const config: UserConfig = defineConfig({
       measure: "src/measure.ts",
       sources: "src/sources.ts",
       schema: "src/schema.ts",
+      "measure/walk-host": "src/measure/walk-host.ts",
     },
     unbundle: true,
     platform: "node",
@@ -24,6 +35,7 @@ const config: UserConfig = defineConfig({
     dts: true,
     clean: true,
     publint: true,
+    define,
   },
   test: {
     // On shared CI runners a test that races a timeout or a killed process can lose to a slow

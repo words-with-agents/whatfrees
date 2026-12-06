@@ -14,7 +14,7 @@ For each thing that holds space, whatfrees reports:
 - **A verdict.** `safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`, with the evidence behind it. See [Verdicts](/guide/verdicts).
 - **The command.** A POSIX shell command, quoted, built from a short list of known verbs.
 
-It runs on Linux and macOS. It reads and prints. It never deletes, moves or changes your files. The one file it writes is its own size cache.
+It runs on Linux and macOS. It reads and prints. It never deletes, moves or changes your files. The one file it writes is its own cache.
 
 ```sh
 whatfrees --min 10MB

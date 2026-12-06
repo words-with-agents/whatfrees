@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createOut, failure, FailureError, readerFlags, type Renderer } from "readerly";
 import { quote } from "./command.ts";
-import { check, DEFAULT_BUDGET, scan } from "./scan.ts";
+import { check, DEFAULT_BUDGET, scan, WARM_BUDGET } from "./scan.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { Bytes, Entry, Report } from "./schema.ts";
 import { sources } from "./sources.ts";
@@ -18,11 +18,12 @@ Usage:
 Options:
   --only <ids>     run only these sources, comma-separated
   --root <dir>     also look in this directory; repeatable
-  --budget <s>     seconds for the whole scan (default ${DEFAULT_BUDGET}); 0 asks owners and walks nothing
+  --budget <s>     seconds for the whole scan (default ${DEFAULT_BUDGET}, or ${WARM_BUDGET} once a run left
+                   records); 0 asks owners and walks nothing
   --min <size>     hide entries that free less, such as 200MB (default 50MB)
   --exact          walk every tree to the end, whatever the budget
   --all            also show entries in use or under --min
-  --no-cache       don't read or write the size cache
+  --no-cache       don't read or write the cache
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
   --json           print the whatfrees/report@1 document
   --version        print the version
@@ -73,7 +74,13 @@ function formatBytes(bytes: number): string {
 function sizeText(bytes: Bytes): string {
   if (bytes.precision === "unmeasured") return "unmeasured";
   const prefix =
-    bytes.precision === "lower-bound" ? "≥" : bytes.precision === "upper-bound" ? "≤" : "";
+    bytes.precision === "lower-bound"
+      ? "≥"
+      : bytes.precision === "upper-bound"
+        ? "≤"
+        : bytes.precision === "estimate"
+          ? "~"
+          : "";
   return `${prefix}${formatBytes(bytes.frees)}`;
 }
 
@@ -208,7 +215,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     )
       throw usageError("--require is only for whatfrees check and accepts safe or orphan.");
     if (command === undefined) {
-      const report = await scan(scanOptions(parsed.values));
+      // The budget counts from the process's start, so the run ends within it however slow loading was.
+      const report = await scan({ ...scanOptions(parsed.values), startedAt: 0 });
       out.set(report);
       out.write(reportText(report));
       for (const step of report.next)

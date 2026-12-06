@@ -76,7 +76,11 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "whatfrees check --require=orphan <target> && rm -rf -- <target>",
 ];
 
-const patterns = ALLOWED_COMMANDS.map((pattern) => pattern.split(" "));
+/** The allowed commands by verb and length, so a command is checked against a few, not all. */
+const patterns = Map.groupBy(
+  ALLOWED_COMMANDS.map((pattern) => pattern.split(" ")),
+  (words) => `${words[0]} ${words.length}`,
+);
 
 function fits(token: string, word: string): boolean {
   if (token === "<target>") return fits("<path>", word);
@@ -92,12 +96,13 @@ function fits(token: string, word: string): boolean {
 }
 
 function matching(argv: readonly string[]): string[] | undefined {
-  return patterns.find(
-    (pattern) =>
-      pattern.length === argv.length &&
-      pattern.every((token, i) => fits(token, argv[i]!)) &&
-      new Set(argv.filter((_, i) => pattern[i] === "<target>")).size <= 1,
-  );
+  return patterns
+    .get(`${argv[0]} ${argv.length}`)
+    ?.find(
+      (pattern) =>
+        pattern.every((token, i) => fits(token, argv[i]!)) &&
+        new Set(argv.filter((_, i) => pattern[i] === "<target>")).size <= 1,
+    );
 }
 
 /** Whether `argv` matches one of `ALLOWED_COMMANDS`. */

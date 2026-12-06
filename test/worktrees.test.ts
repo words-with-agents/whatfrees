@@ -21,11 +21,13 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
+import { main } from "../src/main.ts";
 import { check, scan } from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
+import type { Entry } from "../src/schema.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
-import { t3Threads } from "../src/sources/agent-roots.ts";
+import { discover, readT3Threads, t3Threads } from "../src/sources/agent-roots.ts";
 import { buildOutputSources } from "../src/sources/build-output.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 import { WHOLE_TREE } from "./fixture.ts";
@@ -236,19 +238,22 @@ async function found(): Promise<Map<string, Found>> {
 describe("worktrees", () => {
   it("reports a discovery timeout even before any entries are found", async () => {
     const report = await scan({
-      sources: [{ ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, deadline: 0 }) }],
+      sources: [
+        { ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, home, deadline: 0 }) },
+      ],
       roots: [root],
       exact: true,
       cache: false,
     });
-    expect(report.entries).toEqual([]);
+    // T3 Code's database is named without discovery; no place is.
+    expect(report.entries.map((e) => e.id)).toEqual(["worktrees:t3-database"]);
     expect(report.partial).toBe(true);
     expect(report.next).toContainEqual(
       expect.objectContaining({ command: "whatfrees --budget 10" }),
     );
   });
 
-  it("reports a Git budget timeout even when the worktree size is cached", async () => {
+  it("shows the last record, dated, for a checkout git didn't answer for in time, and unchecked without one", async () => {
     const scanRoot = join(base, "status-root");
     const checkout = join(scanRoot, "slow-status");
     mkdirSync(scanRoot);
@@ -292,21 +297,53 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     const retry = expect.objectContaining({ command: "whatfrees --budget 10" });
     vi.stubEnv("XDG_CACHE_HOME", join(base, "status-cache"));
     try {
-      const cold = await scan({ ...options("ok"), exact: true });
-      expect(cold.entries).toMatchObject([{ path: checkout, verdict: "safe" }]);
-
-      const timedOut = await scan({ ...options("timeout"), budget: 2 });
-      expect(timedOut.entries).toMatchObject([
+      const unrecorded = await scan({ ...options("timeout"), budget: 2, cache: false });
+      expect(unrecorded.entries).toMatchObject([
         {
           path: checkout,
           verdict: "unchecked",
           evidence: expect.arrayContaining(["The budget ran out before git status answered."]),
+        },
+      ]);
+
+      const cold = await scan({ ...options("ok"), exact: true });
+      expect(cold.entries).toMatchObject([{ path: checkout, verdict: "safe" }]);
+      // Its folder moves, so git status has to run again; it stays out of `live`.
+      age(checkout, 4, gitdir("slow-status"));
+
+      const started = performance.now();
+      const timedOut = await scan({ ...options("timeout"), budget: 2 });
+      expect(performance.now() - started).toBeLessThan(3000);
+      expect(timedOut.entries).toMatchObject([
+        {
+          path: checkout,
+          verdict: "ask",
+          checkedAt: expect.any(String),
+          command: `whatfrees check ${checkout}`,
           cached: true,
           bytes: { frees: cold.entries[0]!.bytes.frees, precision: WHOLE_TREE },
         },
       ]);
+      expect(timedOut.entries[0]!.evidence.join(" ")).toMatch(
+        /Clean, pushed .* Checked less than a minute ago; the budget ran out before whatfrees checked again\. It was safe then/,
+      );
       expect(timedOut.partial).toBe(true);
       expect(timedOut.next).toContainEqual(retry);
+
+      // The stopped git status is kept with its date: the same budget doesn't wait on it again.
+      const again = performance.now();
+      const plateau = await scan({ ...options("timeout"), budget: 2 });
+      expect(performance.now() - again).toBeLessThan(1500);
+      expect(plateau.entries).toMatchObject([
+        { path: checkout, verdict: "unchecked", command: `whatfrees check ${checkout}` },
+      ]);
+      expect(plateau.entries[0]!.evidence.join(" ")).toMatch(
+        new RegExp(
+          `git status ran \\d\\.\\d s without an answer on \\d{4}-.*whatfrees check ${checkout} runs it again`,
+        ),
+      );
+      // A moved stamp asks git again.
+      age(checkout, 5, gitdir("slow-status"));
 
       const failed = await scan({ ...options("error"), budget: 2 });
       expect(failed.entries).toMatchObject([
@@ -747,6 +784,31 @@ describe("check", () => {
     }
   });
 
+  it("keys threads by their folder's physical path, and an open thread's symlink by its target", async () => {
+    const file = join(base, "linked.sqlite");
+    const linked = join(base, "linked-project");
+    symlinkSync(join(root, "project"), linked);
+    const alias = join(base, "alias-to-clean");
+    symlinkSync(path("clean"), alias);
+    const db = new DatabaseSync(file);
+    db.exec(`create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text);
+      insert into projection_threads values ('a', 'Through a link', '${join(linked, "dirty")}', null, null);
+      insert into projection_threads values ('b', 'Gone', '${join(linked, "never-existed")}', '2026-11-01T00:00:00Z', null);
+      insert into projection_threads values ('c', 'Aliased', '${alias}', null, null);`);
+    db.close();
+    const threads = (await t3Threads(file))!;
+    expect(threads.get(path("dirty"))?.title).toBe("Through a link");
+    expect(threads.get(path("never-existed"))?.title).toBe("Gone");
+    expect(threads.get(path("clean"))?.title).toBe("Aliased");
+  });
+
+  it("gives up on T3 Code's threads at their own deadline, naming the database still", async () => {
+    expect(await readT3Threads(home, performance.now())).toEqual({ database });
+    expect((await readT3Threads(home, Infinity)).threads?.get(path("open-thread"))?.title).toBe(
+      "Open work",
+    );
+  });
+
   it("keeps legacy-only open threads during a T3 upgrade", async () => {
     const upgrade = join(base, "upgrade.sqlite");
     const db = new DatabaseSync(upgrade);
@@ -884,6 +946,7 @@ describe("check", () => {
 describe("earlier runs", () => {
   const sized = path("sized");
   let cacheHome: string;
+  let xdgCache: string;
   let cache: Cache;
   const entry = async (target = sized) => {
     const run = await runSources([worktrees], {
@@ -898,7 +961,8 @@ describe("earlier runs", () => {
   };
 
   beforeEach(() => {
-    cacheHome = mkdtempSync(join(base, "cache-"));
+    xdgCache = mkdtempSync(join(base, "cache-"));
+    cacheHome = join(xdgCache, "whatfrees");
   });
 
   beforeAll(async () => {
@@ -910,15 +974,200 @@ describe("earlier runs", () => {
     age(sized, 3, gitdir("sized"));
   });
 
-  it("notices a tracked file edited in place on a warm scan", async () => {
-    expect((await entry()).verdict).toBe("safe");
+  it("reuses git status while the folder, index and HEAD hold, and check still catches an in-place edit", async () => {
+    const cold = await entry();
+    expect(cold).toMatchObject({ verdict: "safe" });
+    expect(cold.checkedAt).toBeUndefined();
+    const checkSafe = async () => {
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        return await main(["check", "--require=safe", sized]);
+      } finally {
+        stdout.mockRestore();
+      }
+    };
+    expect(await checkSafe()).toBe(0);
     const tracked = join(sized, "big.bin");
     const original = readFileSync(tracked);
     try {
+      // Rewriting a tracked file in place moves none of the checkout's stamps.
       writeFileSync(tracked, Buffer.alloc(original.length + 1, 2));
-      expect((await entry()).verdict).toBe("unsaved");
+      const warm = await entry();
+      expect(warm.verdict).toBe("safe");
+      expect(warm.evidence.join(" ")).toMatch(
+        /git status was clean less than a minute ago; its folder, index and HEAD haven't changed since.*clean when git status last ran; whatfrees check runs it again/,
+      );
+      // `safe` stays `safe`, dated by the git status it rests on.
+      expect(Date.now() - Date.parse(warm.checkedAt!)).toBeLessThan(60_000);
+      expect(await checkSafe()).toBe(1);
+      expect((await check(sized)).verdict).toBe("unsaved");
+      vi.stubEnv("XDG_CACHE_HOME", xdgCache);
+      try {
+        const report = await scan({
+          budget: 2,
+          roots: [root],
+          sources: [
+            {
+              ...worktrees,
+              entries: async (context) =>
+                (await worktrees.entries({ ...context, home, env })).filter(
+                  (item) => item.path === sized,
+                ),
+            },
+          ],
+        });
+        expect(report.entries).toMatchObject([{ verdict: "safe", checkedAt: warm.checkedAt }]);
+        expect(report.totals.safe).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     } finally {
       writeFileSync(tracked, original);
+    }
+    expect(await checkSafe()).toBe(0);
+  });
+
+  it("replays records only of places under the roots of the current run", async () => {
+    const rootA = mkdtempSync(join(base, "root-a-"));
+    const rootB = mkdtempSync(join(base, "root-b-"));
+    writeFileSync(join(rootA, "leftover"), "a");
+    writeFileSync(join(rootB, "leftover"), "b");
+    cache = await openCache(cacheHome);
+    const options = (roots: string[]) => ({
+      budgetMs: 2000,
+      platform: ctx().platform,
+      home,
+      env,
+      roots,
+      cache,
+    });
+    await runSources([worktrees], options([rootA]));
+    await runSources([worktrees], options([rootB]));
+    const paths = (run: { entries: readonly { path?: string }[] }) =>
+      run.entries.map((e) => e.path);
+    // A listing cut short, and a source that never answers: both fall back on records.
+    const cut = {
+      ...worktrees,
+      entries: (c: SourceContext) => worktrees.entries({ ...c, deadline: 0 }),
+    };
+    const silent = { ...worktrees, entries: () => new Promise<never>(() => {}) };
+    for (const source of [cut, silent]) {
+      const run = await runSources([source], { ...options([rootB]), budgetMs: 200 });
+      expect(paths(run)).not.toContain(join(rootA, "leftover"));
+      // Records under the agents' own roots still stand in.
+      expect(paths(run)).toContain(sized);
+      const replay = await runSources([source], { ...options([rootA]), budgetMs: 200 });
+      expect(paths(replay)).toContain(join(rootA, "leftover"));
+      expect(paths(replay)).not.toContain(join(rootB, "leftover"));
+    }
+    rmSync(join(rootA, "leftover"));
+    await runSources([worktrees], options([rootA]));
+    const replay = await runSources([silent], { ...options([rootA]), budgetMs: 200 });
+    expect(paths(replay)).not.toContain(join(rootA, "leftover"));
+  });
+
+  it("keeps no earlier thread read: a run whose read misses leaves T3 Code checkouts at ask", async () => {
+    cache = await openCache(cacheHome);
+    const verdictOf = (list: readonly Found[], name: string) =>
+      list.find((e) => e.path === path(name))!;
+    const read = await worktrees.entries(ctx({ facts: cache }));
+    expect(verdictOf(read, "clean").verdict).toBe("safe");
+    const journal = `${database}-journal`;
+    writeFileSync(journal, "");
+    try {
+      const missed = await worktrees.entries(ctx({ facts: cache }));
+      for (const name of ["clean", "open-thread"]) {
+        expect(verdictOf(missed, name).verdict).toBe("ask");
+        expect(verdictOf(missed, name).evidence?.join(" ")).toMatch(/couldn't be verified/);
+      }
+    } finally {
+      rmSync(journal);
+    }
+  });
+
+  it("calls a discovery too short to read incomplete, so records stand in for what it didn't read", async () => {
+    // A listing that ends in time still hasn't looked inside the checkouts for Claude Code's worktrees.
+    const extra = mkdtempSync(join(base, "short-"));
+    writeFileSync(join(extra, "leftover"), "");
+    const found = await discover(
+      { home, env, roots: [extra] },
+      performance.now() + 100,
+      undefined,
+      Infinity,
+    );
+    expect(found.places.length).toBeGreaterThan(0);
+    expect(found.complete).toBe(false);
+  });
+
+  it("keeps Claude Code's worktrees in scope, wherever their repository is", () => {
+    const inScope = worktrees.scope!(ctx());
+    const entry = (path: string) => ({ id: `worktrees:${path}`, path }) as Entry;
+    expect(inScope(entry("/elsewhere/repo/.claude/worktrees/agent-1"))).toBe(true);
+    expect(inScope(entry("/elsewhere/repo/leftover"))).toBe(false);
+  });
+
+  it("lists known places from the last listing and still finds checkouts a folder gains", async () => {
+    const extra = mkdtempSync(join(base, "listed-"));
+    const group = join(extra, "group");
+    mkdirSync(group);
+    // A name an object inherits, and a file a checkout replaces.
+    mkdirSync(join(extra, "constructor"));
+    writeFileSync(join(extra, "swapped"), "");
+    const options = () => ({ facts: cache, roots: [extra] });
+    cache = await openCache(cacheHome);
+    const first = await worktrees.entries(ctx(options()));
+    expect(first.find((e) => e.path === group)?.what).toBe("folder under --root");
+    const listing = cache.lastFact("worktrees:listing") as Record<string, Record<string, string>>;
+    expect(listing[join(root, "project")]?.clean).toBe("worktree");
+    expect(listing[extra]?.group).toBe("folder");
+    // The folder that held nothing becomes a group of checkouts.
+    await git(repo, "worktree", "add", "-q", "--detach", join(group, "inside"), "origin/main");
+    rmSync(join(extra, "swapped"));
+    await git(repo, "worktree", "add", "-q", "--detach", join(extra, "swapped"), "origin/main");
+    const second = await worktrees.entries(ctx(options()));
+    expect(second.map((e) => e.path)).toContain(join(group, "inside"));
+    expect(second.map((e) => e.path)).toContain(path("clean"));
+    expect(second.map((e) => e.path)).toContain(join(extra, "constructor"));
+    expect(second.find((e) => e.path === join(extra, "swapped"))?.what).toMatch(/worktree/);
+    await git(repo, "worktree", "remove", "--force", join(group, "inside"));
+    await git(repo, "worktree", "remove", "--force", join(extra, "swapped"));
+  });
+
+  it("records a place it couldn't decide, dated, and shows it when the next run can't read it", async () => {
+    cache = await openCache(cacheHome);
+    const id = `worktrees:${sized}`;
+    const run = (budgetMs: number) =>
+      runSources([worktrees], { budgetMs, platform: ctx().platform, home, env, cache });
+    const bin = join(base, "hung-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    const hung = await runSources([worktrees], {
+      budgetMs: 1000,
+      platform: ctx().platform,
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
+      cache,
+    });
+    expect(hung.entries.find((e) => e.id === id)?.verdict).toBe("unchecked");
+    const kept = cache.record(id);
+    expect(kept?.entry.verdict).toBe("unchecked");
+    // A run with no time to read it shows the record, dated.
+    const late = await run(0);
+    const shown = late.entries.find((e) => e.id === id);
+    expect(shown?.verdict).toBe("unchecked");
+    expect(shown?.checkedAt).toBe(kept!.checkedAt.toISOString());
+  });
+
+  it("asks git status again once the checkout's folder moves", async () => {
+    expect((await entry()).verdict).toBe("safe");
+    writeFileSync(join(sized, "notes.md"), "new\n");
+    // A day off the others, so the folder's stamp moves.
+    age(sized, 4, gitdir("sized"));
+    try {
+      expect((await entry()).verdict).toBe("unsaved");
+    } finally {
+      rmSync(join(sized, "notes.md"));
+      age(sized, 3, gitdir("sized"));
     }
   });
 
@@ -965,23 +1214,88 @@ describe("earlier runs", () => {
     }
   });
 
-  it("asks the remotes again when a shallow fetch keeps the same tip", async () => {
-    const clone = join(base, "shallow-fetch-repo");
-    const checkout = path("shallow-fetch");
-    await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
-    const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
-    const tips = await refs();
-    await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
-    age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
+  it.each([false, true])(
+    "rechecks changed shallow boundaries with the same tip (symlink: %s)",
+    async (symlink) => {
+      const clone = join(base, "shallow-fetch-repo");
+      const checkout = path("shallow-fetch");
+      await git(base, "clone", "-q", "--single-branch", "--branch", "sized", origin, clone);
+      const refs = () => git(clone, "for-each-ref", "--format=%(objectname)", "refs/remotes/");
+      const tips = await refs();
+      await git(clone, "worktree", "add", "-q", "--detach", checkout, "HEAD^");
+      age(checkout, 3, join(clone, ".git", "worktrees", "shallow-fetch"));
+      try {
+        const boundary = join(clone, ".git", "shallow");
+        const target = join(clone, "shallow-target");
+        if (symlink) {
+          writeFileSync(target, await git(clone, "rev-parse", "HEAD^"));
+          symlinkSync(target, boundary);
+        }
+        expect((await entry(checkout)).verdict).toBe("safe");
+        if (symlink) writeFileSync(target, await git(clone, "rev-parse", "HEAD"));
+        else await git(clone, "fetch", "-q", "--depth=1", "origin");
+        expect(await refs()).toBe(tips);
+        expect((await entry(checkout)).verdict).toBe("unsaved");
+        expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      } finally {
+        await git(clone, "worktree", "remove", checkout);
+        rmSync(clone, { recursive: true });
+      }
+    },
+  );
+
+  it("reuses an earlier rev-list answer while the remote tips hold", async () => {
+    const checkout = path("pushed-behind");
+    // A pushed commit that no remote branch points at.
+    const commit = async (...parents: string[]) =>
+      (
+        await git(
+          repo,
+          "commit-tree",
+          ...parents.flatMap((p) => ["-p", p]),
+          "-m",
+          "x",
+          "HEAD^{tree}",
+        )
+      ).trim();
+    const behind = await commit("HEAD");
+    await git(repo, "update-ref", "refs/remotes/origin/ahead", await commit(behind));
+    await git(repo, "worktree", "add", "-q", "--detach", checkout, behind);
+    age(checkout, 3, join(repo, ".git", "worktrees", "pushed-behind"));
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = mkdtempSync(join(base, "no-rev-list-"));
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor a; do [ "$a" = rev-list ] && exit 1; done\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const withoutRevList = async () => {
+      const run = await runSources([worktrees], {
+        budgetMs: Infinity,
+        platform: ctx().platform,
+        home,
+        env: { ...env, PATH: `${bin}:${env.PATH}` },
+        cache: (cache = await openCache(cacheHome)),
+      });
+      await cache.save();
+      return run.entries.find((e) => e.path === checkout)!;
+    };
     try {
+      expect((await withoutRevList()).verdict).toBe("unchecked");
       expect((await entry(checkout)).verdict).toBe("safe");
-      await git(clone, "fetch", "-q", "--depth=1", "origin");
-      expect(await refs()).toBe(tips);
-      expect((await entry(checkout)).verdict).toBe("unsaved");
-      expect((await checkPath(checkout, ctx())).verdict).toBe("unsaved");
+      expect((await withoutRevList()).verdict).toBe("safe");
+      // A new remote tip, even one that can't reach the HEAD, means asking again.
+      const stray = (await git(repo, "commit-tree", "-m", "stray", "HEAD^{tree}")).trim();
+      await git(repo, "update-ref", "refs/remotes/origin/elsewhere", stray);
+      try {
+        expect((await withoutRevList()).verdict).toBe("unchecked");
+      } finally {
+        await git(repo, "update-ref", "-d", "refs/remotes/origin/elsewhere");
+      }
     } finally {
-      await git(clone, "worktree", "remove", checkout);
-      rmSync(clone, { recursive: true });
+      await git(repo, "update-ref", "-d", "refs/remotes/origin/ahead");
+      await git(repo, "worktree", "remove", "--force", checkout);
+      rmSync(bin, { recursive: true });
     }
   });
 

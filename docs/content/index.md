@@ -60,4 +60,4 @@ It reads Git metadata and finds pnpm stores from their settings, without running
 :::
 ::
 
-The only file it writes is its own size cache. Read [For agents](/guide/agents) to see the loop a coding agent follows.
+The only file it writes is its own cache. Read [For agents](/guide/agents) to see the loop a coding agent follows.

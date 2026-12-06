@@ -1,7 +1,9 @@
 // What sits in the agents' worktree roots, read from disk without running git: each place's kind,
 // git metadata, last change and the stamps that tell whether an earlier run's facts still hold,
 // plus T3 Code's thread records. `discover` reads it all in worker threads, so a slow disk stalls
-// them instead of the event loop, and the caller can cut them off at its deadline.
+// them instead of the event loop, and the caller can cut them off at its deadline: one thread
+// lists the roots and hands what it finds to the others, which read each place. T3 Code's threads
+// are read by `readT3Threads` in a process of its own, started before discovery.
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -70,28 +72,51 @@ export interface Discovery {
   places: Place[];
   /** What was read about each place, by path; a place missing here wasn't reached in time. */
   seen: Map<string, Seen>;
-  /** Threads by physical worktree path; undefined when T3 Code's database couldn't be read. */
-  threads: Map<string, Thread> | undefined;
-  /** T3 Code's database file, when it exists. */
-  database?: string;
   /** False when the deadline cut discovery short. */
   complete: boolean;
+  /** The earlier probes still valid and the new ones, to keep for the next run. */
+  probes: Probes;
+  /** What each folder listed held this run, to keep for the next run. */
+  listing: Listing;
 }
+
+/**
+ * Whether a folder with no `.git` groups checkouts, by its path, with the mtime it had when its
+ * children were probed. Adding or removing a child changes that mtime; a child that gains or loses
+ * a `.git` later doesn't, and `whatfrees check` probes again before a delete.
+ */
+export type Probes = Record<string, [mtimeMs: number, groups: boolean]>;
+
+/**
+ * What a listed folder held, by name: a checkout, a folder without `.git`, a file, or something
+ * else. A name listed before keeps its kind, so only new names are probed; a folder is probed
+ * every time, since it can gain a `.git` or checkouts.
+ */
+export type Listing = Record<
+  string,
+  Record<string, "worktree" | "clone" | "folder" | "file" | "other">
+>;
 
 export interface DiscoveryInput {
   home: string;
   env: Readonly<Record<string, string | undefined>>;
   /** Extra directories from `--root`. */
   roots: readonly string[];
-  /** Whether to read T3 Code's thread records. */
-  threads: boolean;
+  /** Probes from earlier runs. */
+  probes?: Probes;
+  /** The listing an earlier run made. */
+  listing?: Listing;
 }
 
 type Message =
-  | { type: "places"; places: Place[] }
+  | { type: "places"; places: Place[]; probes?: Probes; listing?: Listing }
   | { type: "seen"; seen: Seen[] }
-  | { type: "threads"; threads: [string, Thread][] | null; database?: string }
+  /** A reading thread finished what it was sent and wants more. */
+  | { type: "idle" }
   | { type: "done" };
+
+/** What the parent sends a reading thread: places to read, then the end of them. */
+type Order = { type: "read"; places: Place[] } | { type: "end" };
 
 export function lstat(path: string) {
   return lstatSync(path, { throwIfNoEntry: false });
@@ -149,7 +174,17 @@ export function agentRoots(
 
 /** The projects Claude Code has opened, from `~/.claude.json`; `claude --worktree` puts worktrees in `<project>/.claude/worktrees`. */
 export function claudeProjects({ home, env }: Pick<DiscoveryInput, "home" | "env">): string[] {
-  const text = readText(join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json"));
+  const file = join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
+  let projects = projectsRead.get(file);
+  if (projects === undefined) projectsRead.set(file, (projects = readClaudeProjects(file)));
+  return projects;
+}
+
+/** What each `~/.claude.json` named, read once a run: several sources ask, and it can be large. */
+const projectsRead = new Map<string, string[]>();
+
+function readClaudeProjects(file: string): string[] {
+  const text = readText(file);
   if (text === undefined) return [];
   try {
     const data: unknown = JSON.parse(text);
@@ -171,24 +206,82 @@ export function groupsCheckouts(dir: string): boolean {
   return list(dir).some((name) => hasGit(join(dir, name)));
 }
 
+/** Earlier probes and listing to reuse, and the ones that hold this run, reused or new. */
+interface ProbeLog {
+  earlier: Probes;
+  made: Probes;
+  known: Listing;
+  listed: Listing;
+}
+
+function entries(dir: string) {
+  try {
+    return readdirSync(dir, { withFileTypes: true });
+  } catch {
+    // Missing, a file, or not ours to read: nothing in it to list.
+    return [];
+  }
+}
+
+/** `groupsCheckouts`, unless an earlier probe of the folder at the same mtime answered it. */
+function probed(path: string, mtimeMs: number, log: ProbeLog | undefined): boolean {
+  const known = log?.earlier[path];
+  const probe: [number, boolean] =
+    known !== undefined && known[0] === mtimeMs ? known : [mtimeMs, groupsCheckouts(path)];
+  if (log !== undefined) log.made[path] = probe;
+  return probe[1];
+}
+
 /**
  * What a root holds. A folder with no `.git` whose children have one groups checkouts, as T3
  * Code's `<project>/<worktree>`, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
  * do, so its children are listed instead.
  */
-function* listRoot(root: Root, dir = root.dir, depth = 0): Generator<Place> {
-  for (const name of list(dir)) {
-    const path = join(dir, name);
-    const st = lstat(path);
-    if (st === undefined) continue;
-    if (st.isDirectory()) {
-      const dotgit = lstat(join(path, ".git"));
-      if (dotgit !== undefined) {
-        yield { path, agent: root.agent, kind: dotgit.isDirectory() ? "clone" : "worktree" };
-        continue;
-      }
-      if (depth === 0 && groupsCheckouts(path)) {
-        yield* listRoot(root, path, depth + 1);
+function* listRoot(root: Root, dir = root.dir, depth = 0, probes?: ProbeLog): Generator<Place> {
+  const known = probes && Object.hasOwn(probes.known, dir) ? probes.known[dir] : undefined;
+  for (const dirent of entries(dir)) {
+    const path = join(dir, dirent.name);
+    // A kind listed before stands only while the entry is still that type of file, so a file
+    // replaced by a checkout is probed again. Folders are probed every time.
+    const was =
+      known !== undefined && Object.hasOwn(known, dirent.name) ? known[dirent.name] : undefined;
+    let kind: Listing[string][string] | undefined =
+      was === "file"
+        ? dirent.isFile()
+          ? was
+          : undefined
+        : was === "worktree" || was === "clone"
+          ? dirent.isDirectory()
+            ? was
+            : undefined
+          : was === "other" && !dirent.isDirectory() && !dirent.isFile()
+            ? was
+            : undefined;
+    if (kind === undefined) {
+      const dotgit = dirent.isDirectory() ? lstat(join(path, ".git")) : undefined;
+      kind = dirent.isDirectory()
+        ? dotgit === undefined
+          ? "folder"
+          : dotgit.isDirectory()
+            ? "clone"
+            : "worktree"
+        : dirent.isFile()
+          ? "file"
+          : "other";
+    }
+    if (probes !== undefined) {
+      const names = Object.hasOwn(probes.listed, dir) ? probes.listed[dir]! : {};
+      names[dirent.name] = kind;
+      probes.listed[dir] = names;
+    }
+    if (kind === "worktree" || kind === "clone") {
+      yield { path, agent: root.agent, kind };
+      continue;
+    }
+    if (kind === "folder" && depth === 0) {
+      const st = lstat(path);
+      if (st?.isDirectory() && probed(path, st.mtimeMs, probes)) {
+        yield* listRoot(root, path, depth + 1, probes);
         continue;
       }
     }
@@ -196,7 +289,7 @@ function* listRoot(root: Root, dir = root.dir, depth = 0): Generator<Place> {
       path,
       agent: root.agent,
       kind: "leftover",
-      agentFile: st.isFile() && root.agent !== "--root",
+      agentFile: kind === "file" && root.agent !== "--root",
     };
   }
 }
@@ -315,8 +408,12 @@ export function see(place: Place): Seen {
   };
 }
 
-/** Every place in the agents' roots, each path once, handed to `found` root by root. */
-function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Place[] {
+/** Every place in the agents' roots, each path once, handed to `found` in batches. */
+function findPlaces(
+  input: DiscoveryInput,
+  probes: ProbeLog,
+  found: (places: Place[]) => void,
+): Place[] {
   const seen = new Set<string>();
   const all: Place[] = [];
   const add = (root: Root) => {
@@ -324,7 +421,7 @@ function findPlaces(input: DiscoveryInput, found: (places: Place[]) => void): Pl
     if (seen.has(dir)) return;
     seen.add(dir);
     let batch: Place[] = [];
-    for (const place of listRoot({ ...root, dir })) {
+    for (const place of listRoot({ ...root, dir }, dir, 0, probes)) {
       if (seen.has(place.path)) continue;
       seen.add(place.path);
       all.push(place);
@@ -477,11 +574,18 @@ const T3_READER = String.raw`
 
 type ThreadRow = { path: string } & Thread;
 
-function readT3(file: string, kind: "threads" | "projects"): Promise<unknown[] | undefined> {
+/** How long a thread read may take when the caller gives it no deadline. */
+const THREAD_READ_MS = 2000;
+
+function readT3(
+  file: string,
+  kind: "threads" | "projects",
+  timeoutMs = THREAD_READ_MS,
+): Promise<unknown[] | undefined> {
   const root = join(cacheDir(process.env, process.platform, homedir()), "t3-snapshots");
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["-e", T3_READER, "--", file, root, kind], {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs))),
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: {},
     });
@@ -517,25 +621,49 @@ export function t3Database(home: string): string | undefined {
   return physicalPath(join(home, ".t3", "userdata", "statev2.sqlite"));
 }
 
-/** Threads by physical worktree path; undefined when the database can't be read. */
-export async function t3Threads(file: string): Promise<Map<string, Thread> | undefined> {
+/**
+ * Threads by physical worktree path; undefined when the database can't be read within
+ * `timeoutMs`. Most recorded paths are gone, so each is resolved through its folder, and only an
+ * open thread's own path is followed when it's a symlink.
+ */
+export async function t3Threads(
+  file: string,
+  timeoutMs = THREAD_READ_MS,
+): Promise<Map<string, Thread> | undefined> {
   try {
     // SAFETY: the child selects these columns for the threads query.
-    const rows = (await readT3(file, "threads")) as ThreadRow[] | undefined;
+    const rows = (await readT3(file, "threads", timeoutMs)) as ThreadRow[] | undefined;
     if (rows === undefined) return undefined;
     const threads = new Map<string, Thread>();
-    const keys = new Map<string, string>();
-    for (const { path, ...thread } of rows) {
-      let key = keys.get(path);
-      if (key === undefined) keys.set(path, (key = physicalPath(path) ?? resolve(path)));
+    const add = (key: string, thread: Thread) => {
       const previous = threads.get(key);
       if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
+    };
+    const folders = new Map<string, string>();
+    for (const { path, ...thread } of rows) {
+      const dir = dirname(resolve(path));
+      let folder = folders.get(dir);
+      if (folder === undefined) folders.set(dir, (folder = physicalPath(dir) ?? dir));
+      add(join(folder, basename(path)), thread);
+      // An open thread vetoes whatever its path leads to.
+      if (isOpen(thread) && lstat(path)?.isSymbolicLink()) {
+        const target = physicalPath(path);
+        if (target !== undefined) add(target, thread);
+      }
     }
     return threads;
   } catch {
     // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
     return undefined;
   }
+}
+
+/** What `readT3Threads` found. */
+export interface ThreadRead {
+  /** T3 Code's database file, when it exists. */
+  database?: string;
+  /** Threads by physical worktree path; undefined when the database couldn't be read in time. */
+  threads?: Map<string, Thread>;
 }
 
 /** Projects are optional; the worktree roots can still answer if the database cannot. */
@@ -552,31 +680,47 @@ export async function t3ProjectRoots(file: string): Promise<string[]> {
   }
 }
 
-/** Threads that read places at once: a cold disk answers many small reads in parallel far sooner. */
-const THREADS = Math.min(8, availableParallelism());
-
-interface Job {
-  input: DiscoveryInput;
-  /** This thread reads the places whose position modulo `shares` is `share`. */
-  share: number;
-  shares: number;
+/** Reads T3 Code's threads, giving up at `deadline` (a `performance.now()` time). */
+export async function readT3Threads(home: string, deadline: number): Promise<ThreadRead> {
+  const database = t3Database(home);
+  if (database === undefined) return {};
+  const timeoutMs = Number.isFinite(deadline) ? deadline - performance.now() : THREAD_READ_MS;
+  const threads = timeoutMs > 0 ? await t3Threads(database, timeoutMs) : undefined;
+  return threads === undefined ? { database } : { database, threads };
 }
 
-/** The discovery itself, as each worker runs it; `send` gets places as soon as they are read. */
-async function run({ input, share, shares }: Job, send: (message: Message) => void): Promise<void> {
-  // Every thread lists the roots, which is cheap next to reading the places; the first reports them.
-  const places = findPlaces(input, (found) => {
-    if (share === 0) send({ type: "places", places: found });
+/** Threads that read places at once: a cold disk answers many small reads in parallel far sooner. */
+const THREADS = Math.max(1, Math.min(8, availableParallelism()) - 1);
+/**
+ * Discovery shorter than this lists places but starts no reading threads: starting them takes
+ * about as long, and the places go out as their records. Such a discovery is never complete:
+ * Claude Code's worktrees are found by reading the checkouts.
+ */
+const READ_MIN_MS = 250;
+
+type Job = { role: "list"; input: DiscoveryInput } | { role: "read" };
+
+/**
+ * Lists the roots once, sending places in batches as it finds them with the probes made since the
+ * last batch, so a listing the deadline cuts still leaves its probes for the next run.
+ */
+function listing(input: DiscoveryInput, send: (message: Message) => void): void {
+  const log: ProbeLog = {
+    earlier: input.probes ?? {},
+    made: {},
+    known: input.listing ?? {},
+    listed: {},
+  };
+  findPlaces(input, log, (places) => {
+    send({ type: "places", places, probes: log.made, listing: log.listed });
+    log.made = {};
+    log.listed = {};
   });
-  if (input.threads && share === 0) {
-    const database = t3Database(input.home);
-    const threads = database === undefined ? undefined : await t3Threads(database);
-    send({
-      type: "threads",
-      threads: threads === undefined ? null : [...threads],
-      ...(database === undefined ? {} : { database }),
-    });
-  }
+  send({ type: "done" });
+}
+
+/** Reads the places it's sent, checkouts first in each batch, then Claude Code's worktrees in the repositories it met. */
+function reading(send: (message: Message) => void): (order: Order) => void {
   const repos = new Set<string>();
   const read = (batch: readonly Place[]) => {
     for (let i = 0; i < batch.length; i += BATCH) {
@@ -585,44 +729,81 @@ async function run({ input, share, shares }: Job, send: (message: Message) => vo
       send({ type: "seen", seen });
     }
   };
-  const mine = places.filter((_, i) => i % shares === share);
-  // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
-  read(mine.filter((p) => p.kind !== "leftover"));
-  read(mine.filter((p) => p.kind === "leftover"));
-  // Claude Code keeps worktrees inside the repository, so look in each repository this thread
-  // found; two threads that found the same one both report it, and the caller keeps one.
-  const known = new Set(places.map((place) => place.path));
-  for (const repo of repos) {
-    const dir = physicalPath(join(repo, ".claude", "worktrees"));
-    if (dir === undefined || !lstat(dir)?.isDirectory()) continue;
-    const more = [...listRoot({ dir, agent: "Claude Code" })].filter(
-      (place) => !known.has(place.path),
-    );
-    for (const place of more) known.add(place.path);
-    if (more.length === 0) continue;
-    send({ type: "places", places: more });
-    read(more);
-  }
-  send({ type: "done" });
+  return (order) => {
+    if (order.type === "read") {
+      // Checkouts first: git needs them early, and a deadline that cuts discovery cuts leftovers.
+      read(order.places.filter((p) => p.kind !== "leftover"));
+      read(order.places.filter((p) => p.kind === "leftover"));
+      send({ type: "idle" });
+      return;
+    }
+    // Claude Code keeps worktrees inside the repository. Two threads that met the same one both
+    // list it, and the parent keeps each place once.
+    for (const repo of repos) {
+      const dir = physicalPath(join(repo, ".claude", "worktrees"));
+      if (dir === undefined || !lstat(dir)?.isDirectory()) continue;
+      const more = [...listRoot({ dir, agent: "Claude Code" })];
+      if (more.length === 0) continue;
+      send({ type: "places", places: more });
+      read(more);
+    }
+    send({ type: "done" });
+  };
 }
+
+/** Places a reading thread is handed at a time: small, so the most wanted are read first. */
+const CHUNK = 8;
 
 /**
  * Reads the agents' roots in worker threads until `deadline` (a `performance.now()` time). What
- * they haven't read by then is left out of `seen`, and `complete` is false.
+ * they haven't read by then is left out of `seen`, and `complete` is false. A listing still going
+ * at `deadline` may go on until `listDeadline`, so every place is at least listed. Places are read
+ * in the order of `rank`, lowest first, among those listed so far.
  */
-export function discover(input: DiscoveryInput, deadline: number): Promise<Discovery> {
-  const result: Discovery = { places: [], seen: new Map(), threads: undefined, complete: false };
+export function discover(
+  input: DiscoveryInput,
+  deadline: number,
+  rank: (path: string) => number = () => 0,
+  listDeadline = deadline,
+): Promise<Discovery> {
+  const result: Discovery = {
+    places: [],
+    seen: new Map(),
+    complete: false,
+    probes: {},
+    listing: {},
+  };
   if (performance.now() >= deadline) return Promise.resolve(result);
   return new Promise((done, fail) => {
     const listed = new Set<string>();
-    const workers = Array.from(
-      { length: THREADS },
-      (_, share) =>
-        new Worker(new URL(import.meta.url), {
-          workerData: { whatfreesDiscovery: { input, share, shares: THREADS } satisfies Job },
-        }),
+    const spawn = (job: Job) =>
+      new Worker(new URL(import.meta.url), { workerData: { whatfreesDiscovery: job } });
+    const lister = spawn({ role: "list", input });
+    const readers = Array.from(
+      { length: deadline - performance.now() < READ_MIN_MS ? 0 : THREADS },
+      () => spawn({ role: "read" }),
     );
+    const workers = [lister, ...readers];
     let running = workers.length;
+    let listing = true;
+    // Places listed but not yet handed out, the most wanted last so `pop` takes it.
+    const queue: { place: Place; rank: number }[] = [];
+    const idle = new Set(readers);
+    const feed = () => {
+      for (const reader of idle) {
+        if (queue.length === 0) {
+          if (listing) return;
+          reader.postMessage({ type: "end" } satisfies Order);
+        } else {
+          const places = queue
+            .splice(-CHUNK)
+            .reverse()
+            .map((item) => item.place);
+          reader.postMessage({ type: "read", places } satisfies Order);
+        }
+        idle.delete(reader);
+      }
+    };
     const finish = (error?: unknown) => {
       clearTimeout(timer);
       for (const worker of workers) {
@@ -633,8 +814,16 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
       if (error === undefined) done(result);
       else fail(error);
     };
-    const timer = Number.isFinite(deadline)
-      ? setTimeout(finish, Math.max(0, deadline - performance.now()))
+    let overtime = false;
+    let timer = Number.isFinite(deadline)
+      ? setTimeout(
+          () => {
+            if (!listing || listDeadline <= deadline) return finish();
+            timer = setTimeout(finish, Math.max(0, listDeadline - performance.now()));
+            overtime = true;
+          },
+          Math.max(0, deadline - performance.now()),
+        )
       : undefined;
     for (const worker of workers) {
       let finished = false;
@@ -644,20 +833,37 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
       });
       worker.on("message", (message: Message) => {
         if (message.type === "places") {
-          for (const place of message.places)
-            if (!listed.has(place.path)) {
-              listed.add(place.path);
-              result.places.push(place);
-            }
+          Object.assign(result.probes, message.probes);
+          for (const [dir, names] of Object.entries(message.listing ?? {}))
+            result.listing[dir] = {
+              ...(Object.hasOwn(result.listing, dir) ? result.listing[dir] : {}),
+              ...names,
+            };
+          const fresh = message.places.filter((place) => !listed.has(place.path));
+          for (const place of fresh) {
+            listed.add(place.path);
+            result.places.push(place);
+          }
+          // The lister's places wait for an idle reader; a reader reads the ones it found itself.
+          if (worker === lister) {
+            for (const place of fresh) queue.push({ place, rank: rank(place.path) });
+            queue.sort((a, b) => b.rank - a.rank);
+            feed();
+          }
+        } else if (message.type === "idle") {
+          idle.add(worker);
+          feed();
         } else if (message.type === "seen")
           for (const s of message.seen) result.seen.set(s.place.path, s);
-        else if (message.type === "threads") {
-          result.threads = message.threads === null ? undefined : new Map(message.threads);
-          if (message.database !== undefined) result.database = message.database;
-        } else {
+        else {
           finished = true;
+          if (worker === lister) {
+            listing = false;
+            if (overtime) return finish();
+            feed();
+          }
           if (--running > 0) return;
-          result.complete = true;
+          result.complete = readers.length > 0;
           finish();
         }
       });
@@ -670,4 +876,6 @@ export function discover(input: DiscoveryInput, deadline: number): Promise<Disco
 const job = isMainThread
   ? undefined
   : (workerData as { whatfreesDiscovery?: Job } | null)?.whatfreesDiscovery;
-if (job !== undefined) await run(job, (message) => parentPort!.postMessage(message));
+const send = (message: Message) => parentPort!.postMessage(message);
+if (job?.role === "list") listing(job.input, send);
+else if (job?.role === "read") parentPort!.on("message", reading(send));
