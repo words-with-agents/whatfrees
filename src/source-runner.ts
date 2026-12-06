@@ -477,7 +477,8 @@ export async function runSourcesWithOutcome(
         // source found goes out with the sizes it had.
         const result = await by(work, ownerEnd + HARD_GRACE_MS, undefined);
         if (result === undefined) {
-          if (found === undefined) throw new BudgetSpent();
+          if (found === undefined || (sourceTimedOut && found.length === 0))
+            throw new BudgetSpent();
           return {
             entries: found.map((item) => {
               const last = item.path === undefined ? undefined : cache?.last(item.path);
@@ -488,6 +489,10 @@ export async function runSourcesWithOutcome(
             includes,
           };
         }
+        // A source the deadline cut before it listed anything, such as worktrees when the cache
+        // read used up `--budget 0`, didn't answer: like a late one, it shows its records or is
+        // named in `skipped`. One that ran to the end and found nothing has nothing to name.
+        if (sourceTimedOut && result.entries.length === 0) throw new BudgetSpent();
         return {
           entries: result.entries,
           timedOut: sourceTimedOut || result.timedOut,
