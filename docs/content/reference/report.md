@@ -150,7 +150,7 @@ This report has two entries, cut to fit.
 | `bytes` | `Bytes` | What deleting it frees. See below |
 | `verdict` | string | One of the [six verdicts](/guide/verdicts) |
 | `evidence` | string[] | The facts behind the verdict, one short sentence each |
-| `command` | string | A POSIX shell command, its arguments quoted. whatfrees never runs it |
+| `command` | string | A POSIX shell command, its arguments quoted. It may join several commands with `&&`, each one whatfrees prints on its own too, and may start with `sudo`. whatfrees never runs it |
 | `then` | string | A command to run after `command` for the bytes to come back. Optional |
 | `lastUsed` | string or `null` | An ISO 8601 time, or `null` when unknown |
 | `cached` | `true` | The size came from the size cache. Optional |

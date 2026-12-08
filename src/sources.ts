@@ -4,13 +4,16 @@ import { runSourcesWithOutcome } from "./source-runner.ts";
 import type { Cache } from "./cache.ts";
 import type { Entry, Skipped } from "./schema.ts";
 import type { Platform, Source } from "./source.ts";
+import { agentVersions } from "./sources/agent-versions.ts";
 import { buildOutputSources } from "./sources/build-output.ts";
 import { codexSessions } from "./sources/codex-sessions.ts";
 import { devToolSources } from "./sources/dev-tools.ts";
 import { docker } from "./sources/docker.ts";
+import { fleetjobsMirrors } from "./sources/fleetjobs-mirrors.ts";
 import { modelSources } from "./sources/models.ts";
 import { packageManagerSources } from "./sources/package-managers.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
+import { swap } from "./sources/swap.ts";
 import { tmp } from "./sources/tmp.ts";
 import { worktrees } from "./sources/worktrees.ts";
 
@@ -37,7 +40,10 @@ export const sources: readonly Source[] = [
   ...modelSources(),
   ...buildOutputSources(),
   tmp,
+  swap,
   codexSessions,
+  fleetjobsMirrors,
+  agentVersions,
 ];
 
 export interface RunOptions {

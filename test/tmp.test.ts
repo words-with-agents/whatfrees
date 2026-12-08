@@ -13,7 +13,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { tmp } from "../src/sources/tmp.ts";
+import { defineSource, runSources } from "../src/sources.ts";
+import { ageRule, tmp } from "../src/sources/tmp.ts";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "whatfrees-tmp-")));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -128,5 +129,98 @@ describe("tmp", () => {
     expect((await offered({ TMPDIR: alias })).map((entry) => entry.path)).toEqual([
       join(temp, "once"),
     ]);
+  });
+});
+
+describe("the /tmp age rule", () => {
+  /** Rules folders holding `rules`, by folder and file name. */
+  function rules(files: Record<string, string>): string[] {
+    const dirs = ["etc", "usr"].map((dir) => join(temp, "rules", dir));
+    for (const dir of dirs) mkdirSync(dir, { recursive: true });
+    for (const [path, text] of Object.entries(files))
+      writeFileSync(join(temp, "rules", path), text);
+    return dirs;
+  }
+
+  /** The rule's entry, with every file in the temp folder counted as another user's. */
+  async function rule(dirs: string[], folder: string, now = Date.now() + 4 * DAY * 1000) {
+    const found = () =>
+      ageRule({
+        dirs,
+        folder,
+        uid: process.getuid!() + 1,
+        now,
+        stop: () => false,
+      });
+    const run = await runSources(
+      [
+        defineSource({
+          id: "tmp",
+          platforms: ["linux"],
+          detect: () => true,
+          entries: async () => [await found()].filter((entry) => entry !== undefined),
+        }),
+      ],
+      { budgetMs: Infinity, platform: "linux", home: base, env: {}, workers: 0 },
+    );
+    return { found: await found(), entries: run.entries };
+  }
+
+  it.skipIf(process.platform !== "linux")(
+    "offers the age rule when no rule ages /tmp",
+    async () => {
+      const folder = join(temp, "shared");
+      mkdirSync(folder);
+      const runner = join(folder, "pr-runner");
+      mkdirSync(runner);
+      writeFileSync(join(runner, "big"), "x".repeat(64 * 1024));
+      age(20, join(runner, "big"), runner);
+      const old = join(folder, "old");
+      const excluded = join(folder, "excluded-file");
+      writeFileSync(old, "x".repeat(64 * 1024));
+      writeFileSync(excluded, "x".repeat(32 * 1024));
+      age(20, old, excluded);
+      const dirs = rules({
+        "usr/tmp.conf": "D /tmp 1777 root root 30d\n",
+        "etc/tmp-age.conf": "D! /tmp 1777 root root 1d\n",
+        "etc/exclusions.conf": "x /tmp/excluded-*\n",
+      });
+      expect((await rule(dirs, folder, Date.now())).found).toBeUndefined();
+      const { found, entries } = await rule(dirs, folder);
+      expect(found).toMatchObject({
+        key: "age-rule",
+        verdict: "ask",
+        bytes: { frees: 64 * 1024, precision: "estimate" },
+        evidence: expect.arrayContaining([
+          "The systemd-tmpfiles rule for /tmp deletes entries after 30 days.",
+        ]),
+      });
+      const [entry] = entries;
+      expect(entry?.command).toMatch(
+        /^sudo install -m 644 -- \/\S+\/tmpfiles\/whatfrees-tmp\.conf \/etc\/tmpfiles\.d\/00-whatfrees-tmp\.conf && sudo systemd-tmpfiles --clean --prefix=\/tmp$/,
+      );
+      expect(entry?.bytes).toMatchObject({ frees: 64 * 1024, precision: "estimate" });
+    },
+  );
+
+  it("keeps quiet when a rule ages /tmp at 3 days", async () => {
+    const folder = join(temp, "shared");
+    mkdirSync(folder);
+    age(20, folder);
+    const old = join(folder, "old");
+    writeFileSync(old, "x");
+    age(20, old);
+    // tmp-age.conf sorts before tmp.conf, so its line wins; one of the same name in etc/ overrides usr/.
+    const dirs = rules({
+      "usr/tmp.conf": "D /tmp 1777 root root 30d\n",
+      "usr/tmp-age.conf": "q /tmp 1777 root root 30d\n",
+      "etc/tmp-age.conf": "# aged\nq /tmp 1777 root root 3d\n",
+    });
+    expect((await rule(dirs, folder)).found).toBeUndefined();
+    writeFileSync(join(temp, "rules/etc/tmp-age.conf"), "q /tmp 1777 root root 1w\n");
+    expect((await rule(dirs, folder)).found).toMatchObject({ key: "age-rule" });
+    // 00-local.conf sorts before the rule whatfrees installs, so systemd keeps its 30 days.
+    writeFileSync(join(temp, "rules/etc/00-local.conf"), 'q "/tmp" 1777 root root 30d\n');
+    expect((await rule(dirs, folder)).found).toBeUndefined();
   });
 });

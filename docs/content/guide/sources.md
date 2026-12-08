@@ -38,13 +38,13 @@ Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. Wi
 
 The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
-Image sizes are Docker's unique-byte estimates, not upper bounds: pruning can also free a layer shared only by the images it removes. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
+Image sizes are Docker's unique-byte estimates. Each `image rm` entry shows an upper bound on unique bytes freed: Docker may refuse removal or keep a parent image as a dangling image. The estimate omits shared layers, including ones a prune may free if it removes every image that shares them. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
 
 | Entry | Verdict | Command |
 | --- | --- | --- |
 | Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
 | Dangling images | `safe` | `docker image prune -f` |
-| Unused images | `ask` | `docker image prune -a` |
+| Each image with a full ID and no reported containers based on it; the tag is a label | `ask`: check for container image mounts and confirm you can pull or rebuild it. Docker may refuse to remove an image with several tags | `docker image rm <id>` |
 | Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
 | Unused volumes | `ask` | `docker volume rm <name>` |
 
@@ -82,9 +82,34 @@ These are `ask` when idle, with `rm -rf -- <path>` for use after approval. The f
 
 These are `live` when the project changed in the last 7 days, or when a process works in it. The project changed when its folder, or anything directly in it, has a newer modification time: a commit, a new lockfile, an install or a build. For a scratch folder, that includes the thread's own files. The size counts what deleting frees: bytes hard-linked from the pnpm store stay on disk, and the entry reports them as `shared`.
 
+### Cargo and tool caches in scratch folders
+
+In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. They are `live` before the thread has been idle for 7 days by the rule above. After that, Cargo output and folders with a valid `CACHEDIR.TAG` are `safe`, but a cache name alone is `ask`. The command is `rm -rf -- <path>`.
+
 ### Compiler caches
 
 The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. A cache named directly by an environment variable or settings file is `ask` because `rm -rf` removes everything in that folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. whatfrees skips that entry if the path contains `$`, which ccache could expand to a different path. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
+
+## fleetjobs mirrors
+
+The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on a path there that holds a file, the rule fleetjobs itself uses. fleetjobs touches a `.fleetjobs-mirror-used` file in it on each job, and that file's modification time is the last use; a mirror without one dates from its folder's modification time. A folder it can't read is skipped.
+
+A mirror is `live` while a process works inside it or for 3 days after its last use. After that, a marked mirror is `safe` and one without a marker is `ask`, since a stray file can give a parent folder the same shape. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
+
+## Old agent versions
+
+The `agent-versions` source reports the versions that agents' updaters leave next to the one in use. Each version is its own entry, with `rm -rf -- <path>`.
+
+| Tool | Versions | Kept |
+| --- | --- | --- |
+| T3 Code | `~/.t3/runtime/versions/<version>` | `activeVersion` and the update's `fromVersion` and `targetVersion` in `~/.t3/runtime/service-state.json`, and any version newer than the active one |
+| Codex | `~/.codex/packages/standalone/releases/<version>` | the release `current` links to |
+| Claude Code | `~/.local/share/claude/versions/<version>` | the version `~/.local/bin/claude` links to |
+| Corepack | `<corepack-home>/v1/<manager>/<version>` | the versions in `lastKnownGood.json`, excluding their hash suffixes |
+
+Corepack uses `COREPACK_HOME` when set. Otherwise it looks under `node/corepack` in `XDG_CACHE_HOME`, `LOCALAPPDATA`, or `~/.cache`, in that order.
+
+An old version is `safe`, because its tool downloads it again when it needs it. A version a running process executes from, or works inside, is `live`. When a tool names no version in use, such as a Claude Code link that is gone, its versions are `ask`.
 
 ## Old temp folders
 
@@ -92,9 +117,33 @@ The `tmp` source looks at the top level of the temp folder: `TMPDIR` when it nam
 
 Each is `ask`, with `rm -rf -- <path>`: some tools keep state in the temp folder, and a change deeper in the folder isn't seen.
 
+Other users' files in `/tmp` aren't yours to delete one by one, so on Linux the `tmp` source offers a rule instead. It reads the systemd-tmpfiles rules in `/etc/tmpfiles.d`, `/run/tmpfiles.d`, `/usr/local/lib/tmpfiles.d` and `/usr/lib/tmpfiles.d`, where a file overrides one of the same name in a later folder. Of the lines that make `/tmp`, the one in the file whose name sorts first wins, and a line marked `!` runs only at boot. When that line deletes entries after 3 days or less, the source keeps quiet. Otherwise, when other users left entries in `/tmp` untouched for 3 days, one `ask` entry installs the rule `q /tmp 1777 root root 3d`, which ships with whatfrees, and runs it:
+
+```sh
+sudo install -m 644 -- <package>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp
+```
+
+The name starts with `00-` so the rule sorts before the `tmp.conf` most systems ship. The immediate cleanup is limited to `/tmp`. The size is an `estimate` based on old regular files directly under `/tmp`, after checking timestamps and leaving out potential exclusions. It omits directories and files with multiple hard links; locks and shared extents can reduce what it frees. The daily timer then applies the new rule, so check for programs that keep state in `/tmp` longer than three days.
+
+## Swap file
+
+The `swap` source reads `/proc/swaps` on Linux and looks at each swap file, never a partition. A file is reported when it is at least 4 GiB bigger than what the machine needs: twice the swap in use, or half the RAM when that is more, rounded up to a whole GiB. It skips a machine with `resume=` on the kernel command line, which resumes from swap. Without `nohibernate` or `hibernate=no` there either, the evidence says that systemd can still hibernate to the file through EFI, which needs swap as big as the RAM. It leaves files on file systems other than ext4 or XFS alone, where `fallocate` may not make a file `swapon` takes.
+
+The entry is `ask`, its size is `exact`, the file's size minus the new one, and the command rebuilds the file at the same path:
+
+```sh
+sudo swapoff /swapfile && sudo rm -f -- /swapfile && sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
+`swapoff` moves what is in swap back to RAM first, so run it when the RAM has room for it.
+
 ## Codex sessions
 
-The `codex-sessions` source reports each month folder, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that is older than last month. Each is `ask` with `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
+The `codex-sessions` source looks at month folders, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that are older than last month. Each entry is `ask`.
+
+When zstd is installed and the month still holds plain `.jsonl` transcripts, each eligible regular transcript gets its own command: `zstd -q --rm -- <path>`. It compresses only that file in place, leaving neighboring files alone. Codex since June 2026 and loadsheet read the `.jsonl.zst` files, and `codex resume` decompresses one before it writes to it. The size counts the plain transcript whole, as an `upper-bound`.
+
+Otherwise the command is `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
 
 ## Write your own
 
