@@ -119,7 +119,7 @@ This report has two entries, cut to fit.
 | `path` | The disk's `path` |
 | `used` | Bytes in use on the file system, as `df` counts them |
 | `explained` | `bytes.apparent` of entries whose bytes live under their paths on this file system. Overlapping paths on the same file system count once. Entries without paths, such as Docker images, and Ollama entries whose bytes describe model blobs rather than their manifests do not count |
-| `bytes` | `used` minus `explained`, at least 0. With `partial`, sizes cut short make it larger than it is |
+| `bytes` | `used` minus `explained`, at least 0. When the top-level `report.partial` is `true`, sizes cut short can make this gap look larger |
 | `partial` | `true` when the disk is a bind mount, subvolume or subtree of its file system, or has that file system mounted again under it. `used` counts the whole file system, so `bytes` may include space outside this mount; `whatfrees` suggests no map and keeps none for it. Absent otherwise |
 | `largest` | `MapRow[]`: the five biggest rows of a `whatfrees map` of this disk where the space spreads out: no row under one holds over half of it, and none is under another. Only while that map is under a day old |
 | `mappedAt` | ISO 8601 time of that map |

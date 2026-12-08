@@ -33,7 +33,7 @@ whatfrees map [<path>]    list the largest folders no entry holds, on the file s
 
 ## Output
 
-The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts entries verified `safe` in this scan, `Ask first` the `ask` and `orphan` entries, and `Unsaved work` the `unsaved` ones. The next line gives the current free space on the disk, and the one after it how much of the used space the entries explain: their sizes on that disk, each place once, against what `df` counts as used. What they don't explain sits in places no source knows. When that is over 10 GB, `next` suggests `whatfrees map`. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
+The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts entries verified `safe` in this scan, `Ask first` the `ask` and `orphan` entries, and `Unsaved work` the `unsaved` ones. The next line gives the current free space on the disk, and the one after it how much of the used space the entries explain: their sizes on that disk, each place once, against what `df` counts as used. What they don't explain sits in places no source knows. When that is over 10 GB on a whole-file-system mount and there is no fresh map, `next` suggests `whatfrees map`. A partial mount gets a warning instead; you can still run `whatfrees map <path>` to see what the walk can reach. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
 
 ```text
 whatfrees: ok. no problems in 3 entries (0.1 s).
