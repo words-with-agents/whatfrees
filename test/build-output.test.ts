@@ -1,6 +1,6 @@
 // Build output in projects: found from owners and code folders, judged by how long a rebuild
 // takes and whether anything uses it, and freed by its command to the byte.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -18,6 +18,7 @@ import {
 import { lstat } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
 import type { Entry } from "../src/schema.ts";
@@ -56,13 +57,13 @@ function write(path: string, data: string): void {
 const caches = platform === "darwin" ? "Library/Caches" : ".cache";
 const settings = platform === "darwin" ? "Library/Preferences" : ".config";
 
-/** Sets the mtime of `path` and everything under it to three days ago. */
-function age(path: string): void {
+/** Sets the mtime of `path` and everything under it to three days ago, or to `at`. */
+function age(path: string, at = old): void {
   // `readdirSync` with `recursive` follows symlinks, and a kernel `O=` folder links to its tree.
   for (const entry of readdirSync(path, { withFileTypes: true }))
-    if (entry.isDirectory()) age(join(path, entry.name));
-    else lutimesSync(join(path, entry.name), old, old);
-  utimesSync(path, old, old);
+    if (entry.isDirectory()) age(join(path, entry.name), at);
+    else lutimesSync(join(path, entry.name), at, at);
+  utimesSync(path, at, at);
 }
 
 const tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
@@ -374,6 +375,113 @@ describe("build-output", () => {
     expect(entries.find((e) => e.path === join(claude, "target"))?.evidence[0]).toMatch(
       /isn't a git checkout/,
     );
+  });
+});
+
+describe("node_modules and Nuxt output", () => {
+  const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+  /** A Nuxt app with its dependencies installed and built, all `days` old. */
+  function nuxtApp(root: string, days = 10): void {
+    mkdirSync(join(root, ".git"), { recursive: true });
+    write(join(root, "package.json"), "{}\n");
+    put(join(root, "node_modules/nuxt/index.js"));
+    put(join(root, ".nuxt/app.mjs"));
+    put(join(root, ".output/server/index.mjs"));
+    age(root, new Date(Date.now() - days * 24 * 60 * 60 * 1000));
+  }
+
+  it("offers node_modules, .nuxt and .output of a project nobody touched for a week", async () => {
+    nuxtApp(join(home, "code/app"));
+    expect(summary(await scan(["build-output"]))).toEqual([
+      ["code/app/.nuxt", "ask", "rm -rf -- ~/code/app/.nuxt"],
+      ["code/app/.output", "ask", "rm -rf -- ~/code/app/.output"],
+      ["code/app/node_modules", "ask", "rm -rf -- ~/code/app/node_modules"],
+    ]);
+  });
+
+  it("does not mark a tracked and locally edited dependency safe", async () => {
+    const app = join(home, "code/edited");
+    mkdirSync(app, { recursive: true });
+    const exec = promisify(execFile);
+    const git = (...args: string[]) =>
+      exec("git", ["--no-optional-locks", "-C", app, ...args], { encoding: "utf8" });
+    await git("init", "-q");
+    write(join(app, "package.json"), "{}\n");
+    const local = "node_modules/local-plugin/index.js";
+    write(join(app, local), "export default 1;\n");
+    await git("add", "-f", "--", local);
+    write(join(app, local), "export default 2;\n");
+    age(app, tenDays);
+    expect((await git("status", "--porcelain", "--", local)).stdout).toBe(`AM ${local}\n`);
+    expect(summary(await scan(["build-output"]))).toEqual([
+      ["code/edited/node_modules", "ask", "rm -rf -- ~/code/edited/node_modules"],
+    ]);
+  });
+
+  it("counts only the bytes deleting node_modules gives back, not what the pnpm store keeps", async () => {
+    const app = join(home, "code/app");
+    nuxtApp(app);
+    put(join(home, ".store/blob"), 300_000);
+    linkSync(join(home, ".store/blob"), join(app, "node_modules/nuxt/linked"));
+    age(app, tenDays);
+    const entry = (await scan(["build-output"])).find((e) => e.path === join(app, "node_modules"));
+    expect(entry!.bytes.shared).toBeGreaterThanOrEqual(300_000);
+    expect(entry!.bytes.frees).toBeLessThan(300_000);
+  });
+
+  it("calls them live when the project changed in the last week or a process works in it", async () => {
+    nuxtApp(join(home, "code/recent"), 2);
+    nuxtApp(join(home, "code/running"));
+    const child = spawn("sleep", ["30"], { cwd: join(home, "code/running"), stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const entries = await scan(["build-output"]);
+      expect(entries).toHaveLength(6);
+      expect(entries.every((entry) => entry.verdict === "live")).toBe(true);
+      expect(
+        entries.find((e) => e.path === join(home, "code/recent/node_modules"))?.evidence[0],
+      ).toBe("Its project changed in the last 7 days.");
+    } finally {
+      child.kill();
+    }
+  });
+
+  it("finds a package in a monorepo, and not a node_modules with no package.json beside it", async () => {
+    const repo = join(home, "code/mono");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(join(repo, "package.json"), "{}\n");
+    write(join(repo, "apps/web/package.json"), "{}\n");
+    put(join(repo, "apps/web/.nuxt/app.mjs"));
+    put(join(repo, "docs/node_modules/x/index.js"));
+    age(repo, tenDays);
+    expect(summary(await scan(["build-output"]))).toEqual([
+      ["code/mono/apps/web/.nuxt", "ask", "rm -rf -- ~/code/mono/apps/web/.nuxt"],
+    ]);
+  });
+
+  it("looks in T3 Code's scratch folders, where no checkout stands behind a thread", async () => {
+    const thread = join(home, ".t3/scratch/thread-1");
+    write(join(thread, "plan.md"), "plan\n");
+    write(join(thread, "site/package.json"), "{}\n");
+    put(join(thread, "site/node_modules/vue/index.js"));
+    put(join(thread, "site/.nuxt/app.mjs"));
+    age(thread, tenDays);
+    const busy = join(home, ".t3/scratch/thread-2");
+    write(join(busy, "plan.md"), "plan\n");
+    write(join(busy, "site/package.json"), "{}\n");
+    put(join(busy, "site/node_modules/vue/index.js"));
+    age(join(busy, "site"), tenDays);
+    expect(
+      (await scan(["build-output"]))
+        .map((e) => [e.path!.slice(home.length + 1), e.verdict] as const)
+        .sort(([a], [b]) => a.localeCompare(b)),
+    ).toEqual([
+      [".t3/scratch/thread-1/site/.nuxt", "ask"],
+      [".t3/scratch/thread-1/site/node_modules", "ask"],
+      // The thread's own file changed, so its dependencies are in use.
+      [".t3/scratch/thread-2/site/node_modules", "live"],
+    ]);
   });
 });
 

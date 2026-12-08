@@ -24,8 +24,10 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
+import { quote } from "../src/command.ts";
 import { main } from "../src/main.ts";
 import { check, scan } from "../src/scan.ts";
+import * as scanModule from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
@@ -1043,6 +1045,26 @@ describe("earlier runs", () => {
         });
         expect(report.entries).toMatchObject([{ verdict: "safe", checkedAt: warm.checkedAt }]);
         expect(report.totals.safe).toBe(0);
+
+        const scanMock = vi.spyOn(scanModule, "scan").mockResolvedValueOnce(report);
+        const chunks: string[] = [];
+        const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+          chunks.push(String(chunk));
+          return true;
+        });
+        try {
+          expect(await main(["--format", "agent"])).toBe(0);
+        } finally {
+          stdout.mockRestore();
+          scanMock.mockRestore();
+        }
+        const text = chunks.join("");
+        expect(text).toContain("Free now: 0 B (safe).");
+        expect(text).not.toMatch(/^Free now: .* in \d+ entr/m);
+        expect(text).not.toContain("now, run:");
+        expect(text).toMatch(/^Recheck first: 1 entry\n.*git status was clean/m);
+        expect(text).toContain(`run: whatfrees check ${quote(sized)}`);
+        expect(text).not.toContain("worktree remove");
       } finally {
         vi.unstubAllEnvs();
       }
@@ -1576,6 +1598,50 @@ describe("earlier runs", () => {
       command: `whatfrees check ${database}`,
       bytes: { precision: WHOLE_TREE },
     });
+  });
+
+  it("only offers inspection of the legacy database and its sidecars", async () => {
+    const old = join(database, "..", "state.sqlite");
+    const lastWrite = now - 40 * DAY;
+    const entries = async () =>
+      (await worktrees.entries(ctx({ home, env }))).filter((item) =>
+        item.key?.startsWith("t3-database-superseded"),
+      );
+    try {
+      expect(await entries()).toEqual([]);
+      for (const file of [old, `${old}-wal`]) {
+        writeFileSync(file, "x".repeat(4096));
+        utimesSync(file, lastWrite, lastWrite);
+      }
+      expect(await entries()).toMatchObject([
+        {
+          key: "t3-database-superseded",
+          what: "T3 Code's legacy database",
+          path: old,
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", old],
+          evidence: [
+            expect.stringContaining("does not prove migration completed"),
+            expect.stringContaining("Keep the database and its sidecars together"),
+          ],
+        },
+        {
+          key: "t3-database-superseded-wal",
+          what: "T3 Code's legacy database (wal file)",
+          path: `${old}-wal`,
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", `${old}-wal`],
+        },
+      ]);
+      const recent = statSync(database).mtimeMs / 1000 + 60;
+      utimesSync(old, recent, recent);
+      expect(await entries()).toEqual([]);
+      rmSync(old);
+      expect(await entries()).toEqual([]);
+    } finally {
+      rmSync(old, { force: true });
+      rmSync(`${old}-wal`, { force: true });
+    }
   });
 });
 

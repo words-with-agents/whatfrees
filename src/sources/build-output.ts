@@ -43,6 +43,11 @@ const SKIP = new Set(["node_modules", "build", "out", "target", "dist", "vendor"
 /** The share of the source's time that finding projects may take; sizing them needs the rest. */
 const DISCOVERY_SHARE = 0.4;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A package's folders stay while its project changed more recently than this: someone is working on it. */
+const IDLE_MS = 7 * DAY_MS;
+/** Package folders are looked for this deep under a checkout, and under a T3 Code scratch folder. */
+const PACKAGE_DEPTH = 2;
+const SCRATCH_DEPTH = 3;
 const CACHEDIR_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
 
 type Kind =
@@ -53,7 +58,10 @@ type Kind =
   | "cargo"
   | "cmake"
   | "cachedir"
-  | "venv";
+  | "venv"
+  | "node-modules"
+  | "nuxt"
+  | "nitro";
 
 interface Output {
   path: string;
@@ -61,6 +69,11 @@ interface Output {
   what: string;
   /** The checkout the output is built from; undefined when it isn't one. */
   checkout: string | undefined;
+  /**
+   * Folders whose recent changes mean someone works on the project, for output that stays until
+   * the project has been idle for a week; the output's own tree is too big to read for that.
+   */
+  watch?: string[];
 }
 
 async function entriesOf(dir: string): Promise<Dirent[]> {
@@ -249,6 +262,49 @@ async function gradleModules(root: string, children: Dirent[]): Promise<string[]
   return modules;
 }
 
+const NODE_OUTPUTS = [
+  { name: "node_modules", kind: "node-modules", what: "node_modules" },
+  { name: ".nuxt", kind: "nuxt", what: "Nuxt build folder" },
+  { name: ".output", kind: "nitro", what: "Nitro build output" },
+] as const;
+
+/** `root` and the folders up to `depth` levels below it that hold a `package.json`. */
+async function packageFolders(root: string, depth: number): Promise<string[]> {
+  const found: string[] = [];
+  const look = async (dir: string, level: number): Promise<void> => {
+    const children = await entriesOf(dir);
+    if (children.some((child) => child.name === "package.json")) found.push(dir);
+    if (level === depth) return;
+    await Promise.all(
+      children
+        .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
+        .map((c) => look(join(dir, c.name), level + 1)),
+    );
+  };
+  await look(root, 0);
+  return found;
+}
+
+/** Possible build output in packages under `root`. */
+async function nodeOutputs(root: string, depth: number, checkout: string | undefined) {
+  const out: Output[] = [];
+  for (const dir of await packageFolders(root, depth)) {
+    for (const { name, kind, what } of NODE_OUTPUTS) {
+      const path = join(dir, name);
+      const st = await stat(path);
+      if (st?.isDirectory())
+        out.push({
+          path,
+          kind,
+          what,
+          checkout,
+          watch: [...new Set([root, dir])],
+        });
+    }
+  }
+  return out;
+}
+
 /** What one project holds that a build made and a build makes again. */
 async function outputsOf(root: string): Promise<Output[]> {
   const children = await entriesOf(root);
@@ -309,7 +365,28 @@ async function outputsOf(root: string): Promise<Output[]> {
           if ((await kernelSource(path)) === root) add(path, "kernel", "kernel build output");
       }),
   );
+  out.push(...(await nodeOutputs(root, PACKAGE_DEPTH, checkout)));
   return out;
+}
+
+/** The newest change to each folder and to what sits directly in it. */
+async function lastChange(dirs: readonly string[], stop: () => boolean) {
+  let latest = -Infinity;
+  let complete = true;
+  for (const dir of dirs) {
+    const own = await stat(dir);
+    if (own === undefined) continue;
+    latest = Math.max(latest, own.mtimeMs);
+    for (const child of await entriesOf(dir)) {
+      if (stop()) {
+        complete = false;
+        break;
+      }
+      const st = await stat(join(dir, child.name));
+      if (st !== undefined) latest = Math.max(latest, st.mtimeMs);
+    }
+  }
+  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
 }
 
 /** Look for a recent write without following symlinks or assuming an incomplete walk means idle. */
@@ -345,6 +422,18 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
     verdict: "ask",
     why: "A kernel build takes from minutes to hours to make it again.",
   },
+  "node-modules": {
+    verdict: "ask",
+    why: "Check that dependencies can be installed again and that no local edits are needed.",
+  },
+  nuxt: {
+    verdict: "ask",
+    why: "Check that Nuxt can regenerate this folder and that it contains no local-only files.",
+  },
+  nitro: {
+    verdict: "ask",
+    why: "Check that the build can regenerate this folder and that it contains no local-only files.",
+  },
   gradle: { verdict: "safe", why: "Gradle makes it again on the next build." },
   cargo: { verdict: "safe", why: "cargo makes it again on the next build." },
   cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
@@ -371,8 +460,12 @@ function judge(
     evidence.push("A running process works inside it.");
   } else if (lastUsed !== null && lastUsed.getTime() > recent) {
     verdict = "live";
-    evidence.push("A build wrote to it in the last 24 hours.");
-  } else if (output.checkout === undefined) {
+    evidence.push(
+      output.watch === undefined
+        ? "A build wrote to it in the last 24 hours."
+        : "Its project changed in the last 7 days.",
+    );
+  } else if (output.checkout === undefined && output.watch === undefined) {
     verdict = "ask";
     evidence.push(
       "Its project isn't a git checkout, so whatfrees can't tell its sources are still there.",
@@ -403,7 +496,7 @@ function judge(
 const projectBuilds = defineSource({
   id: "build-output",
   description:
-    "Build output in your projects: AOSP out/, kernel builds, Gradle, Cargo and CMake build folders.",
+    "Build output in your projects: AOSP out/, kernel builds, Gradle, Cargo and CMake build folders, and the node_modules and Nuxt output of idle projects.",
   platforms: ["linux", "darwin"],
   detect: () => true,
   async entries(ctx) {
@@ -417,11 +510,18 @@ const projectBuilds = defineSource({
       busyDirs(ctx.platform, ctx.signal),
     ]);
     const outputs: Output[] = [];
-    await Promise.all(
-      roots.map(async (root) => {
+    // T3 Code gives each thread a folder of its own, with no checkout behind it.
+    const scratch = join(ctx.home, ".t3", "scratch");
+    const threads = (await entriesOf(scratch)).filter((child) => child.isDirectory());
+    await Promise.all([
+      ...roots.map(async (root) => {
         if (!stop()) outputs.push(...(await outputsOf(root)));
       }),
-    );
+      ...threads.map(async (child) => {
+        if (!stop())
+          outputs.push(...(await nodeOutputs(join(scratch, child.name), SCRATCH_DEPTH, undefined)));
+      }),
+    ]);
     if (cut) ctx.reportTimeout?.();
     const seen = new Set<string>();
     const unique = outputs.filter((o) => !seen.has(o.path) && seen.add(o.path));
@@ -434,13 +534,16 @@ const projectBuilds = defineSource({
       }
       return stopped;
     };
-    const recent = Date.now() - DAY_MS;
+    const now = Date.now();
     return Promise.all(
       unique.map(async (output) => {
-        const inUse = busy.has(output.path);
+        const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
+        const inUse = (output.watch ?? [output.path]).some((dir) => busy.has(dir));
         const changed = inUse
           ? { lastUsed: null, complete: false }
-          : await activity(output.path, stopActivity, recent);
+          : output.watch === undefined
+            ? await activity(output.path, stopActivity, recent)
+            : await lastChange(output.watch, stopActivity);
         return judge(output, changed, inUse, recent);
       }),
     );

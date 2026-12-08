@@ -30,11 +30,21 @@ whatfrees --min 10MB
 #output
 ```text
 whatfrees: ok. no problems in 3 entries (0.1 s).
-Reported sizes: 20 MB safe, 29 MB orphan, 4.8 MB ask. / has 180 GB free of 916 GB.
-Totals are not guaranteed disk savings.
-29 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app3 is gone, so git can't tell what it holds. run: rm -rf -- /home/you/.codex/worktrees/bb03/app
+Free now: 20 MB (safe). Ask first: 29 MB. Unsaved work: 11 MB.
+/ has 180 GB free of 916 GB.
+Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
+
+Free now: 20 MB in 1 entry
 20 MB safe Codex worktree of app on fix-queue. Clean, pushed and untouched for 9 days. run: git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+
+Ask first: 29 MB in 1 entry
+29 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app3 is gone, so git can't tell what it holds. run: rm -rf -- /home/you/.codex/worktrees/bb03/app
+
+Unsaved work: 11 MB in 1 entry
 11 MB unsaved Codex worktree of app on wip. git status lists 2 changed or untracked: a.txt, big.bin. run: whatfrees check /home/you/.codex/worktrees/56bb/app
+
+To free 20 MB now, run:
+  git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 next: whatfrees --all   (2 entries hidden: in use or under the minimum)
 next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```

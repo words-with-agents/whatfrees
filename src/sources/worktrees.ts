@@ -713,6 +713,33 @@ const walkOrder: Record<Verdict, number> = {
   live: 5,
 };
 
+/** Inspect the older database and sidecars without offering to remove any of them. */
+function legacyDatabase(current: string): Found[] {
+  const live = lstat(current);
+  const old = join(dirname(current), "state.sqlite");
+  const legacy = lstat(old);
+  if (!live?.isFile() || !legacy?.isFile() || legacy.mtimeMs >= live.mtimeMs) return [];
+  return ["", "-wal", "-shm"].flatMap((suffix): Found[] => {
+    const path = `${old}${suffix}`;
+    const st = suffix === "" ? legacy : lstat(path);
+    if (!st?.isFile()) return [];
+    return [
+      {
+        key: `t3-database-superseded${suffix}`,
+        what: `T3 Code's legacy database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
+        path,
+        verdict: "unchecked",
+        evidence: [
+          `A newer ${basename(current)} does not prove migration completed.`,
+          "Keep the database and its sidecars together; use T3 Code to verify whether it can remove them.",
+        ],
+        command: ["ls", "-l", "--", path],
+        lastUsed: st.mtime,
+      },
+    ];
+  });
+}
+
 export const worktrees = defineSource({
   id: "worktrees",
   description:
@@ -881,7 +908,7 @@ export const worktrees = defineSource({
       const listed = new Set(found.places.map((place) => place.path));
       for (const record of ctx.records?.all() ?? []) {
         const path = record.entry.path;
-        if (path === undefined || listed.has(path) || record.entry.id.endsWith(":t3-database"))
+        if (path === undefined || listed.has(path) || record.entry.id.includes(":t3-database"))
           continue;
         entries.push(
           busy.has(path)
@@ -923,6 +950,7 @@ export const worktrees = defineSource({
         command: ["whatfrees", "check", database],
         lastUsed: null,
       });
+    if (database !== undefined) entries.push(...legacyDatabase(database));
     return entries;
   },
 });

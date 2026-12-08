@@ -26,7 +26,8 @@ This report has two entries, cut to fit.
   "totals": {
     "safe": 21016576,
     "orphan": 30019584,
-    "ask": 5005312
+    "ask": 5005312,
+    "unsaved": 11534336
   },
   "skipped": [],
   "partial": false,
@@ -87,7 +88,7 @@ This report has two entries, cut to fit.
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | The document's version |
 | `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
-| `totals` | `{ safe, orphan, ask }` | Sums of `bytes.frees` for the `safe`, `orphan` and `ask` entries, before `--min` hides any entry. Dated `safe` entries are left out, as are Ollama models: their command only inspects a manifest. These can mix bounds and owner estimates, so they aren't guaranteed disk savings |
+| `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` for the `safe`, `orphan`, `ask` and `unsaved` entries, before `--min` hides any entry. Dated `safe` entries are left out, as are Ollama models: their command only inspects a manifest. These can mix bounds and owner estimates, and entries can overlap: a project's `node_modules` is also part of the project's folder. Deleting everything can free less than the sum |
 | `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
 | `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
 | `budget` | `{ ms, spent }` | The budget in milliseconds, `null` with `--exact`, and the time spent |
