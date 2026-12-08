@@ -106,6 +106,7 @@ export async function mounts(platform: NodeJS.Platform) {
         path: point,
         root: mount?.root ?? point,
         volume: volume(mount, dev),
+        // A bind mount, subvolume or subtree shows part of its file system, while `statfs` counts all of it.
         whole:
           mount === undefined
             ? platform === "darwin"

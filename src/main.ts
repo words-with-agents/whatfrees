@@ -148,9 +148,9 @@ function reportText(report: Report, all: boolean): string {
   ];
   for (const [i, disk] of report.disk.entries()) {
     lines.push(`${disk.path} has ${formatBytes(disk.free)} free of ${formatBytes(disk.total)}.`);
-    const { used, explained, bytes, largest, mappedAt } = report.unexplained[i]!;
+    const { used, explained, bytes, partial, largest, mappedAt } = report.unexplained[i]!;
     lines.push(
-      `whatfrees explains ${formatBytes(explained)} of the ${formatBytes(used)} used on ${disk.path}; ${formatBytes(bytes)} it doesn't.`,
+      `whatfrees explains ${formatBytes(explained)} of the ${formatBytes(used)} used on ${disk.path}; ${formatBytes(bytes)} it doesn't.${partial ? " Partial: this is a bind mount, subvolume or subtree, or has its file system mounted again under it, so that figure may include space outside it." : ""}`,
     );
     if (largest !== undefined && mappedAt !== undefined) {
       lines.push(`Largest outside every entry, mapped ${ago(Date.parse(mappedAt), Date.now())}:`);

@@ -103,6 +103,29 @@ it("does not replay a whole-disk map with an in-place bind excluded", async () =
   expect(root.whole).toBe(false);
 });
 
+it("reports a disk that is not a plain mount as partial and keeps no map for it", async () => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(statfs).mockResolvedValue(
+    Object.assign(await actual.statfs("/"), { blocks: 10 ** 9, bfree: 0 }),
+  );
+  vi.stubEnv("HOME", "/");
+  const mountsOf = (table: string) => {
+    vi.mocked(readFile).mockResolvedValue(table);
+    return mounts("linux");
+  };
+  const plain = await mountsOf("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n");
+  expect(
+    (await scanWith({ only: [], cache: false }, undefined, plain)).report.unexplained[0],
+  ).not.toHaveProperty("partial");
+  const { report } = await scanWith(
+    { only: [], cache: false },
+    undefined,
+    await mountsOf("1 0 8:1 /var/source / rw - ext4 /dev/sda1 rw\n"),
+  );
+  expect(report.unexplained[0]).toMatchObject({ path: "/", partial: true });
+  expect(report.next.some(({ command }) => command.startsWith("whatfrees map"))).toBe(false);
+});
+
 it("reports a Btrfs pool once without suggesting a whole-filesystem map", async () => {
   vi.mocked(readFile).mockResolvedValue(
     "1 0 0:40 /root / rw - btrfs /dev/sda1 rw\n" + "2 1 0:41 /home /home rw - btrfs /dev/sda1 rw\n",

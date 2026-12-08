@@ -96,6 +96,8 @@ export interface Unexplained {
   explained: number;
   /** `used` minus `explained`: what no entry accounts for. */
   bytes: number;
+  /** Present when the disk is mounted as a bind mount, subvolume or subtree, or has its file system mounted again under it: `used` counts the whole file system and no map covers it, so `bytes` may include space outside this mount. */
+  partial?: true;
   /** The largest folders and files outside every entry, from a `whatfrees map` of this disk under a day old. */
   largest?: MapRow[];
   /** ISO 8601 time of that map. */

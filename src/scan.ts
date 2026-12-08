@@ -209,6 +209,7 @@ export async function scanWith(
       used,
       explained,
       bytes: Math.max(0, used - explained),
+      ...(view.whole ? {} : { partial: true as const }),
       ...(map === undefined ? {} : { largest: largest(map), mappedAt: map.mappedAt }),
     };
   });
