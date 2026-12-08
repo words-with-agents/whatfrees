@@ -341,7 +341,8 @@ describe("running sources", () => {
     const report = await scan({ sources: [source] });
     expect(report.partial).toBe(true);
     expect(report.entries[0]!.bytes.precision).toBe("unmeasured");
-    expect(report.next).toEqual([]);
+    // The machine's own disk can hold space no entry explains, which suggests `whatfrees map`.
+    expect(report.next.filter((step) => !step.command.startsWith("whatfrees map"))).toEqual([]);
     expect(await cliReport(report)).toContain("Partial: some sizes are lower bounds or missing.");
   });
 
@@ -500,6 +501,7 @@ describe("running sources", () => {
     const report = (): Report => ({
       schema: "whatfrees/report@1",
       disk: [{ path: "/", free: 7 * gb, total: 100 * gb }],
+      unexplained: [{ path: "/", used: 93 * gb, explained: 42 * gb, bytes: 51 * gb }],
       totals: { safe: 5 * gb, orphan: 2 * gb, ask: 30 * gb, unsaved: gb },
       skipped: [],
       partial: false,
@@ -549,8 +551,10 @@ describe("running sources", () => {
     it("reports current free space for each disk", async () => {
       const two = report();
       two.disk.push({ path: "/mnt", free: gb, total: 10 * gb });
+      two.unexplained.push({ path: "/mnt", used: 9 * gb, explained: 0, bytes: 9 * gb });
       const output = await cliReport(two);
-      expect(output).toContain("/ has 7.0 GB free of 100 GB.\n/mnt has 1.0 GB free of 10 GB.\n");
+      expect(output).toContain("/ has 7.0 GB free of 100 GB.\n");
+      expect(output).toContain("/mnt has 1.0 GB free of 10 GB.\n");
       expect(output).not.toContain("after the free-now commands");
     });
   });

@@ -2,15 +2,16 @@ import { lstatSync } from "node:fs";
 import { stat, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { cacheDir, openCache } from "./cache.ts";
+import { cacheDir, openCache, type Cache } from "./cache.ts";
 import { quote } from "./command.ts";
 import { by } from "./deadline.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
-import type { CheckResult, Disk, Next, Report } from "./schema.ts";
+import type { CheckResult, Disk, Next, Report, Unexplained } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
 import { sources as registry, type Platform, type Source } from "./sources.ts";
 import { ollama } from "./sources/models.ts";
 import { checkPath } from "./sources/worktrees.ts";
+import { freshMap, largest, ownedByDisk, usedBytes } from "./unexplained.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
@@ -26,6 +27,8 @@ export const WARM_BUDGET = 2;
  */
 const CACHE_READ_MS = 500;
 const DISK_GRACE_MS = 150;
+/** Unexplained bytes on a disk past which the report suggests `whatfrees map`. */
+const MAP_HINT_BYTES = 10 * 1024 ** 3;
 
 export interface ScanOptions {
   /** Source ids to run; all of them when left out. */
@@ -51,7 +54,7 @@ export interface ScanOptions {
   sources?: readonly Source[];
 }
 
-function platformOf(): Platform {
+export function platformOf(): Platform {
   if (process.platform === "linux" || process.platform === "darwin") return process.platform;
   throw new Error(`whatfrees runs on Linux and macOS, not ${process.platform}.`);
 }
@@ -65,7 +68,11 @@ async function disks(paths: readonly string[], deadline: number) {
           try {
             const { dev } = await stat(path);
             const fs = await statfs(path);
-            return { dev, disk: { path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize } };
+            return {
+              dev,
+              used: usedBytes(fs),
+              disk: { path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
+            };
           } catch {
             // An unavailable root has no file system to report.
             return undefined;
@@ -77,13 +84,12 @@ async function disks(paths: readonly string[], deadline: number) {
     ),
   );
   const seen = new Set<number>();
-  const out: Disk[] = [];
+  const out: { dev: number; used: number; disk: Disk }[] = [];
   for (const result of results) {
     if (!result) continue;
-    const { dev, disk } = result;
-    if (seen.has(dev)) continue;
-    seen.add(dev);
-    out.push(disk);
+    if (seen.has(result.dev)) continue;
+    seen.add(result.dev);
+    out.push(result);
   }
   return { disks: out, timedOut: results.includes(null) };
 }
@@ -97,7 +103,12 @@ function pick(list: readonly Source[], only: readonly string[] | undefined): Sou
 }
 
 /** Reports what deleting each thing would free, whether it's safe, and the command for it. Reads only. */
-export async function scan(options: ScanOptions = {}): Promise<Report> {
+export function scan(options: ScanOptions = {}): Promise<Report> {
+  return scanWith(options);
+}
+
+/** `scan`, with the cache `opened` by the caller, which keeps adding to it: `whatfrees map` does. */
+export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Report> {
   const start = options.startedAt ?? performance.now();
   const platform = platformOf();
   const home = homedir();
@@ -106,13 +117,14 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const picked = pick(options.sources ?? registry, options.only);
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
-    options.cache === false
+    opened ??
+    (options.cache === false
       ? undefined
       : await by(
           openCache(cacheDir(env, platform, home)),
           options.exact ? Infinity : start + CACHE_READ_MS,
           null,
-        );
+        ));
   // A missing file answers at once, so a read too slow to wait for is a records file: a warm run,
   // held to the warm budget. Asking the stalled disk again could hold the report.
   const warm = cache === null || cache?.hasRecords() === true;
@@ -157,6 +169,23 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
           (entry.verdict !== "live" || entry.checkedAt !== undefined) && entry.bytes.frees >= min,
       );
 
+  const owned = await ownedByDisk(
+    run.entries,
+    options.exact ? Infinity : performance.now() + DISK_GRACE_MS,
+  );
+  const now = Date.now();
+  const unexplained = disk.disks.map(({ dev, used, disk: { path } }): Unexplained => {
+    const explained = (owned.get(dev) ?? []).reduce((sum, place) => sum + place.bytes, 0);
+    const map = freshMap(cache ?? undefined, dev, now);
+    return {
+      path,
+      used,
+      explained,
+      bytes: Math.max(0, used - explained),
+      ...(map === undefined ? {} : { largest: largest(map), mappedAt: map.mappedAt }),
+    };
+  });
+
   const next: Next[] = [];
   if (run.timedOut || disk.timedOut || cache === null) {
     const longer = Math.max(10, budget * 2);
@@ -171,6 +200,12 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
       command: "whatfrees --all",
       reason: `${hidden} ${hidden === 1 ? "entry" : "entries"} hidden: in use or under the minimum`,
     });
+  for (const disk of unexplained)
+    if (disk.bytes > MAP_HINT_BYTES && disk.mappedAt === undefined)
+      next.push({
+        command: `whatfrees map ${quote(disk.path)}`,
+        reason: `no entry explains ${Math.round(disk.bytes / 1024 ** 3)} GB used on ${disk.path}; map lists the largest folders no source owns`,
+      });
   const first = shown.find((entry) => entry.path !== undefined);
   if (first?.path !== undefined)
     next.push({
@@ -180,7 +215,8 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
 
   return {
     schema: REPORT_SCHEMA,
-    disk: disk.disks,
+    disk: disk.disks.map((d) => d.disk),
+    unexplained,
     totals,
     skipped: run.skipped,
     partial: run.partial || disk.timedOut || cache === null,

@@ -6,6 +6,9 @@ export const REPORT_SCHEMA = "whatfrees/report@1";
 /** The `schema` of `whatfrees check`'s answer. */
 export const CHECK_SCHEMA = "whatfrees/check@1";
 
+/** The `schema` of `whatfrees map`'s answer. */
+export const MAP_SCHEMA = "whatfrees/map@1";
+
 /**
  * How far to trust `bytes`: `exact` when the whole tree was read, `lower-bound` when the budget or
  * an unreadable directory cut the walk short, `upper-bound` when part of it may be shared but
@@ -83,6 +86,56 @@ export interface Disk {
   total: number;
 }
 
+/** How much of a disk's used space the entries account for. Overlapping entries count once. */
+export interface Unexplained {
+  /** The disk's `path`, as in `disk`. */
+  path: string;
+  /** Bytes in use on the file system, as `df` counts them. */
+  used: number;
+  /** `bytes.apparent` of the entries on this file system, a path inside another entry's left out. */
+  explained: number;
+  /** `used` minus `explained`: what no entry accounts for. */
+  bytes: number;
+  /** The largest folders and files outside every entry, from a `whatfrees map` of this disk under a day old. */
+  largest?: MapRow[];
+  /** ISO 8601 time of that map. */
+  mappedAt?: string;
+}
+
+/** A folder or file `whatfrees map` found outside every entry's path. Not an entry: it has no verdict or command. */
+export interface MapRow {
+  path: string;
+  /** Bytes it takes on disk; a file with several hard links counts its share. */
+  bytes: number;
+  kind: "folder" | "file";
+  /** 0 for the mapped folder's children, 1 for theirs, and so on. */
+  depth: number;
+}
+
+/** What `whatfrees map` answers: where the used space no entry explains sits. */
+export interface MapReport {
+  schema: typeof MAP_SCHEMA;
+  /** The folder mapped. The walk stays on its file system. */
+  path: string;
+  /** Bytes in use on its file system. */
+  used: number;
+  /** Bytes the entries on that file system take, as in `unexplained`. */
+  explained: number;
+  /** Bytes the walk counted outside every entry. */
+  mapped: number;
+  /**
+   * Folders the walk couldn't read: only root can. `bytes` is what's left of `used` once
+   * `explained` and `mapped` are taken out, which also holds what the file system keeps for
+   * itself; null when `path` is not where the file system is mounted.
+   */
+  unreadable: { bytes: number | null; folders: number; paths: string[] };
+  /** Biggest first at each level, each folder holding over half of its parent followed by its own. */
+  rows: MapRow[];
+  mappedAt: string;
+  /** Milliseconds the walk took. */
+  ms: number;
+}
+
 /** A source that has nothing in the report, and why. */
 export interface Skipped {
   source: string;
@@ -103,6 +156,8 @@ export interface Next {
 export interface Report {
   schema: typeof REPORT_SCHEMA;
   disk: Disk[];
+  /** One item per disk: how much of its used space the entries account for. */
+  unexplained: Unexplained[];
   /** Sums of `bytes.frees` by verdict before `--min`; can mix estimates and bounds. */
   totals: { safe: number; orphan: number; ask: number; unsaved: number };
   skipped: Skipped[];
