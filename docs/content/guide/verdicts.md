@@ -16,7 +16,7 @@ Every entry has one verdict and a list of `evidence`, one short sentence per fac
 | `live` | Something uses it now | No |
 | `unchecked` | whatfrees couldn't tell | No |
 
-The totals line counts `safe`, `orphan` and `ask` bytes. `unsaved`, `live` and `unchecked` entries are never added to it.
+The report's first line counts `safe` and `orphan` bytes as free now, `ask` bytes as ask first, and `unsaved` bytes as unsaved work. `live` and `unchecked` entries are never added to it.
 
 ## live
 

@@ -271,7 +271,7 @@ describe("docker", () => {
           message: expect.stringMatching(/aren.t on this disk/),
         },
       ]);
-      expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
+      expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: 0, unsaved: 0 });
     }
     expect(existsSync(marker)).toBe(false);
   });

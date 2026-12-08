@@ -15,7 +15,7 @@ import { openCache } from "../src/cache.ts";
 import { scan } from "../src/index.ts";
 import { main } from "../src/main.ts";
 import * as scanModule from "../src/scan.ts";
-import type { Report } from "../src/schema.ts";
+import type { Entry, Report } from "../src/schema.ts";
 import { defineSource, type Found } from "../src/sources.ts";
 import { worktrees } from "../src/sources/worktrees.ts";
 import { exampleSource, makeDisk, WHOLE_TREE } from "./fixture.ts";
@@ -47,7 +47,7 @@ function slow<T>(ms: number, value: T): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms));
 }
 
-async function cliReport(report: Report): Promise<string> {
+async function cliReport(report: Report, ...args: string[]): Promise<string> {
   const scanMock = vi.spyOn(scanModule, "scan").mockResolvedValueOnce(report);
   let output = "";
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -56,7 +56,7 @@ async function cliReport(report: Report): Promise<string> {
   });
   let status: number;
   try {
-    status = await main(["--format", "agent"]);
+    status = await main(["--format", "agent", ...args]);
   } finally {
     stdout.mockRestore();
     scanMock.mockRestore();
@@ -475,8 +475,82 @@ describe("running sources", () => {
     const report = await scan({ sources: [source], cache: false, min: 2000 });
     expect(report.entries).toEqual([]);
     const output = await cliReport(report);
-    expect(output).toContain("Reported sizes: 1000 B safe, 0 B orphan, 0 B ask.");
-    expect(output).toContain("Totals are not guaranteed disk savings.");
+    expect(output).toContain(
+      "Free now: 1000 B (safe or orphan). Ask first: 0 B. Unsaved work: 0 B.",
+    );
+    expect(output).toContain("Totals include entries under --min and can overlap");
+  });
+
+  describe("text report", () => {
+    const entry = (
+      id: string,
+      verdict: Entry["verdict"],
+      frees: number,
+      command: string,
+    ): Entry => ({
+      id,
+      source: "example",
+      what: `thing ${id}`,
+      path: `/data/${id}`,
+      bytes: { frees, apparent: frees, shared: 0, precision: "exact" },
+      verdict,
+      evidence: [],
+      command,
+      lastUsed: null,
+    });
+    const gb = 1024 ** 3;
+    const report = (): Report => ({
+      schema: "whatfrees/report@1",
+      disk: [{ path: "/", free: 7 * gb, total: 100 * gb }],
+      totals: { safe: 5 * gb, orphan: 2 * gb, ask: 30 * gb, unsaved: gb },
+      skipped: [],
+      partial: false,
+      budget: { ms: 5000, spent: 10 },
+      next: [],
+      entries: [
+        entry("big", "safe", 5 * gb, "rm -rf -- /data/big"),
+        entry("gone", "orphan", 2 * gb, "rm -rf -- /data/gone"),
+        entry("maybe", "ask", 30 * gb, "rm -rf -- /data/maybe"),
+        entry("work", "unsaved", gb, "whatfrees check /data/work"),
+        entry("busy", "live", 4 * gb, "whatfrees check /data/busy"),
+      ],
+    });
+
+    it("leads with what frees now, groups entries by verdict and lists the commands to run", async () => {
+      const output = await cliReport(report());
+      expect(output).toContain(
+        "Free now: 7.0 GB (safe or orphan). Ask first: 30 GB. Unsaved work: 1.0 GB.",
+      );
+      expect(output).toContain(
+        "/ has 7.0 GB free of 100 GB; about 14 GB after the free-now commands.",
+      );
+      expect(output).toContain("Free now: 7.0 GB in 2 entries\n");
+      expect(output).toContain("Ask first: 30 GB in 1 entry\n");
+      expect(output).toContain("Unsaved work: 1.0 GB in 1 entry\n");
+      const order = ["Free now: 7.0 GB in", "Ask first: 30 GB in", "Unsaved work: 1.0 GB in"].map(
+        (title) => output.indexOf(title),
+      );
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(output).toContain(
+        "To free 7.0 GB now, run:\n  rm -rf -- /data/big\n  rm -rf -- /data/gone\n",
+      );
+      expect(output).toContain("1 entry in use or unchecked; --all lists them.");
+      expect(output).not.toContain("thing busy");
+    });
+
+    it("lists entries in use or unchecked with --all", async () => {
+      const output = await cliReport(report(), "--all");
+      expect(output).toContain("In use or unchecked: 4.0 GB in 1 entry\n");
+      expect(output).toContain("thing busy");
+    });
+
+    it("projects free space only for a single disk", async () => {
+      const two = report();
+      two.disk.push({ path: "/mnt", free: gb, total: 10 * gb });
+      const output = await cliReport(two);
+      expect(output).toContain("/ has 7.0 GB free of 100 GB.\n/mnt has 1.0 GB free of 10 GB.\n");
+      expect(output).not.toContain("after the free-now commands");
+    });
   });
 
   it.each([false, true])("remeasures nested changes with exact: %s", async (exact) => {
@@ -507,7 +581,12 @@ describe("running sources", () => {
     });
     const report = await scan({ sources: [ollama], cache: false });
     expect(report.entries).toHaveLength(1);
-    expect(report.totals).toEqual({ safe: 0, orphan: 0, ask: report.entries[0]!.bytes.frees });
+    expect(report.totals).toEqual({
+      safe: 0,
+      orphan: 0,
+      ask: report.entries[0]!.bytes.frees,
+      unsaved: 0,
+    });
   });
 
   it("hides live entries and those under --min unless asked for all, and counts them in the totals", async () => {

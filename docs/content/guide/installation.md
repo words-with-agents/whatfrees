@@ -36,7 +36,7 @@ The library has one runtime dependency, [readerly](https://readerly.loadsheet.de
 whatfrees
 ```
 
-It prints the totals, then one line per entry, biggest first. Each line holds the size, the verdict, what it is, why, and the command. Entries that free less than 50 MB, and entries in use, are hidden. The totals still count the small ones.
+It prints what you can free now, what to ask about first and the unsaved work, then the free space on the disk. Below that, the entries come in sections by verdict, each with its total: free now (`safe` and `orphan`), ask first, unsaved work. Each entry is one line, biggest first, holding the size, the verdict, what it is, why, and the command. A last block lists the commands of the free-now entries, to copy. Entries that free less than 50 MB, and entries in use, are hidden. The totals still count the small ones.
 
 ### Show everything
 

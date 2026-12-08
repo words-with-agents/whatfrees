@@ -137,7 +137,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     ),
   ]);
 
-  const totals = { safe: 0, orphan: 0, ask: 0 };
+  const totals = { safe: 0, orphan: 0, ask: 0, unsaved: 0 };
   for (const entry of run.entries) {
     // Ollama rows print `ls -l` to inspect a manifest; nothing the report prints frees their bytes.
     // A dated `safe` is not a current cleanup total.
@@ -146,6 +146,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     if (entry.verdict === "safe") totals.safe += entry.bytes.frees;
     else if (entry.verdict === "orphan") totals.orphan += entry.bytes.frees;
     else if (entry.verdict === "ask") totals.ask += entry.bytes.frees;
+    else if (entry.verdict === "unsaved") totals.unsaved += entry.bytes.frees;
   }
 
   const min = options.min ?? 0;

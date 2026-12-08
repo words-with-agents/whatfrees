@@ -104,7 +104,7 @@ export interface Report {
   schema: typeof REPORT_SCHEMA;
   disk: Disk[];
   /** Sums of `bytes.frees` by verdict before `--min`; can mix estimates and bounds. */
-  totals: { safe: number; orphan: number; ask: number };
+  totals: { safe: number; orphan: number; ask: number; unsaved: number };
   skipped: Skipped[];
   /** True when a source timed out or some measurements are incomplete or missing. */
   partial: boolean;

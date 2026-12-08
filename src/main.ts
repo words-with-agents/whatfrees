@@ -5,7 +5,7 @@ import { createOut, failure, FailureError, readerFlags, type Renderer } from "re
 import { quote } from "./command.ts";
 import { check, DEFAULT_BUDGET, scan, WARM_BUDGET } from "./scan.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
-import type { Bytes, Entry, Report } from "./schema.ts";
+import type { Bytes, Entry, Report, Verdict } from "./schema.ts";
 import { sources } from "./sources.ts";
 
 const usage = `whatfrees: what deleting each thing on this disk frees, whether it's safe, and the command to run. It deletes nothing.
@@ -111,22 +111,70 @@ function entryLine(entry: Entry): string {
   return `${sizeText(entry.bytes)} ${entry.verdict} ${description.replace(/[\r\n]/g, " ")} ${action}`;
 }
 
-function reportText(report: Report): string {
-  const { safe, orphan, ask } = report.totals;
+const sections: { title: string; verdicts: readonly Verdict[]; withAll?: true }[] = [
+  { title: "Free now", verdicts: ["safe", "orphan"] },
+  { title: "Ask first", verdicts: ["ask"] },
+  { title: "Unsaved work", verdicts: ["unsaved"] },
+  { title: "In use or unchecked", verdicts: ["live", "unchecked"], withAll: true },
+];
+
+/** Ollama's rows print `ls -l`: nothing they print frees their bytes, so no total counts them. */
+const inspectsOnly = (entry: Entry) => entry.command.startsWith("ls ");
+
+const entryCount = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
+
+function reportText(report: Report, all: boolean): string {
+  const { safe, orphan, ask, unsaved } = report.totals;
+  const free = safe + orphan;
   const lines = [
-    `Reported sizes: ${formatBytes(safe)} safe, ${formatBytes(orphan)} orphan, ${formatBytes(ask)} ask.` +
-      report.disk
-        .map((d) => ` ${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}.`)
-        .join(""),
+    `Free now: ${formatBytes(free)} (safe or orphan). Ask first: ${formatBytes(ask)}. Unsaved work: ${formatBytes(unsaved)}.`,
   ];
-  if (safe + orphan + ask > 0) lines.push("Totals are not guaranteed disk savings.");
+  // A projection only makes sense when every entry is on the one disk the report names.
+  for (const d of report.disk) {
+    const after = formatBytes(Math.min(d.total, d.free + free));
+    const projected = report.disk.length === 1 && after !== formatBytes(d.free);
+    lines.push(
+      `${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}${
+        projected ? `; about ${after} after the free-now commands` : ""
+      }.`,
+    );
+  }
+  if (free + ask + unsaved > 0)
+    lines.push(
+      "Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.",
+    );
   if (report.partial) lines.push("Partial: some sizes are lower bounds or missing.");
   for (const s of report.skipped)
     lines.push(
       `skipped: ${s.source} (${s.reason === "budget" ? "no answer within the budget" : (s.message ?? "failed")})`,
     );
   if (report.entries.length === 0) lines.push("Nothing to free.");
-  for (const entry of report.entries) lines.push(entryLine(entry));
+  let freeNow: Entry[] = [];
+  for (const { title, verdicts, withAll } of sections) {
+    const entries = report.entries.filter((entry) => verdicts.includes(entry.verdict));
+    if (entries.length === 0) continue;
+    if (withAll && !all) {
+      lines.push(`${entryCount(entries.length)} in use or unchecked; --all lists them.`);
+      continue;
+    }
+    const total = entries
+      .filter((entry) => !inspectsOnly(entry))
+      .reduce((sum, entry) => sum + entry.bytes.frees, 0);
+    lines.push("", `${title}: ${formatBytes(total)} in ${entryCount(entries.length)}`);
+    for (const entry of entries) lines.push(entryLine(entry));
+    if (title === "Free now") freeNow = entries;
+  }
+  const runnable = freeNow.filter((entry) => !lineBreak.test(entry.command + (entry.then ?? "")));
+  if (runnable.length > 0) {
+    const total = runnable.reduce((sum, entry) => sum + entry.bytes.frees, 0);
+    lines.push("", `To free ${formatBytes(total)} now, run:`);
+    for (const entry of runnable)
+      lines.push(`  ${entry.command}${entry.then === undefined ? "" : ` && ${entry.then}`}`);
+    if (runnable.length < freeNow.length)
+      lines.push(
+        `  (${entryCount(freeNow.length - runnable.length)} with multiline commands: see --json)`,
+      );
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -218,7 +266,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       // The budget counts from the process's start, so the run ends within it however slow loading was.
       const report = await scan({ ...scanOptions(parsed.values), startedAt: 0 });
       out.set(report);
-      out.write(reportText(report));
+      out.write(reportText(report, parsed.values.all === true));
       for (const step of report.next)
         if (!lineBreak.test(step.command)) out.next(step.command, step.reason);
       const n = report.entries.length;

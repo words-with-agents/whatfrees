@@ -656,7 +656,7 @@ describe("ollama", () => {
       expect(
         result.entries.find((entry) => entry.what === "Ollama model phi:latest")?.bytes.frees,
       ).toBe(5100);
-      expect(result.totals).toEqual({ safe: 0, orphan: 0, ask: 0 });
+      expect(result.totals).toEqual({ safe: 0, orphan: 0, ask: 0, unsaved: 0 });
     } finally {
       vi.unstubAllEnvs();
     }

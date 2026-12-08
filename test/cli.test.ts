@@ -86,8 +86,10 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
     };
     try {
       const report = dockerReport();
-      expect(report).toMatch(/^Reported sizes: 95 MB safe, 0 B orphan, 0 B ask\./m);
-      expect(report).toContain("Totals are not guaranteed disk savings.");
+      expect(report).toMatch(/^Free now: 95 MB \(safe or orphan\)\. Ask first: 0 B\./m);
+      expect(report).toContain("Totals include entries under --min and can overlap");
+      expect(report).toMatch(/^Free now: 95 MB in 1 entry$/m);
+      expect(report).toContain("To free 95 MB now, run:");
       // Docker's bytes on macOS sit in a VM disk, so they are an upper bound there.
       const mac = process.platform === "darwin" ? "≤" : "";
       expect(report).toMatch(
@@ -99,8 +101,8 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
       env.BUILDX_BUILDER = "other";
       expect(dockerReport()).toMatch(/^≤95 MB ask Idle, non-shared Docker build cache\./m);
       const hidden = dockerReport("--min", "1GB");
-      expect(hidden).toMatch(/^Reported sizes: 0 B safe, 0 B orphan, 95 MB ask\./m);
-      expect(hidden).toContain("Totals are not guaranteed disk savings.");
+      expect(hidden).toMatch(/^Free now: 0 B \(safe or orphan\)\. Ask first: 95 MB\./m);
+      expect(hidden).toContain("Totals include entries under --min and can overlap");
       expect(hidden).not.toContain("Idle, non-shared Docker build cache");
       env.DOCKER_HOST = "tcp://10.0.0.2:2375";
       expect(dockerReport()).toContain(
@@ -120,7 +122,9 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
   it("leads an agent's view with the verdict, then the totals", () => {
     const lines = run("--format", "agent").stdout.split("\n");
     expect(lines[0]).toMatch(/^whatfrees: ok\./);
-    expect(lines[1]).toMatch(/^Reported sizes: 0 B safe, 0 B orphan, 0 B ask\./);
+    expect(lines[1]).toMatch(
+      /^Free now: 0 B \(safe or orphan\)\. Ask first: 0 B\. Unsaved work: 0 B\./,
+    );
   });
 
   it("prints a usage failure as JSON with --json", () => {

@@ -106,6 +106,7 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
     "ask": 209715200,
     "orphan": 419430400,
     "safe": 1259339776,
+    "unsaved": 0,
   },
 }
 `;
