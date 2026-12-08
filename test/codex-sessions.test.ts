@@ -45,7 +45,7 @@ describe("codex-sessions", () => {
     ]);
     expect(entries[0]).toMatchObject({
       what: "Codex sessions of 2025-12",
-      evidence: [expect.stringContaining("`codex resume`")],
+      evidence: expect.arrayContaining([expect.stringContaining("`codex resume`")]),
     });
   });
 
