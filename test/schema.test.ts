@@ -84,6 +84,14 @@ it("keeps the shape of whatfrees/report@1", async () => {
   const stable = {
     ...report,
     disk: report.disk.map(() => ({ path: "<path>", free: 0, total: 0 })),
+    unexplained: report.unexplained.map(() => ({
+      path: "<path>",
+      used: 0,
+      explained: 0,
+      bytes: 0,
+    })),
+    // Whether the machine's disk holds 10 GB no entry explains is no part of the shape.
+    next: report.next.filter((step) => !step.command.startsWith("whatfrees map")),
     budget: { ...report.budget, spent: 0 },
   };
   expect(stable).toMatchSnapshot();

@@ -1,16 +1,18 @@
 import { lstatSync } from "node:fs";
-import { stat, statfs } from "node:fs/promises";
+import { realpath, stat, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { cacheDir, openCache } from "./cache.ts";
+import { cacheDir, openCache, type Cache } from "./cache.ts";
 import { quote } from "./command.ts";
 import { by } from "./deadline.ts";
+import { mounts, type MountView } from "./mounts.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
-import type { CheckResult, Disk, Next, Report } from "./schema.ts";
+import type { CheckResult, Disk, Next, Report, Unexplained } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
 import { sources as registry, type Platform, type Source } from "./sources.ts";
 import { ollama } from "./sources/models.ts";
 import { checkPath } from "./sources/worktrees.ts";
+import { freshMap, largest, mapExclusions, ownedByDisk, usedBytes } from "./unexplained.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
@@ -26,6 +28,8 @@ export const WARM_BUDGET = 2;
  */
 const CACHE_READ_MS = 500;
 const DISK_GRACE_MS = 150;
+/** Unexplained bytes on a disk past which the report suggests `whatfrees map`. */
+const MAP_HINT_BYTES = 10 * 1024 ** 3;
 
 export interface ScanOptions {
   /** Source ids to run; all of them when left out. */
@@ -51,21 +55,30 @@ export interface ScanOptions {
   sources?: readonly Source[];
 }
 
-function platformOf(): Platform {
+export function platformOf(): Platform {
   if (process.platform === "linux" || process.platform === "darwin") return process.platform;
   throw new Error(`whatfrees runs on Linux and macOS, not ${process.platform}.`);
 }
 
 /** One `Disk` per file system among `paths`. */
-async function disks(paths: readonly string[], deadline: number) {
+async function disks(
+  paths: readonly string[],
+  layout: ReturnType<typeof mounts>,
+  deadline: number,
+) {
   const results = await Promise.all(
     paths.map((path) =>
       by(
         (async () => {
           try {
-            const { dev } = await stat(path);
-            const fs = await statfs(path);
-            return { dev, disk: { path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize } };
+            const real = await realpath(path);
+            const [{ dev }, fs, snapshot] = await Promise.all([stat(real), statfs(real), layout]);
+            const view = await snapshot.view(real, dev);
+            return {
+              view,
+              used: usedBytes(fs),
+              disk: { path: view.path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
+            };
           } catch {
             // An unavailable root has no file system to report.
             return undefined;
@@ -76,16 +89,13 @@ async function disks(paths: readonly string[], deadline: number) {
       ),
     ),
   );
-  const seen = new Set<number>();
-  const out: Disk[] = [];
+  const out = new Map<string, { view: MountView; used: number; disk: Disk }>();
   for (const result of results) {
     if (!result) continue;
-    const { dev, disk } = result;
-    if (seen.has(dev)) continue;
-    seen.add(dev);
-    out.push(disk);
+    const prior = out.get(result.view.volume);
+    if (!prior || (!prior.view.whole && result.view.whole)) out.set(result.view.volume, result);
   }
-  return { disks: out, timedOut: results.includes(null) };
+  return { disks: [...out.values()], timedOut: results.includes(null) };
 }
 
 /** Picks the sources `only` names; throws on an id no source has. */
@@ -98,21 +108,36 @@ function pick(list: readonly Source[], only: readonly string[] | undefined): Sou
 
 /** Reports what deleting each thing would free, whether it's safe, and the command for it. Reads only. */
 export async function scan(options: ScanOptions = {}): Promise<Report> {
+  return (await scanWith(options)).report;
+}
+
+/** `scan`, with the cache `opened` by the caller, which keeps adding to it: `whatfrees map` does. */
+export async function scanWith(
+  options: ScanOptions,
+  opened?: Cache,
+  mapLayout?: Awaited<ReturnType<typeof mounts>>,
+): Promise<{ report: Report; owned: Awaited<ReturnType<typeof ownedByDisk>>; scope?: string }> {
   const start = options.startedAt ?? performance.now();
   const platform = platformOf();
   const home = homedir();
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
   const picked = pick(options.sources ?? registry, options.only);
+  const scope =
+    options.sources === undefined
+      ? JSON.stringify([picked.map((source) => source.id), roots])
+      : undefined;
+  const layout = mapLayout === undefined ? mounts(platform) : Promise.resolve(mapLayout);
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
-    options.cache === false
+    opened ??
+    (options.cache === false
       ? undefined
       : await by(
           openCache(cacheDir(env, platform, home)),
           options.exact ? Infinity : start + CACHE_READ_MS,
           null,
-        );
+        ));
   // A missing file answers at once, so a read too slow to wait for is a records file: a warm run,
   // held to the warm budget. Asking the stalled disk again could hold the report.
   const warm = cache === null || cache?.hasRecords() === true;
@@ -120,7 +145,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
   const budgetMs = options.exact ? Infinity : budget * 1000;
 
   const [disk, run] = await Promise.all([
-    disks(["/", home, ...roots], start + budgetMs + DISK_GRACE_MS),
+    disks(["/", home, ...roots], layout, start + budgetMs + DISK_GRACE_MS),
     runSourcesWithOutcome(
       picked,
       {
@@ -157,6 +182,38 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
           (entry.verdict !== "live" || entry.checkedAt !== undefined) && entry.bytes.frees >= min,
       );
 
+  const placementDeadline =
+    options.exact || mapLayout !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
+  const snapshot = await by(layout, placementDeadline, undefined);
+  const owned = await ownedByDisk(
+    run.entries.filter((entry) => !run.inspection.has(entry)),
+    placementDeadline,
+    (path, dev) => snapshot?.place(path, dev) ?? { path, volume: `dev:${dev}` },
+  );
+  const now = Date.now();
+  const unexplained = disk.disks.map(({ view, used, disk: { path } }): Unexplained => {
+    const places = owned.get(view.volume) ?? [];
+    const explained = places.reduce((sum, place) => sum + place.bytes, 0);
+    const map =
+      options.exact || scope === undefined || !view.whole || snapshot === undefined
+        ? undefined
+        : freshMap(
+            cache ?? undefined,
+            view,
+            scope,
+            mapExclusions(view, path, places, snapshot.boundaries(path)),
+            now,
+          );
+    return {
+      path,
+      used,
+      explained,
+      bytes: Math.max(0, used - explained),
+      ...(view.whole ? {} : { partial: true as const }),
+      ...(map === undefined ? {} : { largest: largest(map), mappedAt: map.mappedAt }),
+    };
+  });
+
   const next: Next[] = [];
   if (run.timedOut || disk.timedOut || cache === null) {
     const longer = Math.max(10, budget * 2);
@@ -171,6 +228,21 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
       command: "whatfrees --all",
       reason: `${hidden} ${hidden === 1 ? "entry" : "entries"} hidden: in use or under the minimum`,
     });
+  const mapFlags = [
+    ...(options.only === undefined ? [] : ["--only", quote(options.only.join(","))]),
+    ...roots.flatMap((root) => ["--root", quote(root)]),
+  ];
+  for (const [index, space] of unexplained.entries())
+    if (
+      scope !== undefined &&
+      disk.disks[index]?.view.whole &&
+      space.bytes > MAP_HINT_BYTES &&
+      space.mappedAt === undefined
+    )
+      next.push({
+        command: ["whatfrees map", quote(space.path), ...mapFlags].join(" "),
+        reason: `no entry explains ${Math.round(space.bytes / 1024 ** 3)} GB used on ${space.path}; map lists the largest folders no source owns`,
+      });
   const first = shown.find((entry) => entry.path !== undefined);
   if (first?.path !== undefined)
     next.push({
@@ -178,9 +250,10 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
       reason: "re-checks a path right before you delete it",
     });
 
-  return {
+  const report: Report = {
     schema: REPORT_SCHEMA,
-    disk: disk.disks,
+    disk: disk.disks.map((d) => d.disk),
+    unexplained,
     totals,
     skipped: run.skipped,
     partial: run.partial || disk.timedOut || cache === null,
@@ -191,6 +264,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
     next,
     entries: shown,
   };
+  return { report, owned, scope };
 }
 
 /** Whether `path` is safe to delete now: it re-runs the liveness and unsaved checks, so run it right before deleting. */

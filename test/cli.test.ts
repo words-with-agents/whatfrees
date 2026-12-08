@@ -1,6 +1,6 @@
 // Needs `pnpm build` first: it runs the built bin as an agent would.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -113,6 +113,45 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
       );
     } finally {
       rmSync(join(env.PATH!, "docker"));
+    }
+  });
+
+  it("prints what the entries don't explain", () => {
+    const own = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-unexplained-"));
+    try {
+      mkdirSync(join(own, ".npm/_cacache"), { recursive: true });
+      writeFileSync(join(own, ".npm/_cacache/blob"), "n".repeat(2 * 1024 ** 2));
+      const spawn = (...args: string[]) => {
+        const { status, stdout, stderr } = spawnSync(
+          process.execPath,
+          [cli, "--only", "npm", "--no-cache", ...args],
+          {
+            encoding: "utf8",
+            env: emptyMachine(own),
+          },
+        );
+        expect(status, stderr).toBe(0);
+        return stdout;
+      };
+      const report = JSON.parse(spawn("--json")) as Report;
+      expect(report.unexplained).toHaveLength(report.disk.length);
+      const disk = report.unexplained.at(-1)!;
+      expect(disk.explained).toBeGreaterThanOrEqual(2 * 1024 ** 2);
+      expect(disk.bytes).toBe(Math.max(0, disk.used - disk.explained));
+      const summaries = spawn("--format", "agent")
+        .split("\n")
+        .filter((line) => line.startsWith("whatfrees explains "));
+      expect(summaries).toHaveLength(report.unexplained.length);
+      for (const [index, space] of report.unexplained.entries()) {
+        const summary = summaries[index]!;
+        expect(summary).toMatch(
+          /^whatfrees explains \d.* of the \d.* used on \/.*; \d.* it doesn't\./,
+        );
+        expect(summary).toContain(` used on ${space.path}; `);
+        expect(summary).toMatch(space.partial ? /it doesn't\. Partial: .+\.$/ : /it doesn't\.$/);
+      }
+    } finally {
+      rmSync(own, { recursive: true, force: true });
     }
   });
 

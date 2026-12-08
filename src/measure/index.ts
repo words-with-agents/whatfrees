@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { writeAtomically } from "../cache.ts";
 import { by } from "../deadline.ts";
+import { mapTree, type Mapped } from "./map.ts";
 import { walkDirs, walkerSource } from "./walk.ts";
 import type { WalkResult, WalkTask } from "./walk.ts";
 
@@ -254,11 +255,13 @@ type Walks = Awaited<ReturnType<WalkPool["measure"]>>;
 type HostOrder =
   | { type: "measure"; call: number; paths: readonly string[]; later: boolean }
   | { type: "write"; call: number; file: string; text: string; since: number }
+  | { type: "map"; call: number; path: string; exclude: readonly string[]; keep: number }
   | { type: "stop" };
 type HostReply =
   | { call: number; result: Walks }
   | { call: number; received: true }
   | { call: number; written: true }
+  | { call: number; mapped: Mapped }
   | { call: number; error: string };
 
 export interface WalkHost extends WalkPool {
@@ -269,6 +272,8 @@ export interface WalkHost extends WalkPool {
    * until the child has the text. Budgeted writes need a usable child.
    */
   write(file: string, text: string, until: number): Promise<void>;
+  /** Maps `path` for `whatfrees map`, with no deadline: see `mapTree`. */
+  map(path: string, exclude: readonly string[], keep: number): Promise<Mapped>;
 }
 
 /**
@@ -288,6 +293,7 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
       async write(file, text, until) {
         if (!Number.isFinite(until)) writeAtomically(file, text);
       },
+      map: (path, exclude, keep) => mapTree(path, exclude, keep, workers),
     };
   // The child's clock starts at its own launch, so the deadline travels as wall-clock time.
   // It holds none of this process's output, so whoever reads that sees its end at once.
@@ -298,6 +304,7 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
   );
   const calls = new Map<number, PromiseWithResolvers<Walks> & { paths: readonly string[] }>();
   const writes = new Map<number, PromiseWithResolvers<void>>();
+  const maps = new Map<number, PromiseWithResolvers<Mapped>>();
   // Writes whose text is still on its way to the child: closing the channel would cut it.
   const sending = new Set<number>();
   let next = 0;
@@ -317,13 +324,22 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
   const fail = (error: Error) => {
     for (const call of calls.values()) call.reject(error);
     for (const write of writes.values()) write.reject(error);
+    for (const map of maps.values()) map.reject(error);
     calls.clear();
     writes.clear();
+    maps.clear();
   };
   child.on("message", (reply: HostReply) => {
     if ("received" in reply) {
       sending.delete(reply.call);
       if (closed && sending.size === 0 && child.connected) child.disconnect();
+      return;
+    }
+    const map = maps.get(reply.call);
+    if (map !== undefined) {
+      maps.delete(reply.call);
+      if ("mapped" in reply) map.resolve(reply.mapped);
+      else if ("error" in reply) map.reject(new Error(reply.error));
       return;
     }
     const write = writes.get(reply.call);
@@ -363,6 +379,12 @@ export function createWalkHost(options: Omit<WalkPoolOptions, "signal"> = {}): W
       order({ type: "write", call: next++, file, text, since });
       await by(write.promise, until, undefined);
     },
+    map(path, exclude, keep) {
+      const map = Promise.withResolvers<Mapped>();
+      maps.set(next, map);
+      order({ type: "map", call: next++, path, exclude, keep });
+      return map.promise;
+    },
     close() {
       if (closed) return;
       closed = true;
@@ -387,6 +409,13 @@ export function serveWalks(workers: number, deadline: number): void {
   };
   process.on("message", (order: HostOrder) => {
     if (order.type === "stop") return pool.stop();
+    if (order.type === "map") {
+      mapTree(order.path, order.exclude, order.keep, workers).then(
+        (mapped) => reply({ call: order.call, mapped }),
+        (error: unknown) => reply({ call: order.call, error: String(error) }),
+      );
+      return;
+    }
     if (order.type === "write") {
       reply({ call: order.call, received: true });
       try {

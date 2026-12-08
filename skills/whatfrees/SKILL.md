@@ -23,3 +23,4 @@ whatfrees measures what deleting each thing really frees (not what `du` shows: a
    - Run the entry's `command` exactly as printed, then its `then` when it has one. Both are built for the bytes whatfrees measured, so a `--force` or another command can free something else, or lose work.
    - A command that starts with `sudo` changes the system, such as a swap file or a rule for `/tmp`. Give it to the user to run.
 5. Run `df -h ~` again. Report free space before and after, each entry you deleted with its `frees`, and the `orphan` and `ask` entries left for the user.
+6. When the target isn't met and `next` suggests `whatfrees map <path>`, `unexplained` says how much of the disk no entry explains. Run the map with `--json` (it walks the whole disk and takes minutes) and show the user its `rows`. They are not entries: no verdict, no command, so never delete one yourself.

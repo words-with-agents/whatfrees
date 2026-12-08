@@ -23,6 +23,14 @@ This report has two entries, cut to fit.
       "total": 983040749568
     }
   ],
+  "unexplained": [
+    {
+      "path": "/",
+      "used": 790246346752,
+      "explained": 3328599654,
+      "bytes": 786917747098
+    }
+  ],
   "totals": {
     "safe": 21016576,
     "orphan": 30019584,
@@ -88,6 +96,7 @@ This report has two entries, cut to fit.
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | The document's version |
 | `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
+| `unexplained` | `Unexplained[]` | One item per item of `disk`, in the same order: how much of its used space the entries explain |
 | `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` for the `safe`, `orphan`, `ask` and `unsaved` entries, before `--min` hides any entry. Dated `safe` entries are left out, as are Ollama models: their command only inspects a manifest. These can mix bounds and owner estimates, and entries can overlap: a project's `node_modules` is also part of the project's folder. Deleting everything can free less than the sum |
 | `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
 | `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
@@ -99,9 +108,21 @@ This report has two entries, cut to fit.
 
 | Field | Meaning |
 | --- | --- |
-| `path` | A path on the file system |
+| `path` | The root where the file system is mounted |
 | `free` | Bytes an unprivileged process may still write |
 | `total` | Bytes the file system holds |
+
+### Unexplained
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The disk's `path` |
+| `used` | Bytes in use on the file system, as `df` counts them |
+| `explained` | `bytes.apparent` of entries whose bytes live under their paths on this file system. Overlapping paths on the same file system count once. Entries without paths, such as Docker images, and Ollama entries whose bytes describe model blobs rather than their manifests do not count |
+| `bytes` | `used` minus `explained`, at least 0. When the top-level `report.partial` is `true`, sizes cut short can make this gap look larger |
+| `partial` | `true` when the disk is a bind mount, subvolume or subtree of its file system, or has that file system mounted again under it. `used` counts the whole file system, so `bytes` may include space outside this mount; `whatfrees` suggests no map and keeps none for it. Absent otherwise |
+| `largest` | `MapRow[]`: the five biggest rows of a `whatfrees map` of this disk where the space spreads out: no row under one holds over half of it, and none is under another. Only while that map is under a day old |
+| `mappedAt` | ISO 8601 time of that map |
 
 ### Skipped
 
@@ -162,11 +183,27 @@ The text report prints a lower bound as `≥4.2 GB`, an upper bound as `≤4.2 G
 
 ## Other documents
 
-Two more commands print JSON of their own.
+Three more commands print JSON of their own.
 
 | Command | `schema` | Shape |
 | --- | --- | --- |
 | `whatfrees check <path> --json` | `whatfrees/check@1` | See [whatfrees check](/guide/check#json) |
 | `whatfrees sources --json` | `whatfrees/sources@1` | `{ schema, sources: [{ id, platforms, description }] }` |
+| `whatfrees map [<path>] --json` | `whatfrees/map@1` | See below |
+
+### whatfrees/map@1
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The folder mapped. The walk stays on its file system |
+| `used` | Bytes in use on that file system |
+| `explained` | Bytes the entries on it take, as in `unexplained` |
+| `mapped` | Bytes the walk counted under `path` outside every entry |
+| `unreadable` | `{ bytes, folders, paths }`: what only root can read. `folders` counts the folders whose listing was refused and `paths` names the first ten, shallowest first. `bytes` is `used` minus `explained` and `mapped`, which also holds what the file system keeps for itself, or `null` when the walk covers only part of the file system's usage |
+| `rows` | `MapRow[]` in the order the text prints them |
+| `mappedAt` | ISO 8601 time of the walk |
+| `ms` | Milliseconds the walk took |
+
+A `MapRow` is `{ path, bytes, kind, depth }`: `kind` is `folder` or `file`, and `depth` is 0 for what sits right under `path`, 1 a level deeper, and so on. Each level lists its five biggest over `--min`, and the next level opens under the one that holds over half of its parent. A row is not an entry: it has no verdict or command.
 
 A failure prints `{ schema, status, error }` in place of the document, with the exit code of the failure.

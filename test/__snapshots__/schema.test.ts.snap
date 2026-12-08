@@ -108,5 +108,13 @@ exports[`keeps the shape of whatfrees/report@1 1`] = `
     "safe": 1259339776,
     "unsaved": 0,
   },
+  "unexplained": [
+    {
+      "bytes": 0,
+      "explained": 0,
+      "path": "<path>",
+      "used": 0,
+    },
+  ],
 }
 `;

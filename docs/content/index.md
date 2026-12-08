@@ -32,6 +32,7 @@ whatfrees --min 10MB
 whatfrees: ok. no problems in 3 entries (0.1 s).
 Free now: 20 MB (safe). Ask first: 29 MB. Unsaved work: 11 MB.
 / has 180 GB free of 916 GB.
+whatfrees explains 3.1 GB of the 736 GB used on /; 733 GB it doesn't.
 Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
 
 Free now: 20 MB in 1 entry
@@ -46,6 +47,7 @@ Unsaved work: 11 MB in 1 entry
 To free 20 MB now, run:
   git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 next: whatfrees --all   (2 entries hidden: in use or under the minimum)
+next: whatfrees map /   (no entry explains 733 GB used on /; map lists the largest folders no source owns)
 next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```
 ::

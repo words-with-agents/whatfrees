@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createOut, failure, FailureError, readerFlags, type Renderer } from "readerly";
 import { quote } from "./command.ts";
-import { check, DEFAULT_BUDGET, scan, WARM_BUDGET } from "./scan.ts";
-import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
-import type { Bytes, Entry, Report, Verdict } from "./schema.ts";
+import { map } from "./map.ts";
+import { check, DEFAULT_BUDGET, scan, WARM_BUDGET, type ScanOptions } from "./scan.ts";
+import { CHECK_SCHEMA, MAP_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
+import type { Bytes, Entry, MapReport, Report, Verdict } from "./schema.ts";
+import { ago } from "./source.ts";
 import { sources } from "./sources.ts";
 
 const usage = `whatfrees: what deleting each thing on this disk frees, whether it's safe, and the command to run. It deletes nothing.
@@ -14,18 +16,20 @@ Usage:
   whatfrees [options]       report what can go, biggest first
   whatfrees sources         list the sources
   whatfrees check <path>    re-check one path right before deleting it
+  whatfrees map [<path>]    list the largest folders no entry holds, on the file system of
+                            <path> (default /); walks under it, with no budget
 
 Options:
   --only <ids>     run only these sources, comma-separated
   --root <dir>     also look in this directory; repeatable
   --budget <s>     seconds for the whole scan (default ${DEFAULT_BUDGET}, or ${WARM_BUDGET} once a run left
                    records); 0 asks owners and walks nothing
-  --min <size>     hide entries that free less, such as 200MB (default 50MB)
+  --min <size>     hide entries, and map rows, that take less, such as 200MB (default 50MB)
   --exact          walk every tree to the end, whatever the budget
   --all            also show entries in use or under --min
   --no-cache       don't read or write the cache
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
-  --json           print the whatfrees/report@1 document
+  --json           print the whatfrees/report@1 document, or with map whatfrees/map@1
   --version        print the version
 `;
 
@@ -142,8 +146,17 @@ function reportText(report: Report, all: boolean): string {
   const lines = [
     `Free now: ${formatBytes(safe)} (safe). Ask first: ${formatBytes(ask + orphan)}. Unsaved work: ${formatBytes(unsaved)}.`,
   ];
-  for (const disk of report.disk)
+  for (const [i, disk] of report.disk.entries()) {
     lines.push(`${disk.path} has ${formatBytes(disk.free)} free of ${formatBytes(disk.total)}.`);
+    const { used, explained, bytes, partial, largest, mappedAt } = report.unexplained[i]!;
+    lines.push(
+      `whatfrees explains ${formatBytes(explained)} of the ${formatBytes(used)} used on ${disk.path}; ${formatBytes(bytes)} it doesn't.${partial ? " Partial: this is a bind mount, subvolume or subtree, or has its file system mounted again under it, so that figure may include space outside it." : ""}`,
+    );
+    if (largest !== undefined && mappedAt !== undefined) {
+      lines.push(`Largest outside every entry, mapped ${ago(Date.parse(mappedAt), Date.now())}:`);
+      for (const row of largest) lines.push(`  ${formatBytes(row.bytes)} ${row.path}`);
+    }
+  }
   if (safe + orphan + ask + unsaved > 0)
     lines.push(
       "Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.",
@@ -185,6 +198,29 @@ function reportText(report: Report, all: boolean): string {
   return `${lines.join("\n")}\n`;
 }
 
+function mapText(map: MapReport): string {
+  const { path, used, explained, mapped, unreadable, rows } = map;
+  const lines = [
+    `${formatBytes(used)} used on the file system of ${path}: entries explain ${formatBytes(explained)}, ${formatBytes(mapped)} sits under ${path} outside every entry.`,
+  ];
+  if (rows.length === 0) lines.push("No folder or file outside the entries reaches --min.");
+  else lines.push("", "Largest outside every entry:");
+  for (const row of rows)
+    lines.push(
+      `${"  ".repeat(row.depth + 1)}${formatBytes(row.bytes)} ${row.path}${row.kind === "file" ? " (file)" : ""}`,
+    );
+  if (unreadable.bytes !== null && unreadable.bytes > 0)
+    lines.push(
+      "",
+      `${formatBytes(unreadable.bytes)} only root can read, or the file system keeps for itself.`,
+    );
+  if (unreadable.folders > 0)
+    lines.push(
+      `${unreadable.folders} ${unreadable.folders === 1 ? "folder" : "folders"} only root can read, such as ${unreadable.paths.slice(0, 3).join(", ")}.`,
+    );
+  return `${lines.join("\n")}\n`;
+}
+
 /** `--json` prints whatfrees' own document, or readerly's failure document. */
 const json: Renderer = {
   render: ({ failure: failed, result, schema }) => ({
@@ -207,7 +243,7 @@ type Values = ReturnType<
   typeof parseArgs<{ options: typeof options; allowPositionals: true }>
 >["values"];
 
-function scanOptions(values: Values): Parameters<typeof scan>[0] {
+function scanOptions(values: Values): ScanOptions {
   const only = values.only?.flatMap((ids) => ids.split(",")).filter(Boolean);
   const unknown = only?.filter((id) => !sources.some((source) => source.id === id)) ?? [];
   if (unknown.length > 0)
@@ -256,7 +292,13 @@ export async function main(argv: readonly string[]): Promise<number> {
     ...(command === undefined ? {} : { command }),
     version: version(),
     schema:
-      command === "check" ? CHECK_SCHEMA : command === "sources" ? SOURCES_SCHEMA : REPORT_SCHEMA,
+      command === "check"
+        ? CHECK_SCHEMA
+        : command === "sources"
+          ? SOURCES_SCHEMA
+          : command === "map"
+            ? MAP_SCHEMA
+            : REPORT_SCHEMA,
     argv,
     renderers: { json },
   });
@@ -314,9 +356,18 @@ export async function main(argv: readonly string[]): Promise<number> {
         summary: `${quote(result.path)} is ${result.verdict}: ${passed ? "deletable" : "don't delete it"}`,
       });
     }
+    if (command === "map") {
+      if (args.length > 1) throw usageError("whatfrees map takes at most one path.");
+      const result = await map(args[0] ?? "/", scanOptions(parsed.values));
+      out.set(result);
+      out.write(mapText(result));
+      return out.end({
+        summary: `${result.rows.length} rows (${(result.ms / 1000).toFixed(1)} s walking)`,
+      });
+    }
     throw usageError(
       `Unknown command ${command}.`,
-      "Run whatfrees, whatfrees sources or whatfrees check <path>.",
+      "Run whatfrees, whatfrees sources, whatfrees check <path> or whatfrees map.",
     );
   } catch (error) {
     return out.fail(error);
