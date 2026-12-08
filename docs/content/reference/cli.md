@@ -31,7 +31,7 @@ whatfrees check <path>    re-check one path right before deleting it
 
 ## Output
 
-The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts the `safe` entries, `Ask first` the `ask` and `orphan` entries, and `Unsaved work` the `unsaved` ones. The next line gives the current free space on the disk. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
+The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts entries verified `safe` in this scan, `Ask first` the `ask` and `orphan` entries, and `Unsaved work` the `unsaved` ones. The next line gives the current free space on the disk. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
 
 ```text
 whatfrees: ok. no problems in 3 entries (0.1 s).
@@ -54,7 +54,7 @@ next: whatfrees --all   (2 entries hidden: in use or under the minimum)
 next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```
 
-Then the entries, in sections by verdict: free now (`safe`), ask first (`ask` and `orphan`), unsaved work. Each section shows its total and the number of entries it lists, and each entry is one line, biggest first: the size, the verdict, what it is, why, and the command. Entries in use and unchecked ones come in a last section with `--all`; without it, one line counts them. A `Partial:` line appears when sizes are lower bounds or missing, and a `skipped:` line for each source with no answer. After the sections comes `To free <size> now, run:`, with one-line cleanup commands for displayed entries confirmed `safe` in this scan. Inspect orphan entries and get approval before removing them. Last come the `next:` lines.
+Then the entries, in sections by verdict: free now, ask first, and unsaved work. Each section shows its total and the number of entries it lists, and each entry is one line, biggest first: the size, the verdict, what it is, why, and the command. Entries that were `safe` on an earlier run appear under **Recheck first**, with a count but no total and a check command instead of a cleanup command. Entries in use and unchecked ones come in a last section with `--all`; without it, one line counts them. A `Partial:` line appears when sizes are lower bounds or missing, and a `skipped:` line for each source with no answer. After the sections comes `To free <size> now, run:`, with one-line cleanup commands for displayed entries confirmed `safe` in this scan. Inspect orphan entries and get approval before removing them. Last come the `next:` lines.
 
 ## Exit codes
 

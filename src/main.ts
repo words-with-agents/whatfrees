@@ -90,6 +90,12 @@ function stop(text: string): string {
 
 const lineBreak = /[\r\n]/;
 
+type ReportGroup = Verdict | "recheck";
+
+function reportGroup(entry: Entry): ReportGroup {
+  return entry.verdict === "safe" && entry.checkedAt !== undefined ? "recheck" : entry.verdict;
+}
+
 /** One line per entry: what it frees and is, why, and the command, so a budget cut keeps whole entries. */
 function entryLine(entry: Entry): string {
   const where =
@@ -108,14 +114,22 @@ function entryLine(entry: Entry): string {
   const action = lineBreak.test(entry.command + then)
     ? "See --json for the multiline command."
     : `run: ${entry.command}${then}`;
-  return `${sizeText(entry.bytes)} ${entry.verdict} ${description.replace(/[\r\n]/g, " ")} ${action}`;
+  const recheck = entry.path === undefined ? undefined : `whatfrees check ${quote(entry.path)}`;
+  const instruction =
+    reportGroup(entry) !== "recheck"
+      ? action
+      : recheck === undefined || lineBreak.test(recheck)
+        ? "Recheck before deleting; see --json for entry details."
+        : `run: ${recheck}`;
+  return `${sizeText(entry.bytes)} ${entry.verdict} ${description.replace(/[\r\n]/g, " ")} ${instruction}`;
 }
 
-const sections: { title: string; verdicts: readonly Verdict[]; withAll?: true }[] = [
-  { title: "Free now", verdicts: ["safe"] },
-  { title: "Ask first", verdicts: ["ask", "orphan"] },
-  { title: "Unsaved work", verdicts: ["unsaved"] },
-  { title: "In use or unchecked", verdicts: ["live", "unchecked"], withAll: true },
+const sections: { title: string; groups: readonly ReportGroup[]; withAll?: true }[] = [
+  { title: "Free now", groups: ["safe"] },
+  { title: "Ask first", groups: ["ask", "orphan"] },
+  { title: "Unsaved work", groups: ["unsaved"] },
+  { title: "Recheck first", groups: ["recheck"] },
+  { title: "In use or unchecked", groups: ["live", "unchecked"], withAll: true },
 ];
 
 /** Inspection commands do not free their reported bytes. */
@@ -141,8 +155,8 @@ function reportText(report: Report, all: boolean): string {
     );
   if (report.entries.length === 0) lines.push("Nothing to free.");
   let freeNow: Entry[] = [];
-  for (const { title, verdicts, withAll } of sections) {
-    const entries = report.entries.filter((entry) => verdicts.includes(entry.verdict));
+  for (const { title, groups, withAll } of sections) {
+    const entries = report.entries.filter((entry) => groups.includes(reportGroup(entry)));
     if (entries.length === 0) continue;
     if (withAll && !all) {
       lines.push(`${entryCount(entries.length)} in use or unchecked; --all lists them.`);
@@ -151,10 +165,11 @@ function reportText(report: Report, all: boolean): string {
     const total = entries
       .filter((entry) => !inspectsOnly(entry))
       .reduce((sum, entry) => sum + entry.bytes.frees, 0);
-    lines.push("", `${title}: ${formatBytes(total)} in ${entryCount(entries.length)}`);
+    const count = entryCount(entries.length);
+    const summary = groups.includes("recheck") ? count : `${formatBytes(total)} in ${count}`;
+    lines.push("", `${title}: ${summary}`);
     for (const entry of entries) lines.push(entryLine(entry));
-    if (title === "Free now")
-      freeNow = entries.filter((entry) => entry.checkedAt === undefined && !inspectsOnly(entry));
+    if (groups.includes("safe")) freeNow = entries.filter((entry) => !inspectsOnly(entry));
   }
   const runnable = freeNow.filter((entry) => !lineBreak.test(entry.command + (entry.then ?? "")));
   if (runnable.length > 0) {

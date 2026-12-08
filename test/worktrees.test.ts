@@ -24,8 +24,10 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { openCache, type Cache } from "../src/cache.ts";
+import { quote } from "../src/command.ts";
 import { main } from "../src/main.ts";
 import { check, scan } from "../src/scan.ts";
+import * as scanModule from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
@@ -1043,6 +1045,26 @@ describe("earlier runs", () => {
         });
         expect(report.entries).toMatchObject([{ verdict: "safe", checkedAt: warm.checkedAt }]);
         expect(report.totals.safe).toBe(0);
+
+        const scanMock = vi.spyOn(scanModule, "scan").mockResolvedValueOnce(report);
+        const chunks: string[] = [];
+        const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+          chunks.push(String(chunk));
+          return true;
+        });
+        try {
+          expect(await main(["--format", "agent"])).toBe(0);
+        } finally {
+          stdout.mockRestore();
+          scanMock.mockRestore();
+        }
+        const text = chunks.join("");
+        expect(text).toContain("Free now: 0 B (safe).");
+        expect(text).not.toMatch(/^Free now: .* in \d+ entr/m);
+        expect(text).not.toContain("now, run:");
+        expect(text).toMatch(/^Recheck first: 1 entry\n.*git status was clean/m);
+        expect(text).toContain(`run: whatfrees check ${quote(sized)}`);
+        expect(text).not.toContain("worktree remove");
       } finally {
         vi.unstubAllEnvs();
       }
