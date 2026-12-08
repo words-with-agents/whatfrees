@@ -61,7 +61,8 @@ type Kind =
   | "venv"
   | "node-modules"
   | "nuxt"
-  | "nitro";
+  | "nitro"
+  | "scratch-cache";
 
 interface Output {
   path: string;
@@ -255,9 +256,11 @@ async function gradleModules(root: string, children: Dirent[]): Promise<string[]
       );
   };
   await Promise.all(
-    children
-      .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-      .map((c) => look(join(root, c.name), 1)),
+    children.flatMap((c) =>
+      c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name)
+        ? [look(join(root, c.name), 1)]
+        : [],
+    ),
   );
   return modules;
 }
@@ -302,6 +305,41 @@ async function nodeOutputs(root: string, depth: number, checkout: string | undef
         });
     }
   }
+  return out;
+}
+
+/** What a T3 Code thread's folder holds besides packages: a Cargo build and the caches tools keep next to their work. */
+const SCRATCH_OUTPUTS = [
+  { name: "target", kind: "cargo", what: "Cargo build output", beside: "Cargo.toml" },
+  { name: ".cache", kind: "scratch-cache", what: "tool cache" },
+  { name: "unitcache", kind: "scratch-cache", what: "test unit cache" },
+] as const;
+
+/** Cargo output and tool caches in a thread's folder or the folders up to `depth` levels below it. */
+async function scratchOutputs(root: string, depth: number): Promise<Output[]> {
+  const out: Output[] = [];
+  const look = async (dir: string, level: number): Promise<void> => {
+    const children = await entriesOf(dir);
+    const names = new Set(children.map((child) => child.name));
+    for (const spec of SCRATCH_OUTPUTS) {
+      const found = children.some((child) => child.name === spec.name && child.isDirectory());
+      if (found && (!("beside" in spec) || names.has(spec.beside)))
+        out.push({
+          path: join(dir, spec.name),
+          kind: spec.kind,
+          what: spec.what,
+          checkout: undefined,
+          watch: [...new Set([root, dir])],
+        });
+    }
+    if (level === depth) return;
+    await Promise.all(
+      children
+        .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
+        .map((c) => look(join(dir, c.name), level + 1)),
+    );
+  };
+  await look(root, 0);
   return out;
 }
 
@@ -436,6 +474,7 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
   },
   gradle: { verdict: "safe", why: "Gradle makes it again on the next build." },
   cargo: { verdict: "safe", why: "cargo makes it again on the next build." },
+  "scratch-cache": { verdict: "safe", why: "The tool that wrote it makes it again." },
   cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
   cachedir: {
     verdict: "safe",
@@ -518,8 +557,12 @@ const projectBuilds = defineSource({
         if (!stop()) outputs.push(...(await outputsOf(root)));
       }),
       ...threads.map(async (child) => {
-        if (!stop())
-          outputs.push(...(await nodeOutputs(join(scratch, child.name), SCRATCH_DEPTH, undefined)));
+        if (stop()) return;
+        const thread = join(scratch, child.name);
+        outputs.push(
+          ...(await nodeOutputs(thread, SCRATCH_DEPTH, undefined)),
+          ...(await scratchOutputs(thread, SCRATCH_DEPTH)),
+        );
       }),
     ]);
     if (cut) ctx.reportTimeout?.();

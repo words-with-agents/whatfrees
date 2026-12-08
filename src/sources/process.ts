@@ -91,19 +91,62 @@ export function limiter(size = Math.min(16, availableParallelism())) {
   };
 }
 
-/** Every directory that is, or holds, a running process's working directory, except this process's. */
-export async function busyDirs(platform: Platform, signal?: AbortSignal): Promise<Set<string>> {
-  const cwds = platform === "linux" ? linuxCwds() : await macCwds(signal);
-  const busy = new Set<string>();
-  for (let dir of cwds) {
-    while (!busy.has(dir)) {
-      busy.add(dir);
+/** `paths` and every folder above them. */
+function withParents(paths: readonly string[]): Set<string> {
+  const all = new Set<string>();
+  for (let dir of paths) {
+    while (!all.has(dir)) {
+      all.add(dir);
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
     }
   }
-  return busy;
+  return all;
+}
+
+/** Every directory that is, or holds, a running process's working directory, except this process's. */
+export async function busyDirs(platform: Platform, signal?: AbortSignal): Promise<Set<string>> {
+  return withParents(platform === "linux" ? linuxCwds() : await macCwds(signal));
+}
+
+/** Every directory that is, or holds, a running process's executable, except this process's. */
+export async function runningFrom(platform: Platform, signal?: AbortSignal): Promise<Set<string>> {
+  return withParents(platform === "linux" ? linuxExecutables() : await macExecutables(signal));
+}
+
+function linuxExecutables(): string[] {
+  const own = String(process.pid);
+  const paths: string[] = [];
+  for (const pid of readdirSync("/proc")) {
+    if (pid === own || !/^\d+$/.test(pid)) continue;
+    try {
+      // A binary replaced while it runs reads back as `<path> (deleted)`.
+      paths.push(readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ""));
+    } catch {
+      // Another user's process, a kernel thread, or one that exited since readdir.
+    }
+  }
+  return paths;
+}
+
+function macExecutables(signal?: AbortSignal): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "ps",
+      ["-axo", "pid=,comm="],
+      { timeout: 3000, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) },
+      (error, stdout) => {
+        if (error) return reject(new Error(`ps could not list executables: ${error.message}`));
+        resolve(
+          String(stdout)
+            .split("\n")
+            .map((line) => /^\s*(\d+)\s+(\/.+)$/.exec(line))
+            .flatMap((match) => (match && match[1] !== String(process.pid) ? [match[2]!] : [])),
+        );
+      },
+    );
+  });
 }
 
 function linuxCwds(): string[] {
