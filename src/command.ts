@@ -17,7 +17,7 @@ const dockerCleanup = [
   "builder prune -a",
   "builder prune -a -f",
   "image prune -f",
-  "image prune -a",
+  "image rm <name>",
   "container prune",
   "volume rm <name>",
 ];

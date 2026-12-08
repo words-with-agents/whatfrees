@@ -98,7 +98,9 @@ describe("the allow-list", () => {
 
   it("allows only the intended Docker commands under a pinned endpoint", () => {
     const host = ["docker", "--host", "unix:///run/docker.sock"];
-    expect(isAllowed([...host, "image", "prune", "-a"])).toBe(true);
+    expect(isAllowed([...host, "image", "rm", "app:1"])).toBe(true);
+    expect(isAllowed([...host, "image", "rm", "--force"])).toBe(false);
+    expect(isAllowed([...host, "image", "prune", "-a"])).toBe(false);
     expect(isAllowed([...host, "image", "prune", "-a", "-f"])).toBe(false);
     expect(isAllowed([...host, "builder", "prune", "-a"])).toBe(true);
     expect(isAllowed([...host, "builder", "prune", "-a", "-f"])).toBe(true);

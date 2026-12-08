@@ -11,7 +11,14 @@ import { onPath, ownerBytes, parseSize, runJson } from "./containers.ts";
 import { isRow, row, type Row } from "./places.ts";
 
 interface Df {
-  images: { unique: number; used: boolean; dangling: boolean }[];
+  images: {
+    id: string | undefined;
+    name: string;
+    tagCount: number | undefined;
+    unique: number;
+    used: boolean;
+    dangling: boolean;
+  }[];
   containers: { stopped: boolean; bytes: number }[];
   volumes: { name: string; bytes: number; used: boolean }[];
   cache: { bytes: number; used: boolean; shared: boolean }[];
@@ -151,16 +158,29 @@ function getJson(socketPath: string, path: string, signal: AbortSignal): Promise
 
 const num = (value: unknown): number => (typeof value === "number" ? value : 0);
 const isDangling = (tags: readonly string[]) => tags.every((tag) => tag.startsWith("<none>"));
+const named = (refs: readonly string[]) => refs.filter((ref) => !ref.startsWith("<none>"));
+const imageId = (value: unknown) => {
+  const hash = typeof value === "string" && /^(?:sha256:)?([a-f0-9]{64})$/.exec(value)?.[1];
+  return hash ? `sha256:${hash}` : undefined;
+};
 
 /** `GET /system/df`: exact bytes, the same shape since API 1.24. */
 function fromApi(body: unknown): Df {
   const df = row(body);
   return {
-    images: rows(df.Images).map((image) => ({
-      unique: Math.max(0, num(image.Size) - Math.max(0, num(image.SharedSize))),
-      used: image.Containers !== 0,
-      dangling: isDangling(strings(image.RepoTags)) && isDangling(strings(image.RepoDigests)),
-    })),
+    images: rows(df.Images).map((image) => {
+      const tags = named(strings(image.RepoTags));
+      const digests = named(strings(image.RepoDigests));
+      const id = imageId(image.Id);
+      return {
+        id,
+        name: tags[0] ?? digests[0] ?? id ?? "<none>",
+        tagCount: tags.length,
+        unique: Math.max(0, num(image.Size) - Math.max(0, num(image.SharedSize))),
+        used: image.Containers !== 0,
+        dangling: isDangling(strings(image.RepoTags)) && isDangling(strings(image.RepoDigests)),
+      };
+    }),
     containers: rows(df.Containers).map((container) => ({
       stopped: ["exited", "created", "dead"].includes(String(container.State)),
       bytes: Math.max(0, num(container.SizeRw)),
@@ -185,11 +205,23 @@ function fromApi(body: unknown): Df {
 function fromCli(body: unknown): Df {
   const df = row(body);
   return {
-    images: rows(df.Images).map((image) => ({
-      unique: parseSize(String(image.UniqueSize)),
-      used: image.Containers !== "0",
-      dangling: false,
-    })),
+    images: rows(df.Images).map((image) => {
+      const id = imageId(image.ID);
+      return {
+        id,
+        name:
+          typeof image.Repository === "string" &&
+          typeof image.Tag === "string" &&
+          image.Repository !== "<none>" &&
+          image.Tag !== "<none>"
+            ? `${image.Repository}:${image.Tag}`
+            : (id ?? "<none>"),
+        tagCount: undefined,
+        unique: parseSize(String(image.UniqueSize)),
+        used: image.Containers !== "0",
+        dangling: false,
+      };
+    }),
     containers: rows(df.Containers).map((container) => ({
       stopped: ["exited", "created", "dead"].includes(String(container.State)),
       bytes: parseSize(String(container.Size)),
@@ -251,7 +283,9 @@ function onMac(ctx: SourceContext, items: Found[]): Found[] {
   if (ctx.platform !== "darwin") return items;
   return items.map((item) => ({
     ...item,
-    ...(item.bytes !== undefined && item.key !== "dangling-images" && item.key !== "unused-images"
+    ...(item.bytes !== undefined &&
+    item.key !== "dangling-images" &&
+    !item.key?.startsWith("image-")
       ? { bytes: { ...item.bytes, precision: "upper-bound" } }
       : {}),
     evidence: [
@@ -286,7 +320,6 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
 
   const unusedImages = df.images.filter((image) => !image.used);
   const dangling = unusedImages.filter((image) => image.dangling);
-  const tagged = unusedImages.filter((image) => !image.dangling);
   if (dangling.length > 0)
     out.push({
       key: "dangling-images",
@@ -298,18 +331,31 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
       ],
       command: command("image", "prune", "-f"),
     });
-  if (tagged.length > 0)
+  const seen = new Set<string>();
+  for (const { id, name, tagCount, unique, dangling } of unusedImages) {
+    if (dangling || id === undefined || seen.has(id)) continue;
+    seen.add(id);
+    const mayRefuse = tagCount === undefined || tagCount > 1;
     out.push({
-      key: "unused-images",
-      what: "Docker images no container uses",
-      bytes: ownerBytes(sum(tagged, (image) => image.unique)),
+      key: `image-${id}`,
+      what: `Docker image ${name}`,
+      bytes: ownerBytes(unique, "upper-bound"),
       verdict: "ask",
       evidence: [
-        `${tagged.length} additional images no container uses; locally built images may have no registry copy.`,
-        "Unique-byte estimate excludes shared layers, even those shared only by images the command removes.",
+        "Docker reports no container based on this image. Check whether any container mounts it before removing it.",
+        "Check that you can pull or rebuild it before removing it. A digest alone doesn't show that a registry has a copy.",
+        ...(mayRefuse
+          ? [
+              tagCount === undefined
+                ? "The CLI doesn't show every tag; Docker may refuse to remove an image with several tags."
+                : `It has ${tagCount} tags; Docker may refuse to remove it without force.`,
+            ]
+          : []),
+        "Docker can keep a parent image as a dangling image, freeing nothing. This estimate counts only unique bytes, not shared layers.",
       ],
-      command: command("image", "prune", "-a"),
+      command: command("image", "rm", id),
     });
+  }
 
   const stopped = df.containers.filter((container) => container.stopped);
   if (stopped.length > 0)
