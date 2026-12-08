@@ -8,7 +8,7 @@ export function within(path: string, root: string): boolean {
 }
 
 /** Use the Data mount's spelling for paths also reachable through a macOS firmlink. */
-export async function diskPaths(platform: NodeJS.Platform) {
+async function diskPaths(platform: NodeJS.Platform) {
   if (platform === "darwin") {
     try {
       const [{ dev }, table] = await Promise.all([
@@ -82,6 +82,8 @@ export async function mounts(platform: NodeJS.Platform) {
       ? parseMounts(await readFile("/proc/self/mountinfo", "utf8").catch(() => ""))
       : [];
   const lookup = (path: string) => table.find(({ point }) => within(path, point));
+  const nested = (root: string) =>
+    table.filter(({ point }) => point !== root && within(point, root));
   const volume = (mount: LinuxMount | undefined, dev: number) => {
     if (mount === undefined) return `dev:${dev}`;
     if (mount.type === "btrfs" && mount.source.startsWith("/dev/")) return `btrfs:${mount.source}`;
@@ -107,12 +109,14 @@ export async function mounts(platform: NodeJS.Platform) {
         whole:
           mount === undefined
             ? platform === "darwin"
-            : mount.root === "/" && mount.type !== "btrfs",
+            : mount.root === "/" &&
+              mount.type !== "btrfs" &&
+              !nested(point).some(({ device }) => device === mount.device),
       };
     },
     canonical,
     boundaries(root: string) {
-      return table.flatMap(({ point }) => (point !== root && within(point, root) ? [point] : []));
+      return nested(root).map(({ point }) => point);
     },
   };
 }

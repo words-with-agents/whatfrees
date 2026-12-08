@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { diskPaths } from "../src/mounts.ts";
+import { mounts } from "../src/mounts.ts";
 import type { MapReport, Report } from "../src/schema.ts";
 import { emptyMachine } from "./fixture.ts";
 
@@ -21,8 +21,8 @@ const home = mkdtempSync(join(realpathSync(tmpdir()), "whatfrees-map-"));
 const mirror = join(home, "overflow/mirror");
 const npmCache = join(home, ".npm/_cacache");
 const MB = 1024 ** 2;
-const diskPath = await diskPaths(process.platform);
-const mappedHome = diskPath(home, statSync(home).dev);
+const layout = await mounts(process.platform);
+const mappedHome = layout.canonical(home, statSync(home).dev);
 
 function run(...args: string[]): string {
   const { error, status, stdout, stderr } = spawnSync(process.execPath, [cli, ...args], {

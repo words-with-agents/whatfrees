@@ -58,7 +58,7 @@ it("resolves a separate home mount, including macOS Data firmlinks", async () =>
   expect((await layout.view("/Users/alice", 2)).path).toBe(data);
 });
 
-it("keeps same-device bind mounts out of the parent walk", async () => {
+it("keeps alternate-path bind mounts out of the parent walk", async () => {
   vi.mocked(readFile).mockResolvedValue(
     "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n" +
       "2 1 8:1 /var/source /bind\\040view rw - ext4 /dev/sda1 rw\n",
@@ -66,13 +66,41 @@ it("keeps same-device bind mounts out of the parent walk", async () => {
   const layout = await mounts("linux");
   const root = await layout.view("/", 1);
   const bind = await layout.view("/bind view/child", 1);
-  expect(root.whole).toBe(true);
+  expect(root.whole).toBe(false);
   expect(bind).toMatchObject({ path: "/bind view", volume: root.volume, whole: false });
   expect(layout.place("/bind view/owned", 1)).toEqual(layout.place("/var/source/owned", 1));
   expect(mapExclusions(root, "/", [], layout.boundaries("/"))).toEqual(["/bind view"]);
   expect(mapExclusions(bind, "/bind view", [{ path: "/var/source/owned", bytes: 1 }], [])).toEqual([
     "/bind view/owned",
   ]);
+});
+
+it("does not replay a whole-disk map with an in-place bind excluded", async () => {
+  const cache = await openCache("/dev/null");
+  vi.mocked(readFile).mockResolvedValue(
+    "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n" +
+      "2 1 8:1 /fixture /fixture rw - ext4 /dev/sda1 rw\n" +
+      "3 1 8:2 / /other rw - ext4 /dev/sda2 rw\n",
+  );
+  const layout = await mounts("linux");
+  const root = await layout.view("/", (await stat("/")).dev);
+  const exclude = mapExclusions(root, "/", [], layout.boundaries("/"));
+  expect(exclude).toEqual(["/fixture", "/other"]);
+  const map: MapReport = {
+    schema: MAP_SCHEMA,
+    path: "/",
+    used: 100,
+    explained: 0,
+    mapped: 50,
+    unreadable: { bytes: 50, folders: 0, paths: [] },
+    rows: [],
+    mappedAt: new Date().toISOString(),
+    ms: 10,
+  };
+  cache.setFact(mapKey(root, JSON.stringify([[], []])), mapStamp(exclude), map);
+  const { report } = await scanWith({ only: [] }, cache, layout);
+  expect(report.unexplained.find(({ path }) => path === "/")?.mappedAt).toBeUndefined();
+  expect(root.whole).toBe(false);
 });
 
 it("reports a Btrfs pool once without suggesting a whole-filesystem map", async () => {
@@ -126,7 +154,9 @@ it("keeps nested entries on another device but not on the same device", async ()
 
 it("replays a recent mount map only for the matching scope, never with --exact", async () => {
   const cache = await openCache("/dev/null");
-  vi.mocked(readFile).mockResolvedValue("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n");
+  vi.mocked(readFile).mockResolvedValue(
+    "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n" + "2 1 8:2 / /other rw - ext4 /dev/sda2 rw\n",
+  );
   const layout = await mounts("linux");
   const view = await layout.view("/", (await stat("/")).dev);
   const map: MapReport = {
