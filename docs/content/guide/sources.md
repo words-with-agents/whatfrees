@@ -117,9 +117,33 @@ The `tmp` source looks at the top level of the temp folder: `TMPDIR` when it nam
 
 Each is `ask`, with `rm -rf -- <path>`: some tools keep state in the temp folder, and a change deeper in the folder isn't seen.
 
+Other users' files in `/tmp` aren't yours to delete one by one, so on Linux the `tmp` source offers a rule instead. It reads the systemd-tmpfiles rules in `/etc/tmpfiles.d`, `/run/tmpfiles.d`, `/usr/local/lib/tmpfiles.d` and `/usr/lib/tmpfiles.d`, where a file overrides one of the same name in a later folder. Of the lines that make `/tmp`, the one in the file whose name sorts first wins, and a line marked `!` runs only at boot. When that line deletes entries after 3 days or less, the source keeps quiet. Otherwise, when other users left entries in `/tmp` untouched for 3 days, one `ask` entry installs the rule `q /tmp 1777 root root 3d`, which ships with whatfrees, and runs it:
+
+```sh
+sudo install -m 644 -- <package>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp
+```
+
+The name starts with `00-` so the rule sorts before the `tmp.conf` most systems ship. The immediate cleanup is limited to `/tmp`. The size is an `estimate` based on old regular files directly under `/tmp`, after checking timestamps and leaving out potential exclusions. It omits directories and files with multiple hard links; locks and shared extents can reduce what it frees. The daily timer then applies the new rule, so check for programs that keep state in `/tmp` longer than three days.
+
+## Swap file
+
+The `swap` source reads `/proc/swaps` on Linux and looks at each swap file, never a partition. A file is reported when it is at least 4 GiB bigger than what the machine needs: twice the swap in use, or half the RAM when that is more, rounded up to a whole GiB. It skips a machine with `resume=` on the kernel command line, which resumes from swap. Without `nohibernate` or `hibernate=no` there either, the evidence says that systemd can still hibernate to the file through EFI, which needs swap as big as the RAM. It leaves files on file systems other than ext4 or XFS alone, where `fallocate` may not make a file `swapon` takes.
+
+The entry is `ask`, its size is `exact`, the file's size minus the new one, and the command rebuilds the file at the same path:
+
+```sh
+sudo swapoff /swapfile && sudo rm -f -- /swapfile && sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
+`swapoff` moves what is in swap back to RAM first, so run it when the RAM has room for it.
+
 ## Codex sessions
 
-The `codex-sessions` source reports each month folder, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that is older than last month. Each is `ask` with `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
+The `codex-sessions` source looks at month folders, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that are older than last month. Each entry is `ask`.
+
+When zstd is installed and the month still holds plain `.jsonl` transcripts, each eligible regular transcript gets its own command: `zstd -q --rm -- <path>`. It compresses only that file in place, leaving neighboring files alone. Codex since June 2026 and loadsheet read the `.jsonl.zst` files, and `codex resume` decompresses one before it writes to it. The size counts the plain transcript whole, as an `upper-bound`.
+
+Otherwise the command is `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
 
 ## Write your own
 

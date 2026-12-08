@@ -4,7 +4,7 @@ import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
 import { isAllowed, type Argv } from "../command.ts";
-import type { Verdict } from "../schema.ts";
+import type { Bytes, Verdict } from "../schema.ts";
 
 /** A parsed JSON object, before its fields are checked. */
 export type Row = Record<string, unknown>;
@@ -23,6 +23,8 @@ export interface Place {
   key?: string;
   /** Set when the command frees less (`upper-bound`) or more than the folder holds. */
   precision?: Found["precision"];
+  /** What the command frees, when it isn't the whole folder; leave out to have whatfrees measure it. */
+  bytes?: Bytes;
 }
 
 /** `rm -rf -- <path>`, for a tool with no clean command of its own. */
@@ -109,6 +111,7 @@ function found(places: readonly Place[]): Found[] {
     out.push({
       ...(place.key === undefined ? {} : { key: place.key }),
       ...(place.precision === undefined ? {} : { precision: place.precision }),
+      ...(place.bytes === undefined ? {} : { bytes: place.bytes }),
       what: place.what,
       path: place.path,
       verdict: place.verdict,
