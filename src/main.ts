@@ -17,7 +17,7 @@ Usage:
   whatfrees sources         list the sources
   whatfrees check <path>    re-check one path right before deleting it
   whatfrees map [<path>]    list the largest folders no entry holds, on the file system of
-                            <path> (default /); walks all of it, with no budget
+                            <path> (default /); walks under it, with no budget
 
 Options:
   --only <ids>     run only these sources, comma-separated

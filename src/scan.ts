@@ -1,10 +1,11 @@
 import { lstatSync } from "node:fs";
-import { stat, statfs } from "node:fs/promises";
+import { realpath, stat, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { cacheDir, openCache, type Cache } from "./cache.ts";
 import { quote } from "./command.ts";
 import { by } from "./deadline.ts";
+import { diskPaths, mountRoot } from "./mounts.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report, Unexplained } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
@@ -60,18 +61,27 @@ export function platformOf(): Platform {
 }
 
 /** One `Disk` per file system among `paths`. */
-async function disks(paths: readonly string[], deadline: number) {
+async function disks(
+  paths: readonly string[],
+  canonical: ReturnType<typeof diskPaths>,
+  deadline: number,
+) {
   const results = await Promise.all(
     paths.map((path) =>
       by(
         (async () => {
           try {
-            const { dev } = await stat(path);
-            const fs = await statfs(path);
+            const real = await realpath(path);
+            const [{ dev }, fs, diskPath] = await Promise.all([
+              stat(real),
+              statfs(real),
+              canonical,
+            ]);
+            const root = await mountRoot(diskPath(real, dev), dev);
             return {
               dev,
               used: usedBytes(fs),
-              disk: { path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
+              disk: { path: root, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
             };
           } catch {
             // An unavailable root has no file system to report.
@@ -103,18 +113,27 @@ function pick(list: readonly Source[], only: readonly string[] | undefined): Sou
 }
 
 /** Reports what deleting each thing would free, whether it's safe, and the command for it. Reads only. */
-export function scan(options: ScanOptions = {}): Promise<Report> {
-  return scanWith(options);
+export async function scan(options: ScanOptions = {}): Promise<Report> {
+  return (await scanWith(options)).report;
 }
 
 /** `scan`, with the cache `opened` by the caller, which keeps adding to it: `whatfrees map` does. */
-export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Report> {
+export async function scanWith(
+  options: ScanOptions,
+  opened?: Cache,
+  mapPath?: Awaited<ReturnType<typeof diskPaths>>,
+): Promise<{ report: Report; owned: Awaited<ReturnType<typeof ownedByDisk>>; scope?: string }> {
   const start = options.startedAt ?? performance.now();
   const platform = platformOf();
   const home = homedir();
   const env = process.env;
   const roots = (options.roots ?? []).map((root) => resolve(root));
   const picked = pick(options.sources ?? registry, options.only);
+  const scope =
+    options.sources === undefined
+      ? JSON.stringify([picked.map((source) => source.id), roots])
+      : undefined;
+  const canonical = mapPath === undefined ? diskPaths(platform) : Promise.resolve(mapPath);
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
     opened ??
@@ -132,7 +151,7 @@ export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Re
   const budgetMs = options.exact ? Infinity : budget * 1000;
 
   const [disk, run] = await Promise.all([
-    disks(["/", home, ...roots], start + budgetMs + DISK_GRACE_MS),
+    disks(["/", home, ...roots], canonical, start + budgetMs + DISK_GRACE_MS),
     runSourcesWithOutcome(
       picked,
       {
@@ -169,14 +188,21 @@ export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Re
           (entry.verdict !== "live" || entry.checkedAt !== undefined) && entry.bytes.frees >= min,
       );
 
+  const placementDeadline =
+    options.exact || mapPath !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
+  const diskPath = await by(canonical, placementDeadline, (path: string) => path);
   const owned = await ownedByDisk(
-    run.entries,
-    options.exact ? Infinity : performance.now() + DISK_GRACE_MS,
+    run.entries.filter((entry) => !run.inspection.has(entry)),
+    placementDeadline,
+    diskPath,
   );
   const now = Date.now();
   const unexplained = disk.disks.map(({ dev, used, disk: { path } }): Unexplained => {
     const explained = (owned.get(dev) ?? []).reduce((sum, place) => sum + place.bytes, 0);
-    const map = freshMap(cache ?? undefined, dev, now);
+    const map =
+      options.exact || scope === undefined
+        ? undefined
+        : freshMap(cache ?? undefined, dev, path, scope, now);
     return {
       path,
       used,
@@ -200,10 +226,14 @@ export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Re
       command: "whatfrees --all",
       reason: `${hidden} ${hidden === 1 ? "entry" : "entries"} hidden: in use or under the minimum`,
     });
+  const mapFlags = [
+    ...(options.only === undefined ? [] : ["--only", quote(options.only.join(","))]),
+    ...roots.flatMap((root) => ["--root", quote(root)]),
+  ];
   for (const disk of unexplained)
     if (disk.bytes > MAP_HINT_BYTES && disk.mappedAt === undefined)
       next.push({
-        command: `whatfrees map ${quote(disk.path)}`,
+        command: ["whatfrees map", quote(disk.path), ...mapFlags].join(" "),
         reason: `no entry explains ${Math.round(disk.bytes / 1024 ** 3)} GB used on ${disk.path}; map lists the largest folders no source owns`,
       });
   const first = shown.find((entry) => entry.path !== undefined);
@@ -213,7 +243,7 @@ export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Re
       reason: "re-checks a path right before you delete it",
     });
 
-  return {
+  const report: Report = {
     schema: REPORT_SCHEMA,
     disk: disk.disks.map((d) => d.disk),
     unexplained,
@@ -227,6 +257,7 @@ export async function scanWith(options: ScanOptions, opened?: Cache): Promise<Re
     next,
     entries: shown,
   };
+  return { report, owned, scope };
 }
 
 /** Whether `path` is safe to delete now: it re-runs the liveness and unsaved checks, so run it right before deleting. */

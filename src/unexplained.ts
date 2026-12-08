@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Cache } from "./cache.ts";
 import { by } from "./deadline.ts";
+import { within } from "./mounts.ts";
 import type { Entry, MapReport } from "./schema.ts";
 
 /** How long a map stands in a scan's report. */
@@ -28,6 +29,7 @@ export function usedBytes(fs: { blocks: number; bfree: number; bsize: number }):
 export async function ownedByDisk(
   entries: readonly Entry[],
   deadline: number,
+  diskPath: (path: string, dev: number) => string,
 ): Promise<Map<number, Owned[]>> {
   const placed = await Promise.all(
     entries.flatMap(({ path, bytes }) =>
@@ -38,7 +40,8 @@ export async function ownedByDisk(
               (async () => {
                 try {
                   const real = join(await realpath(dirname(path)), basename(path));
-                  return { path: real, dev: (await lstat(real)).dev, bytes: bytes.apparent };
+                  const { dev } = await lstat(real);
+                  return { path: diskPath(real, dev), dev, bytes: bytes.apparent };
                 } catch {
                   // Gone since its source found it: it takes no space.
                   return undefined;
@@ -56,28 +59,29 @@ export async function ownedByDisk(
     .filter((p) => p !== undefined)
     .sort((a, b) => (key(a.path) < key(b.path) ? -1 : 1));
   const out = new Map<number, Owned[]>();
-  let last: string | undefined;
   for (const { path, dev, bytes } of sorted) {
-    if (last !== undefined && (path === last || path.startsWith(last === "/" ? "/" : `${last}/`)))
-      continue;
-    last = path;
     const list = out.get(dev) ?? [];
+    const last = list.at(-1);
+    if (last !== undefined && within(path, last.path)) continue;
     list.push({ path, bytes });
     out.set(dev, list);
   }
   return out;
 }
 
-export const mapKey = (dev: number) => `map:${dev}`;
+export const mapKey = (dev: number, root: string, scope: string) =>
+  `map:${JSON.stringify([dev, root, scope])}`;
 
 /** The last map of the disk `dev` when it is under a day old. */
 export function freshMap(
   cache: Cache | undefined,
   dev: number,
+  root: string,
+  scope: string,
   now: number,
 ): MapReport | undefined {
   // SAFETY: `whatfrees map` stores a `MapReport` under this key, and records of another build start empty.
-  const map = cache?.lastFact(mapKey(dev)) as MapReport | undefined;
+  const map = cache?.lastFact(mapKey(dev, root, scope)) as MapReport | undefined;
   if (map === undefined || now - Date.parse(map.mappedAt) > MAP_MAX_AGE_MS) return undefined;
   return map;
 }

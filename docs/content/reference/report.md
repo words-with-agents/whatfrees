@@ -108,7 +108,7 @@ This report has two entries, cut to fit.
 
 | Field | Meaning |
 | --- | --- |
-| `path` | A path on the file system |
+| `path` | The root where the file system is mounted |
 | `free` | Bytes an unprivileged process may still write |
 | `total` | Bytes the file system holds |
 
@@ -118,7 +118,7 @@ This report has two entries, cut to fit.
 | --- | --- |
 | `path` | The disk's `path` |
 | `used` | Bytes in use on the file system, as `df` counts them |
-| `explained` | `bytes.apparent` of the entries whose path is on this file system. An entry inside another entry's path counts once, and an entry with no path, such as a Docker image, counts on no disk |
+| `explained` | `bytes.apparent` of entries whose bytes live under their paths on this file system. Overlapping paths on the same file system count once. Entries without paths, such as Docker images, and Ollama entries whose bytes describe model blobs rather than their manifests do not count |
 | `bytes` | `used` minus `explained`, at least 0. With `partial`, sizes cut short make it larger than it is |
 | `largest` | `MapRow[]`: the five biggest rows of a `whatfrees map` of this disk where the space spreads out: no row under one holds over half of it, and none is under another. Only while that map is under a day old |
 | `mappedAt` | ISO 8601 time of that map |

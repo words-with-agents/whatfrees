@@ -79,7 +79,7 @@ export interface Entry {
 
 /** One file system the report looked at. */
 export interface Disk {
-  /** A path on it, such as the home directory. */
+  /** The root where it is mounted. */
   path: string;
   /** Bytes an unprivileged process may still write. */
   free: number;
@@ -92,7 +92,7 @@ export interface Unexplained {
   path: string;
   /** Bytes in use on the file system, as `df` counts them. */
   used: number;
-  /** `bytes.apparent` of the entries on this file system, a path inside another entry's left out. */
+  /** On-disk sizes of entries whose bytes live under their paths, without overlap on this file system. */
   explained: number;
   /** `used` minus `explained`: what no entry accounts for. */
   bytes: number;
