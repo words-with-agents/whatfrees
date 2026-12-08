@@ -1,6 +1,6 @@
 {
   "name": "whatfrees",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run.",
   "keywords": [
     "agent",
