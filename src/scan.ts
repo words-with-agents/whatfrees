@@ -5,14 +5,14 @@ import { resolve } from "node:path";
 import { cacheDir, openCache, type Cache } from "./cache.ts";
 import { quote } from "./command.ts";
 import { by } from "./deadline.ts";
-import { diskPaths, mountRoot } from "./mounts.ts";
+import { mounts, type MountView } from "./mounts.ts";
 import { CHECK_SCHEMA, REPORT_SCHEMA } from "./schema.ts";
 import type { CheckResult, Disk, Next, Report, Unexplained } from "./schema.ts";
 import { runSourcesWithOutcome } from "./source-runner.ts";
 import { sources as registry, type Platform, type Source } from "./sources.ts";
 import { ollama } from "./sources/models.ts";
 import { checkPath } from "./sources/worktrees.ts";
-import { freshMap, largest, ownedByDisk, usedBytes } from "./unexplained.ts";
+import { freshMap, largest, mapExclusions, ownedByDisk, usedBytes } from "./unexplained.ts";
 
 /** Seconds a scan takes when the caller sets no budget. */
 export const DEFAULT_BUDGET = 5;
@@ -63,7 +63,7 @@ export function platformOf(): Platform {
 /** One `Disk` per file system among `paths`. */
 async function disks(
   paths: readonly string[],
-  canonical: ReturnType<typeof diskPaths>,
+  layout: ReturnType<typeof mounts>,
   deadline: number,
 ) {
   const results = await Promise.all(
@@ -72,16 +72,12 @@ async function disks(
         (async () => {
           try {
             const real = await realpath(path);
-            const [{ dev }, fs, diskPath] = await Promise.all([
-              stat(real),
-              statfs(real),
-              canonical,
-            ]);
-            const root = await mountRoot(diskPath(real, dev), dev);
+            const [{ dev }, fs, snapshot] = await Promise.all([stat(real), statfs(real), layout]);
+            const view = await snapshot.view(real, dev);
             return {
-              dev,
+              view,
               used: usedBytes(fs),
-              disk: { path: root, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
+              disk: { path: view.path, free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize },
             };
           } catch {
             // An unavailable root has no file system to report.
@@ -93,15 +89,13 @@ async function disks(
       ),
     ),
   );
-  const seen = new Set<number>();
-  const out: { dev: number; used: number; disk: Disk }[] = [];
+  const out = new Map<string, { view: MountView; used: number; disk: Disk }>();
   for (const result of results) {
     if (!result) continue;
-    if (seen.has(result.dev)) continue;
-    seen.add(result.dev);
-    out.push(result);
+    const prior = out.get(result.view.volume);
+    if (!prior || (!prior.view.whole && result.view.whole)) out.set(result.view.volume, result);
   }
-  return { disks: out, timedOut: results.includes(null) };
+  return { disks: [...out.values()], timedOut: results.includes(null) };
 }
 
 /** Picks the sources `only` names; throws on an id no source has. */
@@ -121,7 +115,7 @@ export async function scan(options: ScanOptions = {}): Promise<Report> {
 export async function scanWith(
   options: ScanOptions,
   opened?: Cache,
-  mapPath?: Awaited<ReturnType<typeof diskPaths>>,
+  mapLayout?: Awaited<ReturnType<typeof mounts>>,
 ): Promise<{ report: Report; owned: Awaited<ReturnType<typeof ownedByDisk>>; scope?: string }> {
   const start = options.startedAt ?? performance.now();
   const platform = platformOf();
@@ -133,7 +127,7 @@ export async function scanWith(
     options.sources === undefined
       ? JSON.stringify([picked.map((source) => source.id), roots])
       : undefined;
-  const canonical = mapPath === undefined ? diskPaths(platform) : Promise.resolve(mapPath);
+  const layout = mapLayout === undefined ? mounts(platform) : Promise.resolve(mapLayout);
   // `--exact` reads nothing from the cache but keeps the whole sizes it measures there.
   const cache =
     opened ??
@@ -151,7 +145,7 @@ export async function scanWith(
   const budgetMs = options.exact ? Infinity : budget * 1000;
 
   const [disk, run] = await Promise.all([
-    disks(["/", home, ...roots], canonical, start + budgetMs + DISK_GRACE_MS),
+    disks(["/", home, ...roots], layout, start + budgetMs + DISK_GRACE_MS),
     runSourcesWithOutcome(
       picked,
       {
@@ -189,20 +183,27 @@ export async function scanWith(
       );
 
   const placementDeadline =
-    options.exact || mapPath !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
-  const diskPath = await by(canonical, placementDeadline, (path: string) => path);
+    options.exact || mapLayout !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
+  const snapshot = await by(layout, placementDeadline, undefined);
   const owned = await ownedByDisk(
     run.entries.filter((entry) => !run.inspection.has(entry)),
     placementDeadline,
-    diskPath,
+    (path, dev) => snapshot?.place(path, dev) ?? { path, volume: `dev:${dev}` },
   );
   const now = Date.now();
-  const unexplained = disk.disks.map(({ dev, used, disk: { path } }): Unexplained => {
-    const explained = (owned.get(dev) ?? []).reduce((sum, place) => sum + place.bytes, 0);
+  const unexplained = disk.disks.map(({ view, used, disk: { path } }): Unexplained => {
+    const places = owned.get(view.volume) ?? [];
+    const explained = places.reduce((sum, place) => sum + place.bytes, 0);
     const map =
-      options.exact || scope === undefined
+      options.exact || scope === undefined || !view.whole || snapshot === undefined
         ? undefined
-        : freshMap(cache ?? undefined, dev, path, scope, now);
+        : freshMap(
+            cache ?? undefined,
+            view,
+            scope,
+            mapExclusions(view, path, places, snapshot.boundaries(path)),
+            now,
+          );
     return {
       path,
       used,
@@ -230,11 +231,16 @@ export async function scanWith(
     ...(options.only === undefined ? [] : ["--only", quote(options.only.join(","))]),
     ...roots.flatMap((root) => ["--root", quote(root)]),
   ];
-  for (const disk of unexplained)
-    if (disk.bytes > MAP_HINT_BYTES && disk.mappedAt === undefined)
+  for (const [index, space] of unexplained.entries())
+    if (
+      scope !== undefined &&
+      disk.disks[index]?.view.whole &&
+      space.bytes > MAP_HINT_BYTES &&
+      space.mappedAt === undefined
+    )
       next.push({
-        command: ["whatfrees map", quote(disk.path), ...mapFlags].join(" "),
-        reason: `no entry explains ${Math.round(disk.bytes / 1024 ** 3)} GB used on ${disk.path}; map lists the largest folders no source owns`,
+        command: ["whatfrees map", quote(space.path), ...mapFlags].join(" "),
+        reason: `no entry explains ${Math.round(space.bytes / 1024 ** 3)} GB used on ${space.path}; map lists the largest folders no source owns`,
       });
   const first = shown.find((entry) => entry.path !== undefined);
   if (first?.path !== undefined)

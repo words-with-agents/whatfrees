@@ -62,7 +62,7 @@ Then the entries, in sections by verdict: free now, ask first, and unsaved work.
 
 ## whatfrees map
 
-`whatfrees map /` lists where the used space no entry explains sits. It runs a scan for the entries' paths, then reads the folders under the given path, without crossing into another file system or reading space already accounted for by an entry. The walk has no budget: on a disk with millions of files it takes minutes. The walker process does the reading, so `whatfrees` exits as soon as it has the answer.
+`whatfrees map /` lists where the used space no entry explains sits. It runs a scan for the entries' paths, then reads the folders under the given path, without crossing mount boundaries or reading space already accounted for by an entry. The walk has no budget: on a disk with millions of files it takes minutes. The walker process does the reading, so `whatfrees` exits as soon as it has the answer.
 
 ```text
 whatfrees map: ok. no problems 9 rows (194.2 s walking).
@@ -80,9 +80,9 @@ Largest outside every entry:
 12 folders only root can read, such as /root, /var/lib/docker, /etc/ssl/private.
 ```
 
-Each level lists its five biggest folders and files over `--min`, and goes one level deeper into the folder that holds over half of its parent. A file with several hard links counts its share. Folders only root can read are named, and their bytes are what's left of `used` once the entries and the walk are taken out; that holds the file system's own space too. The rows are not entries: they have no verdict and no command, because no source knows what made them.
+Each level lists its five biggest folders and files over `--min`, and goes one level deeper into the folder that holds over half of its parent. A file with several hard links counts its share. Folders only root can read are named. For a whole file system, the estimate is what's left of `used` once the entries and the walk are taken out; that holds the file system's own space too. The rows are not entries: they have no verdict and no command, because no source knows what made them.
 
-Only a map of the mount root is kept in the cache. For a day, a scan with the same sources and extra roots lists five of its rows under the explained line, with the map's age: the biggest where the space spreads out, so no row under one holds over half of it and none sits under another. `next` then doesn't suggest a new map. `--exact` does not replay a map. `--only`, `--root` and `--budget` apply to the scan that finds the entries. `--json` prints the [`whatfrees/map@1` document](/reference/report#other-documents).
+Only a map of the whole file system is kept in the cache. For a day, a scan with the same sources, extra roots and excluded paths lists five of its rows under the explained line, with the map's age: the biggest where the space spreads out, so no row under one holds over half of it and none sits under another. `next` then doesn't suggest a new map. A subtree, a bind mount of a subtree, or a Btrfs walk isn't treated as a map of the whole file system. `--exact` does not replay a map. `--only`, `--root` and `--budget` apply to the scan that finds the entries. `--json` prints the [`whatfrees/map@1` document](/reference/report#other-documents).
 
 ## Exit codes
 

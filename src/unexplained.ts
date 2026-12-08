@@ -1,10 +1,11 @@
 // What the entries account for on each disk, and the maps `whatfrees map` keeps of the rest.
+import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Cache } from "./cache.ts";
 import { by } from "./deadline.ts";
-import { within } from "./mounts.ts";
-import type { Entry, MapReport } from "./schema.ts";
+import { within, type MountView, type mounts } from "./mounts.ts";
+import { MAP_SCHEMA, type Entry, type MapReport } from "./schema.ts";
 
 /** How long a map stands in a scan's report. */
 const MAP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -23,14 +24,14 @@ export function usedBytes(fs: { blocks: number; bfree: number; bsize: number }):
 }
 
 /**
- * The entries' real paths by the device that holds them, none inside another, each with its
+ * The entries' filesystem-relative paths by the volume that holds them, each with its
  * `bytes.apparent`. A path not resolved by `deadline` (`performance.now()` time) is left out.
  */
 export async function ownedByDisk(
   entries: readonly Entry[],
   deadline: number,
-  diskPath: (path: string, dev: number) => string,
-): Promise<Map<number, Owned[]>> {
+  place: Awaited<ReturnType<typeof mounts>>["place"],
+): Promise<Map<string, Owned[]>> {
   const placed = await Promise.all(
     entries.flatMap(({ path, bytes }) =>
       path === undefined
@@ -41,7 +42,7 @@ export async function ownedByDisk(
                 try {
                   const real = join(await realpath(dirname(path)), basename(path));
                   const { dev } = await lstat(real);
-                  return { path: diskPath(real, dev), dev, bytes: bytes.apparent };
+                  return { ...place(real, dev), dev, bytes: bytes.apparent };
                 } catch {
                   // Gone since its source found it: it takes no space.
                   return undefined;
@@ -58,30 +59,49 @@ export async function ownedByDisk(
   const sorted = placed
     .filter((p) => p !== undefined)
     .sort((a, b) => (key(a.path) < key(b.path) ? -1 : 1));
-  const out = new Map<number, Owned[]>();
-  for (const { path, dev, bytes } of sorted) {
-    const list = out.get(dev) ?? [];
-    const last = list.at(-1);
-    if (last !== undefined && within(path, last.path)) continue;
+  const out = new Map<string, Owned[]>();
+  const last = new Map<number, string>();
+  for (const { path, dev, volume, bytes } of sorted) {
+    const ancestor = last.get(dev);
+    if (ancestor !== undefined && within(path, ancestor)) continue;
+    last.set(dev, path);
+    const list = out.get(volume) ?? [];
     list.push({ path, bytes });
-    out.set(dev, list);
+    out.set(volume, list);
   }
   return out;
 }
 
-export const mapKey = (dev: number, root: string, scope: string) =>
-  `map:${JSON.stringify([dev, root, scope])}`;
+export function mapExclusions(
+  view: MountView,
+  root: string,
+  owned: readonly Owned[],
+  boundaries: readonly string[],
+): string[] {
+  const inside = owned.flatMap(({ path }) => {
+    if (within(view.root, path)) return [view.path];
+    return within(path, view.root) ? [join(view.path, path.slice(view.root.length))] : [];
+  });
+  if (inside.some((path) => within(root, path))) return [root];
+  return [...new Set([...boundaries, ...inside.filter((path) => within(path, root))])].sort();
+}
 
-/** The last map of the disk `dev` when it is under a day old. */
+export const mapKey = (view: MountView, scope: string) =>
+  `map:${JSON.stringify([view.volume, view.path, scope])}`;
+
+export const mapStamp = (exclude: readonly string[]) =>
+  `${MAP_SCHEMA}:${createHash("sha256").update(JSON.stringify(exclude)).digest("hex")}`;
+
+/** The last map of this view and coverage when it is under a day old. */
 export function freshMap(
   cache: Cache | undefined,
-  dev: number,
-  root: string,
+  view: MountView,
   scope: string,
+  exclude: readonly string[],
   now: number,
 ): MapReport | undefined {
   // SAFETY: `whatfrees map` stores a `MapReport` under this key, and records of another build start empty.
-  const map = cache?.lastFact(mapKey(dev, root, scope)) as MapReport | undefined;
+  const map = cache?.fact(mapKey(view, scope), mapStamp(exclude)) as MapReport | undefined;
   if (map === undefined || now - Date.parse(map.mappedAt) > MAP_MAX_AGE_MS) return undefined;
   return map;
 }

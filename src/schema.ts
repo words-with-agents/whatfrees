@@ -126,7 +126,7 @@ export interface MapReport {
   /**
    * Folders the walk couldn't read: only root can. `bytes` is what's left of `used` once
    * `explained` and `mapped` are taken out, which also holds what the file system keeps for
-   * itself; null when `path` is not where the file system is mounted.
+   * itself; null when the walk covers only part of the file system's usage.
    */
   unreadable: { bytes: number | null; folders: number; paths: string[] };
   /** Biggest first at each level, each folder holding over half of its parent followed by its own. */

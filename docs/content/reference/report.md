@@ -198,7 +198,7 @@ Three more commands print JSON of their own.
 | `used` | Bytes in use on that file system |
 | `explained` | Bytes the entries on it take, as in `unexplained` |
 | `mapped` | Bytes the walk counted under `path` outside every entry |
-| `unreadable` | `{ bytes, folders, paths }`: what only root can read. `folders` counts the folders whose listing was refused and `paths` names the first ten, shallowest first. `bytes` is `used` minus `explained` and `mapped`, which also holds what the file system keeps for itself, or `null` when `path` is not where the file system is mounted |
+| `unreadable` | `{ bytes, folders, paths }`: what only root can read. `folders` counts the folders whose listing was refused and `paths` names the first ten, shallowest first. `bytes` is `used` minus `explained` and `mapped`, which also holds what the file system keeps for itself, or `null` when the walk covers only part of the file system's usage |
 | `rows` | `MapRow[]` in the order the text prints them |
 | `mappedAt` | ISO 8601 time of the walk |
 | `ms` | Milliseconds the walk took |

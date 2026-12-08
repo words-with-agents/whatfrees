@@ -32,7 +32,7 @@ export async function diskPaths(platform: NodeJS.Platform) {
   return (path: string): string => path;
 }
 
-export async function mountRoot(path: string, dev: number): Promise<string> {
+async function deviceRoot(path: string, dev: number): Promise<string> {
   let root = path;
   while (root !== "/") {
     const parent = dirname(root);
@@ -40,4 +40,79 @@ export async function mountRoot(path: string, dev: number): Promise<string> {
     root = parent;
   }
   return root;
+}
+
+interface LinuxMount {
+  device: string;
+  root: string;
+  point: string;
+  type: string;
+  source: string;
+}
+
+function parseMounts(table: string): LinuxMount[] {
+  const decode = (path: string) =>
+    path.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+  return table
+    .split("\n")
+    .flatMap((line) => {
+      const [before, after] = line.split(" - ");
+      const [, , device, root, point] = before!.split(" ");
+      const [type, source] = after?.split(" ") ?? [];
+      return device && root && point && type && source
+        ? [{ device, root: decode(root), point: decode(point), type, source: decode(source) }]
+        : [];
+    })
+    .reverse()
+    .sort((left, right) => right.point.length - left.point.length);
+}
+
+export interface MountView {
+  path: string;
+  root: string;
+  volume: string;
+  whole: boolean;
+}
+
+/** Separates the walk's mount from the filesystem whose usage statfs reports. */
+export async function mounts(platform: NodeJS.Platform) {
+  const canonical = await diskPaths(platform);
+  const table =
+    platform === "linux"
+      ? parseMounts(await readFile("/proc/self/mountinfo", "utf8").catch(() => ""))
+      : [];
+  const lookup = (path: string) => table.find(({ point }) => within(path, point));
+  const volume = (mount: LinuxMount | undefined, dev: number) => {
+    if (mount === undefined) return `dev:${dev}`;
+    if (mount.type === "btrfs" && mount.source.startsWith("/dev/")) return `btrfs:${mount.source}`;
+    return `linux:${mount.device}`;
+  };
+  return {
+    place(path: string, dev: number) {
+      const real = canonical(path, dev);
+      const mount = lookup(real);
+      return {
+        path: mount === undefined ? real : join(mount.root, real.slice(mount.point.length)),
+        volume: volume(mount, dev),
+      };
+    },
+    async view(path: string, dev: number): Promise<MountView> {
+      const real = canonical(path, dev);
+      const mount = lookup(real);
+      const point = mount?.point ?? (await deviceRoot(real, dev));
+      return {
+        path: point,
+        root: mount?.root ?? point,
+        volume: volume(mount, dev),
+        whole:
+          mount === undefined
+            ? platform === "darwin"
+            : mount.root === "/" && mount.type !== "btrfs",
+      };
+    },
+    canonical,
+    boundaries(root: string) {
+      return table.flatMap(({ point }) => (point !== root && within(point, root) ? [point] : []));
+    },
+  };
 }

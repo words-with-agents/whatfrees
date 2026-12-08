@@ -85,7 +85,7 @@ One file, `records-v4.json`, holds three things:
 - **Sizes**, by path and a stamp. A file's stamp is its mtime with its block and link counts. A tree's stamp comes from its source, such as folder mtimes, the git index and `HEAD`, or `.modules.yaml`. A tree with no stamp from its source is walked again after a day. A reused size has `cached: true` and `bytes.measuredAt`.
 - **Answers that are slow to get**, such as `git status` and which folders hold checkouts, by the stamp they were given under.
 - **Records**, the last entry each source reported for each place.
-- **Maps**, the last `whatfrees map` of each mount root, by source selection and extra roots. A scan with the same selection and roots shows one for a day unless it runs with `--exact`.
+- **Maps**, the last `whatfrees map` of each whole file system, by source selection, extra roots and excluded paths. A scan with the same coverage shows one for a day unless it runs with `--exact`.
 
 Budgeted scans stop waiting for the cache read 500 ms after startup and for disk stats 150 ms after the budget. A pending filesystem read can still delay process exit after the report is printed. The file is written whole to a temporary name and renamed over the old one. A budgeted scan skips the write when no walker process is available. The report waits for the write no more than half a second past the budget. A write the walker has received can finish after `whatfrees` exits; a write still queued in the CLI may not get through. `--budget 0` can read the cache but doesn't write it.
 
