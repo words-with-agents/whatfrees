@@ -112,34 +112,25 @@ function entryLine(entry: Entry): string {
 }
 
 const sections: { title: string; verdicts: readonly Verdict[]; withAll?: true }[] = [
-  { title: "Free now", verdicts: ["safe", "orphan"] },
-  { title: "Ask first", verdicts: ["ask"] },
+  { title: "Free now", verdicts: ["safe"] },
+  { title: "Ask first", verdicts: ["ask", "orphan"] },
   { title: "Unsaved work", verdicts: ["unsaved"] },
   { title: "In use or unchecked", verdicts: ["live", "unchecked"], withAll: true },
 ];
 
-/** Ollama's rows print `ls -l`: nothing they print frees their bytes, so no total counts them. */
+/** Inspection commands do not free their reported bytes. */
 const inspectsOnly = (entry: Entry) => entry.command.startsWith("ls ");
 
 const entryCount = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`;
 
 function reportText(report: Report, all: boolean): string {
   const { safe, orphan, ask, unsaved } = report.totals;
-  const free = safe + orphan;
   const lines = [
-    `Free now: ${formatBytes(free)} (safe or orphan). Ask first: ${formatBytes(ask)}. Unsaved work: ${formatBytes(unsaved)}.`,
+    `Free now: ${formatBytes(safe)} (safe). Ask first: ${formatBytes(ask + orphan)}. Unsaved work: ${formatBytes(unsaved)}.`,
   ];
-  // A projection only makes sense when every entry is on the one disk the report names.
-  for (const d of report.disk) {
-    const after = formatBytes(Math.min(d.total, d.free + free));
-    const projected = report.disk.length === 1 && after !== formatBytes(d.free);
-    lines.push(
-      `${d.path} has ${formatBytes(d.free)} free of ${formatBytes(d.total)}${
-        projected ? `; about ${after} after the free-now commands` : ""
-      }.`,
-    );
-  }
-  if (free + ask + unsaved > 0)
+  for (const disk of report.disk)
+    lines.push(`${disk.path} has ${formatBytes(disk.free)} free of ${formatBytes(disk.total)}.`);
+  if (safe + orphan + ask + unsaved > 0)
     lines.push(
       "Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.",
     );
@@ -162,7 +153,8 @@ function reportText(report: Report, all: boolean): string {
       .reduce((sum, entry) => sum + entry.bytes.frees, 0);
     lines.push("", `${title}: ${formatBytes(total)} in ${entryCount(entries.length)}`);
     for (const entry of entries) lines.push(entryLine(entry));
-    if (title === "Free now") freeNow = entries;
+    if (title === "Free now")
+      freeNow = entries.filter((entry) => entry.checkedAt === undefined && !inspectsOnly(entry));
   }
   const runnable = freeNow.filter((entry) => !lineBreak.test(entry.command + (entry.then ?? "")));
   if (runnable.length > 0) {

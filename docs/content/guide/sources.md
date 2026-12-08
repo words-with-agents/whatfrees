@@ -26,7 +26,7 @@ Under each folder, a git checkout is judged with git. A folder that holds checko
 
 For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread database, in a separate process that never opens T3's files for writing. Without sidecar files, it reads the database file alone and doesn't need a writable cache. While T3 Code runs, SQLite would open the write-ahead log (WAL) for writing even on a read-only connection, so whatfrees reads a snapshot instead: a hard link to the database file in its cache folder, opened read-only, and a private copy of the WAL's current transactions. SQLite builds its own index from that copy. Whatfrees opens T3's `-wal` only to copy it and doesn't open its `-shm`. If the database or WAL changes during the read, whatfrees tries once more. The thread state stays unknown when neither attempt can verify the read, when the cache folder is on another filesystem than the database, or when a rollback journal exists. Whatfrees removes each snapshot folder after reading it and cleans up stale snapshots before making another one. The database must have the v2 thread table. During an upgrade, open threads awaiting import still count. Once imported, the v2 record takes precedence. An open thread makes the checkout `ask`. So does a database it can't read safely. A deleted or archived thread adds a line of evidence and changes nothing else, and a checkout no thread names is judged by git alone.
 
-When `~/.t3/userdata/statev2.sqlite` has an older sibling, `state.sqlite`, that T3 Code wrote before it moved to the v2 database, whatfrees reports it as `T3 Code's old database`: `ask`, with the date of its last write and `rm -rf -- <path>`. A `state.sqlite-wal` or `state.sqlite-shm` beside it is its own entry. A file written after `statev2.sqlite` isn't reported: T3 Code may still use it.
+When `~/.t3/userdata/statev2.sqlite` has an older sibling, `state.sqlite`, whatfrees reports the legacy database and any `-wal` or `-shm` sidecars as `unchecked`, with `ls -l` commands for inspection. A newer database does not prove that migration completed. Keep the files together and let T3 Code verify whether it can remove them.
 
 ## pnpm stores
 
@@ -78,11 +78,7 @@ Output a build wrote to in the last 24 hours, or that a running process works in
 
 The same source reports `node_modules`, `.nuxt` and `.output` next to a `package.json`, in the projects it finds, up to two levels below each project's folder, and in each folder under `~/.t3/scratch`, up to three levels down. T3 Code gives each thread a scratch folder, with no checkout behind it.
 
-| Output | Verdict | Command |
-| --- | --- | --- |
-| `node_modules` | `safe`: the package manager installs it again from `package.json` and the lockfile | `rm -rf -- <path>` |
-| `.nuxt` | `safe` | `rm -rf -- <path>` |
-| `.output` | `safe` | `rm -rf -- <path>` |
+These are `ask` when idle, with `rm -rf -- <path>` for use after approval. The folder name and `package.json` do not prove the contents can be rebuilt or that nobody edited them by hand.
 
 These are `live` when the project changed in the last 7 days, or when a process works in it. The project changed when its folder, or anything directly in it, has a newer modification time: a commit, a new lockfile, an install or a build. For a scratch folder, that includes the thread's own files. The size counts what deleting frees: bytes hard-linked from the pnpm store stay on disk, and the entry reports them as `shared`.
 

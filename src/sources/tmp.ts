@@ -91,7 +91,6 @@ export const tmp = defineSource({
                   "Some tools keep state in the temp folder, so look at it before you delete it.",
                 ],
                 command: removeTree(path),
-                stamp: `${own.ino}:${own.mtimeMs}:${newest}`,
                 lastUsed: new Date(newest),
               };
             }),

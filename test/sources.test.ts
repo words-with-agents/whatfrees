@@ -475,9 +475,7 @@ describe("running sources", () => {
     const report = await scan({ sources: [source], cache: false, min: 2000 });
     expect(report.entries).toEqual([]);
     const output = await cliReport(report);
-    expect(output).toContain(
-      "Free now: 1000 B (safe or orphan). Ask first: 0 B. Unsaved work: 0 B.",
-    );
+    expect(output).toContain("Free now: 1000 B (safe). Ask first: 0 B. Unsaved work: 0 B.");
     expect(output).toContain("Totals include entries under --min and can overlap");
   });
 
@@ -518,22 +516,18 @@ describe("running sources", () => {
 
     it("leads with what frees now, groups entries by verdict and lists the commands to run", async () => {
       const output = await cliReport(report());
-      expect(output).toContain(
-        "Free now: 7.0 GB (safe or orphan). Ask first: 30 GB. Unsaved work: 1.0 GB.",
-      );
-      expect(output).toContain(
-        "/ has 7.0 GB free of 100 GB; about 14 GB after the free-now commands.",
-      );
-      expect(output).toContain("Free now: 7.0 GB in 2 entries\n");
-      expect(output).toContain("Ask first: 30 GB in 1 entry\n");
+      expect(output).toContain("Free now: 5.0 GB (safe). Ask first: 32 GB. Unsaved work: 1.0 GB.");
+      expect(output).toContain("/ has 7.0 GB free of 100 GB.\n");
+      expect(output).toContain("Free now: 5.0 GB in 1 entry\n");
+      expect(output).toContain("Ask first: 32 GB in 2 entries\n");
       expect(output).toContain("Unsaved work: 1.0 GB in 1 entry\n");
-      const order = ["Free now: 7.0 GB in", "Ask first: 30 GB in", "Unsaved work: 1.0 GB in"].map(
+      const order = ["Free now: 5.0 GB in", "Ask first: 32 GB in", "Unsaved work: 1.0 GB in"].map(
         (title) => output.indexOf(title),
       );
       expect(order).toEqual([...order].sort((a, b) => a - b));
-      expect(output).toContain(
-        "To free 7.0 GB now, run:\n  rm -rf -- /data/big\n  rm -rf -- /data/gone\n",
-      );
+      expect(output).toContain("2.0 GB orphan thing gone");
+      expect(output).toContain("To free 5.0 GB now, run:\n  rm -rf -- /data/big\n");
+      expect(output).not.toContain("\n  rm -rf -- /data/gone");
       expect(output).toContain("1 entry in use or unchecked; --all lists them.");
       expect(output).not.toContain("thing busy");
     });
@@ -544,7 +538,15 @@ describe("running sources", () => {
       expect(output).toContain("thing busy");
     });
 
-    it("projects free space only for a single disk", async () => {
+    it("does not project savings for unlisted commands", async () => {
+      const hidden = { ...report(), entries: [] };
+      const output = await cliReport(hidden);
+      expect(output).toContain("/ has 7.0 GB free of 100 GB.\n");
+      expect(output).toContain("Nothing to free.");
+      expect(output).not.toContain("now, run:");
+    });
+
+    it("reports current free space for each disk", async () => {
       const two = report();
       two.disk.push({ path: "/mnt", free: gb, total: 10 * gb });
       const output = await cliReport(two);

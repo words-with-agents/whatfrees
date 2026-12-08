@@ -1578,7 +1578,7 @@ describe("earlier runs", () => {
     });
   });
 
-  it("offers the database T3 Code stopped writing, with the files SQLite left beside it", async () => {
+  it("only offers inspection of the legacy database and its sidecars", async () => {
     const old = join(database, "..", "state.sqlite");
     const lastWrite = now - 40 * DAY;
     const entries = async () =>
@@ -1594,26 +1594,28 @@ describe("earlier runs", () => {
       expect(await entries()).toMatchObject([
         {
           key: "t3-database-superseded",
-          what: "T3 Code's old database",
+          what: "T3 Code's legacy database",
           path: old,
-          verdict: "ask",
-          command: ["rm", "-rf", "--", old],
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", old],
           evidence: [
-            `T3 Code now writes statev2.sqlite; this file was last written on ${new Date(lastWrite * 1000).toISOString().slice(0, 10)}.`,
-            expect.stringContaining("delete it only when"),
+            expect.stringContaining("does not prove migration completed"),
+            expect.stringContaining("Keep the database and its sidecars together"),
           ],
         },
         {
           key: "t3-database-superseded-wal",
-          what: "T3 Code's old database (wal file)",
+          what: "T3 Code's legacy database (wal file)",
           path: `${old}-wal`,
-          command: ["rm", "-rf", "--", `${old}-wal`],
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", `${old}-wal`],
         },
       ]);
-      // A file written after the current database is the one T3 Code still uses.
       const recent = statSync(database).mtimeMs / 1000 + 60;
       utimesSync(old, recent, recent);
-      expect((await entries()).map((item) => item.path)).toEqual([`${old}-wal`]);
+      expect(await entries()).toEqual([]);
+      rmSync(old);
+      expect(await entries()).toEqual([]);
     } finally {
       rmSync(old, { force: true });
       rmSync(`${old}-wal`, { force: true });

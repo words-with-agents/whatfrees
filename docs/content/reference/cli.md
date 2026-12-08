@@ -31,29 +31,30 @@ whatfrees check <path>    re-check one path right before deleting it
 
 ## Output
 
-The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts the `safe` and `orphan` entries, `Ask first` the `ask` entries, and `Unsaved work` the `unsaved` ones. The next line gives the free space on the disk, with what it would be after the free-now commands when the report names one disk. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
+The first line says how the run went and how long it took. The second says how much you can free: `Free now` counts the `safe` entries, `Ask first` the `ask` and `orphan` entries, and `Unsaved work` the `unsaved` ones. The next line gives the current free space on the disk. The totals include entries under `--min` and can overlap, so deleting everything can free less than the sum.
 
 ```text
 whatfrees: ok. no problems in 3 entries (0.1 s).
-Free now: 49 MB (safe or orphan). Ask first: 4.8 MB. Unsaved work: 11 MB.
+Free now: 20 MB (safe). Ask first: 29 MB. Unsaved work: 11 MB.
 / has 180 GB free of 916 GB.
 Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
 
-Free now: 49 MB in 2 entries
-29 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app3 is gone, so git can't tell what it holds. run: rm -rf -- /home/you/.codex/worktrees/bb03/app
+Free now: 20 MB in 1 entry
 20 MB safe Codex worktree of app on fix-queue. Clean, pushed and untouched for 9 days. run: git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+
+Ask first: 29 MB in 1 entry
+29 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app3 is gone, so git can't tell what it holds. run: rm -rf -- /home/you/.codex/worktrees/bb03/app
 
 Unsaved work: 11 MB in 1 entry
 11 MB unsaved Codex worktree of app on wip. git status lists 2 changed or untracked: a.txt, big.bin. run: whatfrees check /home/you/.codex/worktrees/56bb/app
 
-To free 49 MB now, run:
-  rm -rf -- /home/you/.codex/worktrees/bb03/app
+To free 20 MB now, run:
   git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 next: whatfrees --all   (2 entries hidden: in use or under the minimum)
 next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```
 
-Then the entries, in sections by verdict: free now (`safe` and `orphan`), ask first, unsaved work. Each section shows its total and the number of entries it lists, and each entry is one line, biggest first: the size, the verdict, what it is, why, and the command. Entries in use and unchecked ones come in a last section with `--all`; without it, one line counts them. A `Partial:` line appears when sizes are lower bounds or missing, and a `skipped:` line for each source with no answer. After the sections comes `To free <size> now, run:`, with the command of each free-now entry that fits on one line. Last come the `next:` lines.
+Then the entries, in sections by verdict: free now (`safe`), ask first (`ask` and `orphan`), unsaved work. Each section shows its total and the number of entries it lists, and each entry is one line, biggest first: the size, the verdict, what it is, why, and the command. Entries in use and unchecked ones come in a last section with `--all`; without it, one line counts them. A `Partial:` line appears when sizes are lower bounds or missing, and a `skipped:` line for each source with no answer. After the sections comes `To free <size> now, run:`, with one-line cleanup commands for displayed entries confirmed `safe` in this scan. Inspect orphan entries and get approval before removing them. Last come the `next:` lines.
 
 ## Exit codes
 

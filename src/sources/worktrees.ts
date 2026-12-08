@@ -38,7 +38,6 @@ import {
   type Thread,
   type ThreadRead,
 } from "./agent-roots.ts";
-import { removeTree } from "./places.ts";
 import { busyDirs, limiter, ProcessTimeout, run } from "./process.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -714,31 +713,27 @@ const walkOrder: Record<Verdict, number> = {
   live: 5,
 };
 
-/**
- * T3 Code's database before `statev2.sqlite`, which it no longer opens: the file, and the
- * write-ahead log and shared-memory files SQLite left beside it, each one an entry because each
- * has one path.
- */
-function supersededDatabase(current: string): Found[] {
+/** Inspect the older database and sidecars without offering to remove any of them. */
+function legacyDatabase(current: string): Found[] {
   const live = lstat(current);
   const old = join(dirname(current), "state.sqlite");
+  const legacy = lstat(old);
+  if (!live?.isFile() || !legacy?.isFile() || legacy.mtimeMs >= live.mtimeMs) return [];
   return ["", "-wal", "-shm"].flatMap((suffix): Found[] => {
     const path = `${old}${suffix}`;
-    const st = lstat(path);
-    // A file written after the current database is the one T3 Code still uses.
-    if (live === undefined || st === undefined || !st.isFile() || st.mtimeMs >= live.mtimeMs)
-      return [];
+    const st = suffix === "" ? legacy : lstat(path);
+    if (!st?.isFile()) return [];
     return [
       {
         key: `t3-database-superseded${suffix}`,
-        what: `T3 Code's old database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
+        what: `T3 Code's legacy database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
         path,
-        verdict: "ask",
+        verdict: "unchecked",
         evidence: [
-          `T3 Code now writes ${basename(current)}; this file was last written on ${st.mtime.toISOString().slice(0, 10)}.`,
-          "Threads from before the switch stay readable only here, so delete it only when you don't need them.",
+          `A newer ${basename(current)} does not prove migration completed.`,
+          "Keep the database and its sidecars together; use T3 Code to verify whether it can remove them.",
         ],
-        command: removeTree(path),
+        command: ["ls", "-l", "--", path],
         lastUsed: st.mtime,
       },
     ];
@@ -955,7 +950,7 @@ export const worktrees = defineSource({
         command: ["whatfrees", "check", database],
         lastUsed: null,
       });
-    if (database !== undefined) entries.push(...supersededDatabase(database));
+    if (database !== undefined) entries.push(...legacyDatabase(database));
     return entries;
   },
 });

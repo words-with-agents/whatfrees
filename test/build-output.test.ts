@@ -1,6 +1,6 @@
 // Build output in projects: found from owners and code folders, judged by how long a rebuild
 // takes and whether anything uses it, and freed by its command to the byte.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -18,6 +18,7 @@ import {
 import { lstat } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { diskUsage } from "../src/measure.ts";
 import type { Entry } from "../src/schema.ts";
@@ -393,9 +394,28 @@ describe("node_modules and Nuxt output", () => {
   it("offers node_modules, .nuxt and .output of a project nobody touched for a week", async () => {
     nuxtApp(join(home, "code/app"));
     expect(summary(await scan(["build-output"]))).toEqual([
-      ["code/app/.nuxt", "safe", "rm -rf -- ~/code/app/.nuxt"],
-      ["code/app/.output", "safe", "rm -rf -- ~/code/app/.output"],
-      ["code/app/node_modules", "safe", "rm -rf -- ~/code/app/node_modules"],
+      ["code/app/.nuxt", "ask", "rm -rf -- ~/code/app/.nuxt"],
+      ["code/app/.output", "ask", "rm -rf -- ~/code/app/.output"],
+      ["code/app/node_modules", "ask", "rm -rf -- ~/code/app/node_modules"],
+    ]);
+  });
+
+  it("does not mark a tracked and locally edited dependency safe", async () => {
+    const app = join(home, "code/edited");
+    mkdirSync(app, { recursive: true });
+    const exec = promisify(execFile);
+    const git = (...args: string[]) =>
+      exec("git", ["--no-optional-locks", "-C", app, ...args], { encoding: "utf8" });
+    await git("init", "-q");
+    write(join(app, "package.json"), "{}\n");
+    const local = "node_modules/local-plugin/index.js";
+    write(join(app, local), "export default 1;\n");
+    await git("add", "-f", "--", local);
+    write(join(app, local), "export default 2;\n");
+    age(app, tenDays);
+    expect((await git("status", "--porcelain", "--", local)).stdout).toBe(`AM ${local}\n`);
+    expect(summary(await scan(["build-output"]))).toEqual([
+      ["code/edited/node_modules", "ask", "rm -rf -- ~/code/edited/node_modules"],
     ]);
   });
 
@@ -436,7 +456,7 @@ describe("node_modules and Nuxt output", () => {
     put(join(repo, "docs/node_modules/x/index.js"));
     age(repo, tenDays);
     expect(summary(await scan(["build-output"]))).toEqual([
-      ["code/mono/apps/web/.nuxt", "safe", "rm -rf -- ~/code/mono/apps/web/.nuxt"],
+      ["code/mono/apps/web/.nuxt", "ask", "rm -rf -- ~/code/mono/apps/web/.nuxt"],
     ]);
   });
 
@@ -457,8 +477,8 @@ describe("node_modules and Nuxt output", () => {
         .map((e) => [e.path!.slice(home.length + 1), e.verdict] as const)
         .sort(([a], [b]) => a.localeCompare(b)),
     ).toEqual([
-      [".t3/scratch/thread-1/site/.nuxt", "safe"],
-      [".t3/scratch/thread-1/site/node_modules", "safe"],
+      [".t3/scratch/thread-1/site/.nuxt", "ask"],
+      [".t3/scratch/thread-1/site/node_modules", "ask"],
       // The thread's own file changed, so its dependencies are in use.
       [".t3/scratch/thread-2/site/node_modules", "live"],
     ]);

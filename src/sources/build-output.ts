@@ -74,8 +74,6 @@ interface Output {
    * the project has been idle for a week; the output's own tree is too big to read for that.
    */
   watch?: string[];
-  /** Changes whenever the size under `path` may have. */
-  stamp?: string;
 }
 
 async function entriesOf(dir: string): Promise<Dirent[]> {
@@ -287,7 +285,7 @@ async function packageFolders(root: string, depth: number): Promise<string[]> {
   return found;
 }
 
-/** What `npm install` and a Nuxt build left in the packages under `root`, which they make again. */
+/** Possible build output in packages under `root`. */
 async function nodeOutputs(root: string, depth: number, checkout: string | undefined) {
   const out: Output[] = [];
   for (const dir of await packageFolders(root, depth)) {
@@ -301,7 +299,6 @@ async function nodeOutputs(root: string, depth: number, checkout: string | undef
           what,
           checkout,
           watch: [...new Set([root, dir])],
-          stamp: `${st.ino}:${st.mtimeMs}`,
         });
     }
   }
@@ -426,11 +423,17 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
     why: "A kernel build takes from minutes to hours to make it again.",
   },
   "node-modules": {
-    verdict: "safe",
-    why: "The package manager installs it again from package.json and the lockfile.",
+    verdict: "ask",
+    why: "Check that dependencies can be installed again and that no local edits are needed.",
   },
-  nuxt: { verdict: "safe", why: "`nuxt prepare`, `nuxt dev` and `nuxt build` make it again." },
-  nitro: { verdict: "safe", why: "`nuxt build` makes it again." },
+  nuxt: {
+    verdict: "ask",
+    why: "Check that Nuxt can regenerate this folder and that it contains no local-only files.",
+  },
+  nitro: {
+    verdict: "ask",
+    why: "Check that the build can regenerate this folder and that it contains no local-only files.",
+  },
   gradle: { verdict: "safe", why: "Gradle makes it again on the next build." },
   cargo: { verdict: "safe", why: "cargo makes it again on the next build." },
   cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
@@ -463,7 +466,6 @@ function judge(
         : "Its project changed in the last 7 days.",
     );
   } else if (output.checkout === undefined && output.watch === undefined) {
-    // A package's folders don't need the checkout: `watch` marks them, and they come back from the lockfile.
     verdict = "ask";
     evidence.push(
       "Its project isn't a git checkout, so whatfrees can't tell its sources are still there.",
@@ -487,7 +489,6 @@ function judge(
     evidence,
     command,
     ...(inTree ? { precision: "upper-bound" as const } : {}),
-    ...(output.stamp === undefined ? {} : { stamp: output.stamp }),
     lastUsed,
   };
 }
