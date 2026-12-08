@@ -55,8 +55,9 @@ export function fingerprint(dir: string): Record<string, string> {
 
 /**
  * An environment where the real sources find nothing: `home` is empty, no XDG directory points
- * elsewhere, Docker's socket is missing, and PATH holds no container CLI or git. A test that runs
- * the bin with it doesn't depend on the machine's Docker, Podman or worktrees.
+ * elsewhere, TMPDIR is an empty folder, Docker's socket is missing, and PATH holds no container
+ * CLI or git. A test that runs the bin with it doesn't depend on the machine's Docker, Podman,
+ * worktrees or temp files.
  */
 export function emptyMachine(home: string): Record<string, string> {
   const bin = join(home, "empty-bin");
@@ -68,6 +69,7 @@ export function emptyMachine(home: string): Record<string, string> {
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_RUNTIME_DIR: join(home, "run"),
+    TMPDIR: join(home, "tmp"),
     DOCKER_HOST: `unix://${join(home, "run/missing-docker.sock")}`,
   };
 }

@@ -5,11 +5,13 @@ import type { Cache } from "./cache.ts";
 import type { Entry, Skipped } from "./schema.ts";
 import type { Platform, Source } from "./source.ts";
 import { buildOutputSources } from "./sources/build-output.ts";
+import { codexSessions } from "./sources/codex-sessions.ts";
 import { devToolSources } from "./sources/dev-tools.ts";
 import { docker } from "./sources/docker.ts";
 import { modelSources } from "./sources/models.ts";
 import { packageManagerSources } from "./sources/package-managers.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
+import { tmp } from "./sources/tmp.ts";
 import { worktrees } from "./sources/worktrees.ts";
 
 export { ALLOWED_COMMANDS, isAllowed, quote, type Argv } from "./command.ts";
@@ -34,6 +36,8 @@ export const sources: readonly Source[] = [
   ...devToolSources(),
   ...modelSources(),
   ...buildOutputSources(),
+  tmp,
+  codexSessions,
 ];
 
 export interface RunOptions {

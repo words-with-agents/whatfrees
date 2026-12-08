@@ -1577,6 +1577,48 @@ describe("earlier runs", () => {
       bytes: { precision: WHOLE_TREE },
     });
   });
+
+  it("offers the database T3 Code stopped writing, with the files SQLite left beside it", async () => {
+    const old = join(database, "..", "state.sqlite");
+    const lastWrite = now - 40 * DAY;
+    const entries = async () =>
+      (await worktrees.entries(ctx({ home, env }))).filter((item) =>
+        item.key?.startsWith("t3-database-superseded"),
+      );
+    try {
+      expect(await entries()).toEqual([]);
+      for (const file of [old, `${old}-wal`]) {
+        writeFileSync(file, "x".repeat(4096));
+        utimesSync(file, lastWrite, lastWrite);
+      }
+      expect(await entries()).toMatchObject([
+        {
+          key: "t3-database-superseded",
+          what: "T3 Code's old database",
+          path: old,
+          verdict: "ask",
+          command: ["rm", "-rf", "--", old],
+          evidence: [
+            `T3 Code now writes statev2.sqlite; this file was last written on ${new Date(lastWrite * 1000).toISOString().slice(0, 10)}.`,
+            expect.stringContaining("delete it only when"),
+          ],
+        },
+        {
+          key: "t3-database-superseded-wal",
+          what: "T3 Code's old database (wal file)",
+          path: `${old}-wal`,
+          command: ["rm", "-rf", "--", `${old}-wal`],
+        },
+      ]);
+      // A file written after the current database is the one T3 Code still uses.
+      const recent = statSync(database).mtimeMs / 1000 + 60;
+      utimesSync(old, recent, recent);
+      expect((await entries()).map((item) => item.path)).toEqual([`${old}-wal`]);
+    } finally {
+      rmSync(old, { force: true });
+      rmSync(`${old}-wal`, { force: true });
+    }
+  });
 });
 
 describe("pnpm store", () => {

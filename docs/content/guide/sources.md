@@ -26,6 +26,8 @@ Under each folder, a git checkout is judged with git. A folder that holds checko
 
 For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread database, in a separate process that never opens T3's files for writing. Without sidecar files, it reads the database file alone and doesn't need a writable cache. While T3 Code runs, SQLite would open the write-ahead log (WAL) for writing even on a read-only connection, so whatfrees reads a snapshot instead: a hard link to the database file in its cache folder, opened read-only, and a private copy of the WAL's current transactions. SQLite builds its own index from that copy. Whatfrees opens T3's `-wal` only to copy it and doesn't open its `-shm`. If the database or WAL changes during the read, whatfrees tries once more. The thread state stays unknown when neither attempt can verify the read, when the cache folder is on another filesystem than the database, or when a rollback journal exists. Whatfrees removes each snapshot folder after reading it and cleans up stale snapshots before making another one. The database must have the v2 thread table. During an upgrade, open threads awaiting import still count. Once imported, the v2 record takes precedence. An open thread makes the checkout `ask`. So does a database it can't read safely. A deleted or archived thread adds a line of evidence and changes nothing else, and a checkout no thread names is judged by git alone.
 
+When `~/.t3/userdata/statev2.sqlite` has an older sibling, `state.sqlite`, that T3 Code wrote before it moved to the v2 database, whatfrees reports it as `T3 Code's old database`: `ask`, with the date of its last write and `rm -rf -- <path>`. A `state.sqlite-wal` or `state.sqlite-shm` beside it is its own entry. A file written after `statev2.sqlite` isn't reported: T3 Code may still use it.
+
 ## pnpm stores
 
 The `pnpm-store` source looks for versioned stores, such as `v10`. It checks environment variables, settings files and the usual store folders without starting pnpm.
@@ -70,9 +72,33 @@ The `build-output` source looks inside your projects for what a build made and a
 | CMake and Emscripten builds | A folder with `CMakeCache.txt` pointing to a source tree outside that folder | `safe` | `rm -rf -- <path>` |
 | Tagged caches | A folder with a `CACHEDIR.TAG` | `safe`; `ask` for a Python virtual environment | `rm -rf -- <path>` |
 
-Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. If whatfrees can't finish checking the folder for recent writes, it reports `ask` rather than `safe`. Output of a project that isn't a git checkout is also `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist`, `.next` or `.nuxt` isn't reported: across 82 projects on one machine it came to 13 MB.
+Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. If whatfrees can't finish checking the folder for recent writes, it reports `ask` rather than `safe`. Output of a project that isn't a git checkout is also `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist` or `.next` isn't reported: across 82 projects on one machine it came to 13 MB.
+
+### node_modules and Nuxt output
+
+The same source reports `node_modules`, `.nuxt` and `.output` next to a `package.json`, in the projects it finds, up to two levels below each project's folder, and in each folder under `~/.t3/scratch`, up to three levels down. T3 Code gives each thread a scratch folder, with no checkout behind it.
+
+| Output | Verdict | Command |
+| --- | --- | --- |
+| `node_modules` | `safe`: the package manager installs it again from `package.json` and the lockfile | `rm -rf -- <path>` |
+| `.nuxt` | `safe` | `rm -rf -- <path>` |
+| `.output` | `safe` | `rm -rf -- <path>` |
+
+These are `live` when the project changed in the last 7 days, or when a process works in it. The project changed when its folder, or anything directly in it, has a newer modification time: a commit, a new lockfile, an install or a build. For a scratch folder, that includes the thread's own files. The size counts what deleting frees: bytes hard-linked from the pnpm store stay on disk, and the entry reports them as `shared`.
+
+### Compiler caches
 
 The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. A cache named directly by an environment variable or settings file is `ask` because `rm -rf` removes everything in that folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. whatfrees skips that entry if the path contains `$`, which ccache could expand to a different path. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
+
+## Old temp folders
+
+The `tmp` source looks at the top level of the temp folder: `TMPDIR` when it names one, else `/tmp` and `/var/tmp` on Linux. It reports folders and files that you own and that haven't changed for 3 days: neither the entry nor anything directly in it. A process working in the folder (its current directory) keeps it out. So do sockets, links, other users' files, and names programs keep while they run: `tmux-*`, `ssh-*`, `systemd-private-*`, `claude-*`, `snap-private-tmp` and the X11 and ICE socket folders.
+
+Each is `ask`, with `rm -rf -- <path>`: some tools keep state in the temp folder, and a change deeper in the folder isn't seen.
+
+## Codex sessions
+
+The `codex-sessions` source reports each month folder, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that is older than last month. Each is `ask` with `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
 
 ## Write your own
 
