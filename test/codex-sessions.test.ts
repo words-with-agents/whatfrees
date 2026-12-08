@@ -1,5 +1,16 @@
-// Codex's session folders: months before last month are offered, the last two stay.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// Codex's session folders: months before last month are offered, compressed when zstd can, and the
+// last two stay.
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -47,6 +58,49 @@ describe("codex-sessions", () => {
       what: "Codex sessions of 2025-12",
       evidence: expect.arrayContaining([expect.stringContaining("`codex resume`")]),
     });
+  });
+
+  it("only offers compression for regular plain transcripts", async () => {
+    const codex = join(home, ".codex");
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "zstd"), "");
+    session(codex, "2026/08");
+    session(codex, "2026/09");
+    renameSync(
+      join(codex, "sessions/2026/09/08/rollout.jsonl"),
+      join(codex, "sessions/2026/09/08/rollout.jsonl.zst"),
+    );
+    const august = join(codex, "sessions/2026/08");
+    const transcript = join(august, "08/rollout.jsonl");
+    const neighbor = join(august, "08/notes.txt");
+    writeFileSync(neighbor, "notes");
+    symlinkSync(neighbor, join(august, "08/linked.jsonl"));
+    mkdirSync(join(august, "08/deep"));
+    writeFileSync(join(august, "08/deep/rollout.jsonl"), "unrelated");
+    const september = join(codex, "sessions/2026/09");
+    const [compression, deletion] = (await scan({ PATH: bin })).sort((a, b) =>
+      a.path!.localeCompare(b.path!),
+    );
+    expect([compression, deletion].map((entry) => [entry?.path, entry?.command])).toEqual([
+      [transcript, `zstd -q --rm -- ${transcript}`],
+      [september, `rm -rf -- ${september}`],
+    ]);
+    expect(compression).toMatchObject({
+      verdict: "ask",
+      bytes: { frees: 4096, precision: "upper-bound" },
+      evidence: expect.arrayContaining([expect.stringContaining("loadsheet")]),
+    });
+    expect((await scan()).map((entry) => entry.command)).toEqual(
+      expect.arrayContaining([`rm -rf -- ${august}`]),
+    );
+    if (spawnSync("zstd", ["--version"]).status === 0) {
+      expect(spawnSync(compression!.command, { shell: true }).status).toBe(0);
+      expect(existsSync(transcript)).toBe(false);
+      expect(existsSync(`${transcript}.zst`)).toBe(true);
+      expect(existsSync(neighbor)).toBe(true);
+      expect(existsSync(join(august, "08/deep/rollout.jsonl"))).toBe(true);
+    }
   });
 
   it("reads CODEX_HOME when it is set", async () => {

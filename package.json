@@ -22,7 +22,8 @@
   },
   "files": [
     "dist",
-    "skills"
+    "skills",
+    "tmpfiles"
   ],
   "type": "module",
   "sideEffects": false,

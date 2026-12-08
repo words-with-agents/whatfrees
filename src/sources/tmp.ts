@@ -1,11 +1,14 @@
 // Folders and files that sit untouched in the system temp folders. Tools and people leave PR
 // checkouts, extracted archives and test fixtures there, and nothing cleans them up between reboots
-// on a server.
-import type { Stats } from "node:fs";
+// on a server. What other users left can't be yours to delete; on Linux, a systemd-tmpfiles rule
+// that ages /tmp clears it.
+import { readdirSync, type Stats } from "node:fs";
 import { readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
-import { lstat } from "./agent-roots.ts";
+import { lstat, readText } from "./agent-roots.ts";
+import { ownerBytes } from "./containers.ts";
 import { removeTree } from "./places.ts";
 import { busyDirs } from "./process.ts";
 
@@ -47,9 +50,172 @@ async function newestChange(
   return newest;
 }
 
+/** Where systemd-tmpfiles reads its rules; a file overrides one of the same name in a later folder. */
+const TMPFILES_DIRS = [
+  "/etc/tmpfiles.d",
+  "/run/tmpfiles.d",
+  "/usr/local/lib/tmpfiles.d",
+  "/usr/lib/tmpfiles.d",
+];
+
+/** The rule whatfrees ships: `q /tmp 1777 root root 3d`. */
+const RULE = fileURLToPath(new URL("../../tmpfiles/whatfrees-tmp.conf", import.meta.url));
+
+/**
+ * Where the rule goes. Of the lines that make /tmp, the one in the file whose name sorts first
+ * wins, and most systems ship `tmp.conf` with one, so the name starts with `00-`.
+ */
+const INSTALLED = "/etc/tmpfiles.d/00-whatfrees-tmp.conf";
+
+const AGE_UNITS = new Map<string, number>([
+  ["us", 0.001],
+  ["ms", 1],
+  ["", 1000],
+  ["s", 1000],
+  ["sec", 1000],
+  ["m", 60_000],
+  ["min", 60_000],
+  ["h", 3_600_000],
+  ["hr", 3_600_000],
+  ["d", DAY_MS],
+  ["w", 7 * DAY_MS],
+  ["M", 30.44 * DAY_MS],
+  ["y", 365.25 * DAY_MS],
+]);
+
+/** The age field of a tmpfiles line in milliseconds; undefined when it ages nothing directly inside. */
+function parseAge(field: string | undefined): number | undefined {
+  // An `aAbBcCmM:` prefix picks which times count; `~` spares the folder's direct entries.
+  const age = field?.replace(/^[aAbBcCmM]+:/, "");
+  if (age === undefined || !/^(\d+(\.\d+)?[a-zA-Z]*)+$/.test(age)) return undefined;
+  let ms = 0;
+  for (const [, count, unit = ""] of age.matchAll(/(\d+(?:\.\d+)?)([a-zA-Z]*)/g)) {
+    const scale = AGE_UNITS.get(unit);
+    if (scale === undefined) return undefined;
+    ms += Number(count) * scale;
+  }
+  return ms;
+}
+
+function tmpRules(dirs: readonly string[]) {
+  const files = new Map<string, string>();
+  for (const dir of dirs) {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") continue;
+      return undefined;
+    }
+    for (const name of names)
+      if (name.endsWith(".conf") && !files.has(name)) files.set(name, join(dir, name));
+  }
+  const rules = [];
+  for (const name of [...files.keys()].sort()) {
+    const body = readText(files.get(name)!);
+    if (body === undefined || name === "00-whatfrees-tmp.conf") return undefined;
+    for (const line of body.split("\n")) {
+      const [type = "", path, , , , age] = line.trim().split(/\s+/);
+      if (!type || type.startsWith("#") || type.includes("!")) continue;
+      if (!path) return undefined;
+      // systemd-tmpfiles takes a quoted path as the same path.
+      rules.push({ name, type, path: path.replace(/^(["'])(.*)\1$/, "$2"), age });
+    }
+  }
+  return rules;
+}
+
+/** A literal prefix is enough to rule out an exclusion; uncertain syntax stays excluded. */
+function couldExclude(pattern: string, path: string): boolean {
+  const prefix = pattern
+    .replace(/^['"]/, "")
+    .split(/[%*?[\\'"]/)[0]!
+    .replace(/\/{2,}/g, "/");
+  if (prefix !== pattern) return path.startsWith(prefix) || prefix.startsWith(`${path}/`);
+  return path === prefix || path.startsWith(`${prefix.replace(/\/$/, "")}/`);
+}
+
+/**
+ * Estimate an immediate /tmp cleanup using only eligible top-level regular files. A nested tree
+ * can contain exclusions, newer files or mount points, so its size is not evidence of savings.
+ * @internal Exported for the tests, which can't own files as another user or write the rules.
+ */
+export async function ageRule(options: {
+  dirs: readonly string[];
+  folder: string;
+  uid: number | undefined;
+  stop: () => boolean;
+  now?: number;
+}): Promise<Found | undefined> {
+  const rules = tmpRules(options.dirs);
+  if (!rules) return undefined;
+  const makesTmp = rules.find(({ path, type }) => path === "/tmp" && /^[dDevqQ]/.test(type));
+  const age = parseAge(makesTmp?.age);
+  if (makesTmp && makesTmp.name < "00-whatfrees-tmp.conf") return undefined;
+  if (age !== undefined && age <= IDLE_DAYS * DAY_MS) return undefined;
+  const exclusions = rules.filter(({ type }) => /^[xX]/.test(type));
+  let names: string[];
+  try {
+    names = await readdir(options.folder);
+  } catch {
+    // A temp folder we can't list holds nothing we can report.
+    return undefined;
+  }
+  const cutoff = (options.now ?? Date.now()) - IDLE_DAYS * DAY_MS;
+  const device = lstat(options.folder)?.dev;
+  let bytes = 0;
+  let files = 0;
+  for (const name of names) {
+    if (options.stop()) return undefined;
+    if (LIVE_NAMES.test(name) || exclusions.some(({ path }) => couldExclude(path, `/tmp/${name}`)))
+      continue;
+    const stat = lstat(join(options.folder, name));
+    if (
+      !stat?.isFile() ||
+      stat.uid === options.uid ||
+      stat.dev !== device ||
+      stat.nlink !== 1 ||
+      Math.max(stat.atimeMs, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) >= cutoff
+    )
+      continue;
+    bytes += stat.blocks * 512;
+    files++;
+  }
+  if (bytes === 0) return undefined;
+  return {
+    key: "age-rule",
+    what: `Other users' temp files in /tmp, with no rule to delete them after ${IDLE_DAYS} days`,
+    bytes: ownerBytes(bytes, "estimate"),
+    verdict: "ask",
+    evidence: [
+      age === undefined
+        ? "No systemd-tmpfiles rule deletes what sits in /tmp."
+        : `The systemd-tmpfiles rule for /tmp deletes entries after ${Math.round(age / DAY_MS)} days.`,
+      `The estimate counts ${files} old regular files directly under /tmp, omitting potential exclusions and all directories. Locks or shared extents can reduce what it frees.`,
+      `The rule (q /tmp 1777 root root ${IDLE_DAYS}d) cleans eligible entries now and on systemd-tmpfiles' daily timer.`,
+      `A program that keeps state in /tmp longer than ${IDLE_DAYS} days loses it.`,
+    ],
+    command: [
+      "sudo",
+      "install",
+      "-m",
+      "644",
+      "--",
+      RULE,
+      INSTALLED,
+      "&&",
+      "sudo",
+      "systemd-tmpfiles",
+      "--clean",
+      "--prefix=/tmp",
+    ],
+    lastUsed: null,
+  };
+}
+
 export const tmp = defineSource({
   id: "tmp",
-  description: `Folders and files in the temp folders that are yours and have sat untouched for ${IDLE_DAYS} days.`,
+  description: `Folders and files in the temp folders that are yours and have sat untouched for ${IDLE_DAYS} days, and on Linux, a rule that deletes what other users left in /tmp when none does.`,
   platforms: ["linux", "darwin"],
   detect: () => true,
   async entries(ctx): Promise<Found[]> {
@@ -97,6 +263,10 @@ export const tmp = defineSource({
         );
       }),
     );
-    return found.flat().filter((entry) => entry !== undefined);
+    const rule =
+      ctx.platform === "linux"
+        ? await ageRule({ dirs: TMPFILES_DIRS, folder: "/tmp", uid, stop })
+        : undefined;
+    return [...found.flat(), rule].filter((entry) => entry !== undefined);
   },
 });

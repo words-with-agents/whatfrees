@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vite-plus/test";
-import { ALLOWED_COMMANDS, isAllowed, quote } from "../src/sources.ts";
+import { ALLOWED_COMMANDS, isAllowed, quote, type Argv } from "../src/sources.ts";
 import { shellCommand } from "../src/command.ts";
 
 const awkward = [
@@ -67,11 +67,48 @@ describe("the allow-list", () => {
       "podman volume",
       "rm -rf",
       "sdkmanager --uninstall",
+      "sudo chmod",
+      "sudo fallocate",
+      "sudo install",
+      "sudo mkswap",
+      "sudo rm",
+      "sudo swapoff",
+      "sudo swapon",
+      "sudo systemd-tmpfiles",
       "uv cache",
       "whatfrees check",
       "xcrun simctl",
       "yarn cache",
+      "zstd -q",
     ]);
+  });
+
+  it("joins with && only commands it allows on their own", () => {
+    for (const chain of ALLOWED_COMMANDS.filter((pattern) => pattern.includes(" && ")))
+      for (const part of chain.replaceAll("<target>", "<path>").split(" && "))
+        expect(ALLOWED_COMMANDS, chain).toContain(part);
+  });
+
+  it("only allows scoped tmpfiles cleanup and nonrecursive zstd", () => {
+    expect(isAllowed(["sudo", "systemd-tmpfiles", "--clean", "--prefix=/tmp"])).toBe(true);
+    expect(isAllowed(["sudo", "systemd-tmpfiles", "--clean"])).toBe(false);
+    expect(isAllowed(["zstd", "-q", "--rm", "--", "/tmp/rollout.jsonl"])).toBe(true);
+    expect(isAllowed(["zstd", "-q", "--rm", "-r", "--", "/tmp"])).toBe(false);
+  });
+
+  it("rebuilds a swap file at a size in whole GiB, every step on the same file", () => {
+    // prettier-ignore
+    const steps = (path: string, size: string, other = path): Argv => [
+      "sudo", "swapoff", path, "&&", "sudo", "rm", "-f", "--", path, "&&",
+      "sudo", "fallocate", "-l", size, other, "&&", "sudo", "chmod", "600", path, "&&",
+      "sudo", "mkswap", path, "&&", "sudo", "swapon", path,
+    ];
+    expect(shellCommand(steps("/swapfile", "8G"))).toBe(
+      "sudo swapoff /swapfile && sudo rm -f -- /swapfile && sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile",
+    );
+    expect(isAllowed(steps("/swapfile", "8G", "/etc/passwd"))).toBe(false);
+    for (const size of ["0G", "8", "8GB", "-8G", "8M"])
+      expect(isAllowed(steps("/swapfile", size)), size).toBe(false);
   });
 
   it("allows rm -rf only on one absolute, normalized path after --", () => {

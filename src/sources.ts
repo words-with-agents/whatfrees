@@ -13,6 +13,7 @@ import { fleetjobsMirrors } from "./sources/fleetjobs-mirrors.ts";
 import { modelSources } from "./sources/models.ts";
 import { packageManagerSources } from "./sources/package-managers.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
+import { swap } from "./sources/swap.ts";
 import { tmp } from "./sources/tmp.ts";
 import { worktrees } from "./sources/worktrees.ts";
 
@@ -39,6 +40,7 @@ export const sources: readonly Source[] = [
   ...modelSources(),
   ...buildOutputSources(),
   tmp,
+  swap,
   codexSessions,
   fleetjobsMirrors,
   agentVersions,

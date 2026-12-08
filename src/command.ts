@@ -25,7 +25,8 @@ const dockerCleanup = [
 /**
  * The commands whatfrees may print. `<path>` is an absolute, normalized path other than `/`;
  * `<target>` is a `<path>` that every `<target>` in the command repeats; `<name>` is one word that
- * isn't an option; `&&` joins two commands and is the one word printed unquoted.
+ * isn't an option; `<size>` is a whole number of GiB, such as `8G`; `&&` joins two commands and is
+ * the one word printed unquoted. Each command a chain joins is in the list on its own too.
  */
 export const ALLOWED_COMMANDS: readonly string[] = [
   "rm -rf -- <path>",
@@ -71,10 +72,36 @@ export const ALLOWED_COMMANDS: readonly string[] = [
   "make -C <path> clean",
   "ls -l -- <path>",
   "whatfrees check <path>",
+  "whatfrees check --require=safe <path>",
+  "whatfrees check --require=orphan <path>",
   "whatfrees check --require=safe <target> && git -C <path> worktree remove <target>",
   "whatfrees check --require=safe <target> && rm -rf -- <target>",
   "whatfrees check --require=orphan <target> && rm -rf -- <target>",
+  "zstd -q --rm -- <path>",
+  "sudo install -m 644 -- <path> /etc/tmpfiles.d/00-whatfrees-tmp.conf",
+  "sudo systemd-tmpfiles --clean --prefix=/tmp",
+  "sudo install -m 644 -- <path> /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp",
+  "sudo swapoff <path>",
+  "sudo rm -f -- <path>",
+  "sudo fallocate -l <size> <path>",
+  "sudo chmod 600 <path>",
+  "sudo mkswap <path>",
+  "sudo swapon <path>",
+  [
+    "sudo swapoff <target>",
+    "sudo rm -f -- <target>",
+    "sudo fallocate -l <size> <target>",
+    "sudo chmod 600 <target>",
+    "sudo mkswap <target>",
+    "sudo swapon <target>",
+  ].join(" && "),
 ];
+
+// A chain may only join commands whatfrees would print on their own.
+for (const chain of ALLOWED_COMMANDS.filter((pattern) => pattern.includes(" && ")))
+  for (const part of chain.replaceAll("<target>", "<path>").split(" && "))
+    if (!ALLOWED_COMMANDS.includes(part))
+      throw new Error(`"${part}" in "${chain}" isn't an allowed command of its own.`);
 
 /** The allowed commands by verb and length, so a command is checked against a few, not all. */
 const patterns = Map.groupBy(
@@ -91,6 +118,7 @@ function fits(token: string, word: string): boolean {
   if (token === "<path>")
     return isAbsolute(word) && normalize(word) === word && word !== "/" && !word.endsWith("/");
   if (token === "<name>") return word !== "" && !word.startsWith("-");
+  if (token === "<size>") return /^[1-9]\d*G$/.test(word);
   if (token === "<uuid>") return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(word);
   return token === word;
 }

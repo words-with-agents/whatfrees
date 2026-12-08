@@ -21,4 +21,5 @@ whatfrees measures what deleting each thing really frees (not what `du` shows: a
 4. Delete eligible entries from step 3, biggest first, until the user's target is met (no target: all eligible entries):
    - For a `worktrees` entry, run `whatfrees check --json <path>` (or `npx whatfrees check --json <path>` if you scanned with `npx`) right before its command, not at the start. A scan is a snapshot and someone may have opened the worktree since. Go on only when it exits 0 and its `verdict` is still the entry's own; otherwise skip the entry.
    - Run the entry's `command` exactly as printed, then its `then` when it has one. Both are built for the bytes whatfrees measured, so a `--force` or another command can free something else, or lose work.
+   - A command that starts with `sudo` changes the system, such as a swap file or a rule for `/tmp`. Give it to the user to run.
 5. Run `df -h ~` again. Report free space before and after, each entry you deleted with its `frees`, and the `orphan` and `ask` entries left for the user.
