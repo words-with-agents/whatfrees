@@ -48,14 +48,11 @@ async function scan() {
 }
 
 describe("fleetjobs-mirrors", () => {
-  it("finds marked mirrors even below prefixes that contain incidental files", async () => {
+  it("finds mirrors by shape and asks about the ones without a marker", async () => {
     mirror("home/maxi/onmax/fleetjobs", 5);
     mirror("tmp/judge-1", 5, false);
     mirror("tmp/recent", 1);
-    const incidental = join(home, "overflow/mirror/tmp/.DS_Store");
-    writeFileSync(incidental, "");
-    const old = new Date(Date.now() - 5 * DAY);
-    utimesSync(join(incidental, ".."), old, old);
+    mirror("tmp/changed", 1, false);
     mkdirSync(join(home, "overflow/mirror/tmp/empty"), { recursive: true });
     expect(await scan()).toEqual([
       [
@@ -63,29 +60,35 @@ describe("fleetjobs-mirrors", () => {
         "safe",
         `rm -rf -- ${home}/overflow/mirror/home/maxi/onmax/fleetjobs`,
       ],
+      ["overflow/mirror/tmp/changed", "live", `rm -rf -- ${home}/overflow/mirror/tmp/changed`],
+      ["overflow/mirror/tmp/judge-1", "ask", `rm -rf -- ${home}/overflow/mirror/tmp/judge-1`],
       ["overflow/mirror/tmp/recent", "live", `rm -rf -- ${home}/overflow/mirror/tmp/recent`],
     ]);
   });
 
-  it.skipIf(process.getuid?.() === 0)(
-    "keeps readable mirrors beside an inaccessible branch",
-    async () => {
-      const inaccessible = mirror("tmp/inaccessible", 5);
-      mirror("tmp/readable", 5);
-      chmodSync(inaccessible, 0o000);
-      try {
-        expect(await scan()).toEqual([
-          [
-            "overflow/mirror/tmp/readable",
-            "safe",
-            `rm -rf -- ${home}/overflow/mirror/tmp/readable`,
-          ],
-        ]);
-      } finally {
-        chmodSync(inaccessible, 0o700);
-      }
-    },
-  );
+  it("asks about a folder that holds a stray file instead of calling it safe", async () => {
+    mirror("srv/app", 1);
+    writeFileSync(join(home, "overflow/mirror/srv/.DS_Store"), "");
+    const old = new Date(Date.now() - 5 * DAY);
+    utimesSync(join(home, "overflow/mirror/srv"), old, old);
+    expect((await scan()).map(([path, verdict]) => [path, verdict])).toEqual([
+      ["overflow/mirror/srv", "ask"],
+    ]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("skips a folder it can't read", async () => {
+    mirror("tmp/idle", 9);
+    const locked = join(home, "overflow/mirror/locked");
+    mkdirSync(join(locked, "repo"), { recursive: true });
+    chmodSync(locked, 0o000);
+    try {
+      expect((await scan()).map(([path, verdict]) => [path, verdict])).toEqual([
+        ["overflow/mirror/tmp/idle", "safe"],
+      ]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
 
   it("keeps a mirror a process works inside, however long ago a job used it", async () => {
     const busy = mirror("tmp/busy", 9);

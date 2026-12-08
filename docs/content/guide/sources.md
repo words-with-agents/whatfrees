@@ -92,9 +92,9 @@ The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches:
 
 ## fleetjobs mirrors
 
-The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. It reports folders marked by a `.fleetjobs-mirror-used` file, whose modification time shows the last use. Folders without a marker are not reported as mirrors.
+The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on a path there that holds a file, the rule fleetjobs itself uses. fleetjobs touches a `.fleetjobs-mirror-used` file in it on each job, and that file's modification time is the last use; a mirror without one dates from its folder's modification time. A folder it can't read is skipped.
 
-A mirror is `safe` after 3 days with no use and no process working inside it, and `live` before. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
+A mirror is `live` while a process works inside it or for 3 days after its last use. After that, a marked mirror is `safe` and one without a marker is `ask`, since a stray file can give a parent folder the same shape. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
 
 ## Old agent versions
 
