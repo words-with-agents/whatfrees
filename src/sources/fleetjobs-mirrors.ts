@@ -27,8 +27,14 @@ async function* mirrorsUnder(root: string, signal: AbortSignal) {
       }
       for (const child of children) if (child.isDirectory()) pending.push(join(dir, child.name));
     } catch (error) {
-      // Other branches remain useful if this path disappears during the scan.
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      signal.throwIfAborted();
+      // Other branches remain useful if this path disappears or can't be read.
+      if (!(
+        error instanceof Error &&
+        "code" in error &&
+        ["ENOENT", "EACCES", "EPERM"].includes(String(error.code))
+      ))
+        throw error;
     }
   }
 }

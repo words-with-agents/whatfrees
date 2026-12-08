@@ -38,13 +38,13 @@ Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. Wi
 
 The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
-Image sizes are Docker's unique-byte estimates, not upper bounds: removing images can also free a layer shared only by the images it removes. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
+Image sizes are Docker's unique-byte estimates. Each `image rm` entry shows an upper bound on unique bytes freed: Docker may refuse removal or keep a parent image as a dangling image. The estimate omits shared layers, including ones a prune may free if it removes every image that shares them. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
 
 | Entry | Verdict | Command |
 | --- | --- | --- |
 | Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
 | Dangling images | `safe` | `docker image prune -f` |
-| Each unused image with a full ID; the tag is a label | `ask`: a digest doesn't prove a registry has a copy, and Docker may refuse to remove an image with several tags | `docker image rm <id>` |
+| Each image with a full ID and no reported containers based on it; the tag is a label | `ask`: check for container image mounts and confirm you can pull or rebuild it. Docker may refuse to remove an image with several tags | `docker image rm <id>` |
 | Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
 | Unused volumes | `ask` | `docker volume rm <name>` |
 

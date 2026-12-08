@@ -339,10 +339,10 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
     out.push({
       key: `image-${id}`,
       what: `Docker image ${name}`,
-      bytes: ownerBytes(unique, mayRefuse ? "upper-bound" : "owner"),
+      bytes: ownerBytes(unique, "upper-bound"),
       verdict: "ask",
       evidence: [
-        "No container, running or stopped, uses it.",
+        "Docker reports no container based on this image. Check whether any container mounts it before removing it.",
         "Check that you can pull or rebuild it before removing it. A digest alone doesn't show that a registry has a copy.",
         ...(mayRefuse
           ? [
@@ -351,7 +351,7 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
                 : `It has ${tagCount} tags; Docker may refuse to remove it without force.`,
             ]
           : []),
-        "Unique-byte estimate excludes shared layers, even those shared only by images that are removed with it.",
+        "Docker can keep a parent image as a dangling image, freeing nothing. This estimate counts only unique bytes, not shared layers.",
       ],
       command: command("image", "rm", id),
     });

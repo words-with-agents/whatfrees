@@ -223,9 +223,11 @@ describe("docker", () => {
     const report = await scan({ only: ["docker"], cache: false });
     expect(summarize(report)).toEqual(expected(`docker --host unix://${socket}`, true));
     for (const entry of report.entries) {
-      const image = entry.id.endsWith("-images") || entry.id.startsWith("docker:image-");
       expect(entry.bytes.precision).toBe(
-        process.platform === "darwin" && !image ? "upper-bound" : "owner",
+        entry.id.startsWith("docker:image-") ||
+          (process.platform === "darwin" && entry.id !== "docker:dangling-images")
+          ? "upper-bound"
+          : "owner",
       );
     }
     expect(report.entries.every((e) => e.path === undefined)).toBe(true);
@@ -246,7 +248,11 @@ describe("docker", () => {
       [`image-${appId}`, "ask", `image rm ${appId}`],
       [`image-${localId}`, "ask", `image rm ${localId}`],
     ]);
-    expect(images[0]!.evidence?.join(" ")).toMatch(/digest alone doesn't show/);
+    expect(images[0]!.bytes?.precision).toBe("upper-bound");
+    const evidence = images[0]!.evidence?.join(" ");
+    expect(evidence).toMatch(/check whether any container mounts it/i);
+    expect(evidence).toMatch(/digest alone doesn't show/);
+    expect(evidence).toMatch(/keep a parent image as a dangling image/);
   });
 
   it("keeps the images a container uses, and the untagged ones for image prune -f", async () => {
@@ -302,7 +308,7 @@ describe("docker", () => {
     const mac = await docker.entries({ ...ctx, platform: "darwin" });
     expect(mac.length).toBe(linux.length);
     expect(mac.find((e) => e.key === "dangling-images")?.bytes?.precision).toBe("owner");
-    expect(mac.find((e) => e.key === `image-${appId}`)?.bytes?.precision).toBe("owner");
+    expect(mac.find((e) => e.key === `image-${appId}`)?.bytes?.precision).toBe("upper-bound");
     expect(mac.find((e) => e.key === "build-cache")?.bytes?.precision).toBe("upper-bound");
     expect(mac.map((e) => e.bytes?.frees)).toEqual(linux.map((e) => e.bytes?.frees));
     expect(mac.every((e) => e.evidence?.some((line) => /VM disk/.test(line)))).toBe(true);

@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -58,6 +66,26 @@ describe("fleetjobs-mirrors", () => {
       ["overflow/mirror/tmp/recent", "live", `rm -rf -- ${home}/overflow/mirror/tmp/recent`],
     ]);
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "keeps readable mirrors beside an inaccessible branch",
+    async () => {
+      const inaccessible = mirror("tmp/inaccessible", 5);
+      mirror("tmp/readable", 5);
+      chmodSync(inaccessible, 0o000);
+      try {
+        expect(await scan()).toEqual([
+          [
+            "overflow/mirror/tmp/readable",
+            "safe",
+            `rm -rf -- ${home}/overflow/mirror/tmp/readable`,
+          ],
+        ]);
+      } finally {
+        chmodSync(inaccessible, 0o700);
+      }
+    },
+  );
 
   it("keeps a mirror a process works inside, however long ago a job used it", async () => {
     const busy = mirror("tmp/busy", 9);
