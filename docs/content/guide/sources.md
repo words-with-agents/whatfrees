@@ -44,7 +44,7 @@ Image sizes are Docker's unique-byte estimates, not upper bounds: removing image
 | --- | --- | --- |
 | Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
 | Dangling images | `safe` | `docker image prune -f` |
-| Each unused image, named by its tag, else its digest or id | `safe` when it has a registry digest, so the registry holds a copy; `ask` when built here, when the CLI is the only source (it shows no digests), or when it has several tags | `docker image rm <name>` |
+| Each unused image with a full ID; the tag is a label | `ask`: a digest doesn't prove a registry has a copy, and Docker may refuse to remove an image with several tags | `docker image rm <id>` |
 | Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
 | Unused volumes | `ask` | `docker volume rm <name>` |
 
@@ -84,7 +84,7 @@ These are `live` when the project changed in the last 7 days, or when a process 
 
 ### Cargo and tool caches in scratch folders
 
-In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. Each is `safe` with `rm -rf -- <path>` once the thread has been idle for 7 days by the rule above, and `live` before.
+In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. They are `live` before the thread has been idle for 7 days by the rule above. After that, Cargo output and folders with a valid `CACHEDIR.TAG` are `safe`, but a cache name alone is `ask`. The command is `rm -rf -- <path>`.
 
 ### Compiler caches
 
@@ -92,7 +92,7 @@ The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches:
 
 ## fleetjobs mirrors
 
-The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on each path under `~/overflow/mirror` that holds a file. Its last use is the modification time of its `.fleetjobs-mirror-used` file, else of the folder.
+The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. It reports folders marked by a `.fleetjobs-mirror-used` file, whose modification time shows the last use. Folders without a marker are not reported as mirrors.
 
 A mirror is `safe` after 3 days with no use and no process working inside it, and `live` before. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
 
@@ -105,7 +105,9 @@ The `agent-versions` source reports the versions that agents' updaters leave nex
 | T3 Code | `~/.t3/runtime/versions/<version>` | `activeVersion` and the update's `fromVersion` and `targetVersion` in `~/.t3/runtime/service-state.json`, and any version newer than the active one |
 | Codex | `~/.codex/packages/standalone/releases/<version>` | the release `current` links to |
 | Claude Code | `~/.local/share/claude/versions/<version>` | the version `~/.local/bin/claude` links to |
-| Corepack | `<cache>/node/corepack/v1/<manager>/<version>` | the versions in `lastKnownGood.json` |
+| Corepack | `<corepack-home>/v1/<manager>/<version>` | the versions in `lastKnownGood.json`, excluding their hash suffixes |
+
+Corepack uses `COREPACK_HOME` when set. Otherwise it looks under `node/corepack` in `XDG_CACHE_HOME`, `LOCALAPPDATA`, or `~/.cache`, in that order.
 
 An old version is `safe`, because its tool downloads it again when it needs it. A version a running process executes from, or works inside, is `live`. When a tool names no version in use, such as a Claude Code link that is gone, its versions are `ask`.
 

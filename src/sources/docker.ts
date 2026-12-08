@@ -12,11 +12,9 @@ import { isRow, row, type Row } from "./places.ts";
 
 interface Df {
   images: {
-    /** What `docker image rm` takes: a tag, else a digest reference, else the image id. */
+    id: string | undefined;
     name: string;
-    tags: string[];
-    /** Whether it has a registry digest: it was pulled, so the registry holds a copy. */
-    pulled: boolean;
+    tagCount: number | undefined;
     unique: number;
     used: boolean;
     dangling: boolean;
@@ -161,6 +159,10 @@ function getJson(socketPath: string, path: string, signal: AbortSignal): Promise
 const num = (value: unknown): number => (typeof value === "number" ? value : 0);
 const isDangling = (tags: readonly string[]) => tags.every((tag) => tag.startsWith("<none>"));
 const named = (refs: readonly string[]) => refs.filter((ref) => !ref.startsWith("<none>"));
+const imageId = (value: unknown) => {
+  const hash = typeof value === "string" && /^(?:sha256:)?([a-f0-9]{64})$/.exec(value)?.[1];
+  return hash ? `sha256:${hash}` : undefined;
+};
 
 /** `GET /system/df`: exact bytes, the same shape since API 1.24. */
 function fromApi(body: unknown): Df {
@@ -169,10 +171,11 @@ function fromApi(body: unknown): Df {
     images: rows(df.Images).map((image) => {
       const tags = named(strings(image.RepoTags));
       const digests = named(strings(image.RepoDigests));
+      const id = imageId(image.Id);
       return {
-        name: tags[0] ?? digests[0] ?? String(image.Id),
-        tags,
-        pulled: digests.length > 0,
+        id,
+        name: tags[0] ?? digests[0] ?? id ?? "<none>",
+        tagCount: tags.length,
         unique: Math.max(0, num(image.Size) - Math.max(0, num(image.SharedSize))),
         used: image.Containers !== 0,
         dangling: isDangling(strings(image.RepoTags)) && isDangling(strings(image.RepoDigests)),
@@ -203,13 +206,17 @@ function fromCli(body: unknown): Df {
   const df = row(body);
   return {
     images: rows(df.Images).map((image) => {
-      const tags =
-        image.Repository === "<none>" ? [] : [`${String(image.Repository)}:${String(image.Tag)}`];
+      const id = imageId(image.ID);
       return {
-        // The CLI shows one reference per row and no digests, so it can't tell a pulled image.
-        name: tags[0] ?? String(image.ImageID),
-        tags,
-        pulled: false,
+        id,
+        name:
+          typeof image.Repository === "string" &&
+          typeof image.Tag === "string" &&
+          image.Repository !== "<none>" &&
+          image.Tag !== "<none>"
+            ? `${image.Repository}:${image.Tag}`
+            : (id ?? "<none>"),
+        tagCount: undefined,
         unique: parseSize(String(image.UniqueSize)),
         used: image.Containers !== "0",
         dangling: false,
@@ -313,7 +320,6 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
 
   const unusedImages = df.images.filter((image) => !image.used);
   const dangling = unusedImages.filter((image) => image.dangling);
-  const tagged = unusedImages.filter((image) => !image.dangling);
   if (dangling.length > 0)
     out.push({
       key: "dangling-images",
@@ -325,25 +331,29 @@ function found(df: Df, endpoint: readonly string[], unpinned: string | undefined
       ],
       command: command("image", "prune", "-f"),
     });
-  for (const image of tagged) {
-    // `image rm` of one tag leaves the others, and the image, in place.
-    const otherTags = image.tags.length > 1;
+  const seen = new Set<string>();
+  for (const { id, name, tagCount, unique, dangling } of unusedImages) {
+    if (dangling || id === undefined || seen.has(id)) continue;
+    seen.add(id);
+    const mayRefuse = tagCount === undefined || tagCount > 1;
     out.push({
-      key: `image-${image.name}`,
-      what: `Docker image ${image.name}`,
-      bytes: ownerBytes(image.unique, otherTags ? "upper-bound" : "owner"),
-      verdict: image.pulled && !otherTags ? "safe" : "ask",
+      key: `image-${id}`,
+      what: `Docker image ${name}`,
+      bytes: ownerBytes(unique, mayRefuse ? "upper-bound" : "owner"),
+      verdict: "ask",
       evidence: [
         "No container, running or stopped, uses it.",
-        image.pulled
-          ? "It has a registry digest, so the registry holds a copy to pull again."
-          : "No registry digest is known for it: an image built here may have no copy elsewhere.",
-        ...(otherTags
-          ? [`It has ${image.tags.length} tags; this removes ${image.name} and leaves the others.`]
+        "Check that you can pull or rebuild it before removing it. A digest alone doesn't show that a registry has a copy.",
+        ...(mayRefuse
+          ? [
+              tagCount === undefined
+                ? "The CLI doesn't show every tag; Docker may refuse to remove an image with several tags."
+                : `It has ${tagCount} tags; Docker may refuse to remove it without force.`,
+            ]
           : []),
         "Unique-byte estimate excludes shared layers, even those shared only by images that are removed with it.",
       ],
-      command: command("image", "rm", image.name),
+      command: command("image", "rm", id),
     });
   }
 

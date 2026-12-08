@@ -1,7 +1,8 @@
 // The copies of checkouts that fleetjobs leaves on a host it ran jobs on: a checkout at <root> is
 // mirrored at ~/overflow/mirror<root>, and fleetjobs touches `.fleetjobs-mirror-used` in the copy
 // each time a job runs there.
-import { lstatSync, readdirSync, type Dirent } from "node:fs";
+import { lstatSync } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { defineSource, type Found } from "../source.ts";
 import { removeTree } from "./places.ts";
@@ -10,13 +11,26 @@ import { busyDirs } from "./process.ts";
 const MARKER = ".fleetjobs-mirror-used";
 const IDLE_MS = 3 * 24 * 60 * 60 * 1000;
 
-const readDir = (dir: string): Dirent[] => readdirSync(dir, { withFileTypes: true });
-
-/** The first folder on each path down from `dir` that holds a file: the mirror of one checkout. */
-function mirrorsUnder(dir: string): string[] {
-  const children = readDir(dir);
-  if (children.some((child) => !child.isDirectory())) return [dir];
-  return children.flatMap((child) => mirrorsUnder(join(dir, child.name)));
+async function* mirrorsUnder(root: string, signal: AbortSignal) {
+  const pending = [root];
+  while (pending.length > 0) {
+    signal.throwIfAborted();
+    const dir = pending.pop()!;
+    try {
+      const children = await readdir(dir, { withFileTypes: true });
+      if (dir !== root && children.some((child) => child.name === MARKER && child.isFile())) {
+        const used = await lstat(join(dir, MARKER));
+        if (used.isFile()) {
+          yield { path: dir, lastUsed: used.mtime };
+          continue;
+        }
+      }
+      for (const child of children) if (child.isDirectory()) pending.push(join(dir, child.name));
+    } catch (error) {
+      // Other branches remain useful if this path disappears during the scan.
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+  }
 }
 
 export const fleetjobsMirrors = defineSource({
@@ -36,25 +50,25 @@ export const fleetjobsMirrors = defineSource({
     const root = join(ctx.home, "overflow", "mirror");
     const busy = await busyDirs(ctx.platform, ctx.signal);
     const now = Date.now();
-    return mirrorsUnder(root).map((path): Found => {
-      const used = lstatSync(join(path, MARKER), { throwIfNoEntry: false });
-      const lastUsed = (used ?? lstatSync(path)).mtime;
-      const idle = busy.has(path)
+    const out: Found[] = [];
+    for await (const { path, lastUsed } of mirrorsUnder(root, ctx.signal)) {
+      const activity = busy.has(path)
         ? "A running process works inside it."
         : now - lastUsed.getTime() < IDLE_MS
           ? "A job used it in the last 3 days."
           : undefined;
-      return {
+      out.push({
         what: `fleetjobs mirror of ${path.slice(root.length)}`,
         path,
-        verdict: idle === undefined ? "safe" : "live",
+        verdict: activity === undefined ? "safe" : "live",
         evidence: [
-          idle ?? "No process works inside it, and no job used it for 3 days.",
+          activity ?? "No process works inside it, and no job used it for 3 days.",
           "fleetjobs copies the checkout again on the next job that runs here.",
         ],
         command: removeTree(path),
         lastUsed,
-      };
-    });
+      });
+    }
+    return out;
   },
 });

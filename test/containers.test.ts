@@ -65,18 +65,31 @@ function fake(name: string, script: string): string {
 const answers = (name: string, args: string, json: unknown) =>
   fake(name, `[ "$*" = "${args}" ] || exit 2\ncat <<'EOF'\n${JSON.stringify(json)}\nEOF`);
 
+const appId = `sha256:${"a".repeat(64)}`;
+const localId = `sha256:${"b".repeat(64)}`;
+const untaggedId = `sha256:${"c".repeat(64)}`;
+const multiId = `sha256:${"d".repeat(64)}`;
+
 // The same Docker state through the API and the verbose CLI formatter.
 const dockerApi = {
   LayersSize: 900e6,
   Images: [
     {
+      Id: appId,
       RepoTags: ["app:1"],
       RepoDigests: ["app@sha256:aa"],
       Size: 500e6,
       SharedSize: 100e6,
       Containers: 0,
     },
-    { RepoTags: ["local:1"], RepoDigests: [], Size: 150e6, SharedSize: 50e6, Containers: 0 },
+    {
+      Id: localId,
+      RepoTags: ["local:1"],
+      RepoDigests: [],
+      Size: 150e6,
+      SharedSize: 50e6,
+      Containers: 0,
+    },
     { RepoTags: ["<none>:<none>"], Size: 300e6, SharedSize: 100e6, Containers: 0 },
     { RepoTags: ["db:1"], Size: 300e6, SharedSize: 0, Containers: 1 },
   ],
@@ -99,14 +112,15 @@ const dockerApi = {
 };
 const dockerCli = {
   Images: [
-    { Repository: "app", Tag: "1", ImageID: "aaa", Containers: "0", UniqueSize: "400MB" },
+    { Repository: "localhost/app", Tag: "1", ID: appId, Containers: "0", UniqueSize: "400MB" },
     {
       Repository: "<none>",
       Tag: "<none>",
-      ImageID: "cafe0123",
+      ID: untaggedId,
       Containers: "0",
       UniqueSize: "200MB",
     },
+    { Repository: "undefined", Tag: "latest", ID: "cafe0123", Containers: "0", UniqueSize: "1MB" },
     { Repository: "db", Tag: "1", Containers: "1", UniqueSize: "300MB" },
   ],
   Containers: [
@@ -136,13 +150,13 @@ const namedEnv = (PATH: string) => ({ DOCKER_CONFIG: contextConfig, DOCKER_CONTE
 
 function expected(endpoint: string, api: boolean, cachePinned = true) {
   return [
-    ["docker:image-app:1", 400e6, api ? "safe" : "ask", `${endpoint} image rm app:1`],
+    [`docker:image-${appId}`, 400e6, "ask", `${endpoint} image rm ${appId}`],
     ...(api
       ? [
           ["docker:dangling-images", 200e6, "safe", `${endpoint} image prune -f`],
-          ["docker:image-local:1", 100e6, "ask", `${endpoint} image rm local:1`],
+          [`docker:image-${localId}`, 100e6, "ask", `${endpoint} image rm ${localId}`],
         ]
-      : [["docker:image-cafe0123", 200e6, "ask", `${endpoint} image rm cafe0123`]]),
+      : [[`docker:image-${untaggedId}`, 200e6, "ask", `${endpoint} image rm ${untaggedId}`]]),
     ["docker:volume-scratch", 3e6, "ask", `${endpoint} volume rm scratch`],
     [
       "docker:build-cache",
@@ -215,23 +229,24 @@ describe("docker", () => {
       );
     }
     expect(report.entries.every((e) => e.path === undefined)).toBe(true);
-    expect(report.totals.safe).toBe(400e6 + 200e6 + 8000);
-    expect(report.totals.ask).toBe(100e6 + 3e6 + 4200 + 500);
-    expect(report.entries.find((e) => e.id.endsWith("a".repeat(64)))!.what).toMatch(/anonymous/);
+    expect(report.totals.safe).toBe(200e6 + 8000);
+    expect(report.totals.ask).toBe(400e6 + 100e6 + 3e6 + 4200 + 500);
+    expect(report.entries.find((e) => e.id === `docker:volume-${"a".repeat(64)}`)!.what).toMatch(
+      /anonymous/,
+    );
   });
 
-  it("finds each unused image by name: safe when pulled, ask when built here or one of several tags", async () => {
+  it("pins each unused image by ID and asks even when it has a repository digest", async () => {
     env({ DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "default", PATH: empty });
     const ctx = { home, env: process.env, roots: [], signal: new AbortController().signal };
     const images = (await docker.entries({ ...ctx, platform: "linux" })).filter((e) =>
       e.key?.startsWith("image-"),
     );
     expect(images.map((e) => [e.key, e.verdict, e.command.slice(-3).join(" ")])).toEqual([
-      ["image-app:1", "safe", "image rm app:1"],
-      ["image-local:1", "ask", "image rm local:1"],
+      [`image-${appId}`, "ask", `image rm ${appId}`],
+      [`image-${localId}`, "ask", `image rm ${localId}`],
     ]);
-    expect(images[0]!.evidence?.join(" ")).toMatch(/registry digest/);
-    expect(images[1]!.evidence?.join(" ")).toMatch(/built here/);
+    expect(images[0]!.evidence?.join(" ")).toMatch(/digest alone doesn't show/);
   });
 
   it("keeps the images a container uses, and the untagged ones for image prune -f", async () => {
@@ -239,7 +254,13 @@ describe("docker", () => {
       res.end(
         JSON.stringify({
           Images: [
-            { RepoTags: ["db:1"], RepoDigests: ["db@sha256:cc"], Size: 300e6, Containers: 1 },
+            {
+              Id: appId,
+              RepoTags: ["db:1"],
+              RepoDigests: ["db@sha256:cc"],
+              Size: 300e6,
+              Containers: 1,
+            },
             {
               RepoTags: ["<none>:<none>"],
               RepoDigests: ["<none>@<none>"],
@@ -247,6 +268,7 @@ describe("docker", () => {
               Containers: 0,
             },
             {
+              Id: multiId,
               RepoTags: ["multi:1", "multi:2"],
               RepoDigests: ["multi@sha256:dd"],
               Size: 60e6,
@@ -264,9 +286,10 @@ describe("docker", () => {
       const entries = await docker.entries({ ...ctx, platform: "linux" });
       expect(entries.map((e) => [e.key, e.verdict, e.bytes?.precision])).toEqual([
         ["dangling-images", "safe", "owner"],
-        ["image-multi:1", "ask", "upper-bound"],
+        [`image-${multiId}`, "ask", "upper-bound"],
       ]);
-      expect(entries[1]!.evidence?.join(" ")).toMatch(/2 tags/);
+      expect(entries[1]!.evidence?.join(" ")).toMatch(/2 tags; Docker may refuse/);
+      expect(entries[1]!.command.slice(-3)).toEqual(["image", "rm", multiId]);
     } finally {
       both.close();
     }
@@ -279,7 +302,7 @@ describe("docker", () => {
     const mac = await docker.entries({ ...ctx, platform: "darwin" });
     expect(mac.length).toBe(linux.length);
     expect(mac.find((e) => e.key === "dangling-images")?.bytes?.precision).toBe("owner");
-    expect(mac.find((e) => e.key === "image-app:1")?.bytes?.precision).toBe("owner");
+    expect(mac.find((e) => e.key === `image-${appId}`)?.bytes?.precision).toBe("owner");
     expect(mac.find((e) => e.key === "build-cache")?.bytes?.precision).toBe("upper-bound");
     expect(mac.map((e) => e.bytes?.frees)).toEqual(linux.map((e) => e.bytes?.frees));
     expect(mac.every((e) => e.evidence?.some((line) => /VM disk/.test(line)))).toBe(true);
@@ -353,9 +376,9 @@ describe("docker", () => {
     expect(summarize(report)).toEqual(expected(`docker ${named}`, false));
     const ctx = { home, env: process.env, roots: [], signal: new AbortController().signal };
     const mac = await docker.entries({ ...ctx, platform: "darwin" });
-    expect(mac.find((e) => e.key === "image-app:1")?.bytes).toMatchObject({
+    expect(mac.find((e) => e.key === `image-${appId}`)?.bytes).toMatchObject({
       frees: 400e6,
-      precision: "owner",
+      precision: "upper-bound",
     });
   });
 

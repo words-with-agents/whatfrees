@@ -323,14 +323,21 @@ async function scratchOutputs(root: string, depth: number): Promise<Output[]> {
     const names = new Set(children.map((child) => child.name));
     for (const spec of SCRATCH_OUTPUTS) {
       const found = children.some((child) => child.name === spec.name && child.isDirectory());
-      if (found && (!("beside" in spec) || names.has(spec.beside)))
+      if (found && (!("beside" in spec) || names.has(spec.beside))) {
+        const path = join(dir, spec.name);
+        const marker = join(path, "CACHEDIR.TAG");
+        const tagged =
+          spec.kind === "scratch-cache" &&
+          (await stat(marker))?.isFile() &&
+          (await text(marker, 256))?.split(/\r?\n/, 1)[0] === CACHEDIR_TAG;
         out.push({
-          path: join(dir, spec.name),
-          kind: spec.kind,
+          path,
+          kind: tagged ? "cachedir" : spec.kind,
           what: spec.what,
           checkout: undefined,
           watch: [...new Set([root, dir])],
         });
+      }
     }
     if (level === depth) return;
     await Promise.all(
@@ -474,7 +481,10 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
   },
   gradle: { verdict: "safe", why: "Gradle makes it again on the next build." },
   cargo: { verdict: "safe", why: "cargo makes it again on the next build." },
-  "scratch-cache": { verdict: "safe", why: "The tool that wrote it makes it again." },
+  "scratch-cache": {
+    verdict: "ask",
+    why: "Its name alone doesn't say whether a tool makes it again.",
+  },
   cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
   cachedir: {
     verdict: "safe",

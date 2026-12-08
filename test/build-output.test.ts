@@ -489,13 +489,16 @@ describe("node_modules and Nuxt output", () => {
     write(join(idle, "crate/Cargo.toml"), "[package]\n");
     put(join(idle, "crate/target/debug/bin"));
     put(join(idle, ".cache/tool/blob"));
+    write(join(idle, ".cache/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
     put(join(idle, "unitcache/entry"));
+    write(join(idle, "unitcache/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55bad\n");
     // A `target` with no Cargo.toml beside it isn't Cargo's.
     put(join(idle, "other/target/file"));
     age(idle, tenDays);
     const recent = join(home, ".t3/scratch/thread-2");
     write(join(recent, "Cargo.toml"), "[package]\n");
     put(join(recent, "target/debug/bin"));
+    put(join(recent, "unitcache/entry"));
     age(join(recent, "target"), tenDays);
     expect(summary(await scan(["build-output"]))).toEqual([
       [".t3/scratch/thread-1/.cache", "safe", "rm -rf -- ~/.t3/scratch/thread-1/.cache"],
@@ -504,9 +507,10 @@ describe("node_modules and Nuxt output", () => {
         "safe",
         "rm -rf -- ~/.t3/scratch/thread-1/crate/target",
       ],
-      [".t3/scratch/thread-1/unitcache", "safe", "rm -rf -- ~/.t3/scratch/thread-1/unitcache"],
+      [".t3/scratch/thread-1/unitcache", "ask", "rm -rf -- ~/.t3/scratch/thread-1/unitcache"],
       // The thread's own Cargo.toml changed just now.
       [".t3/scratch/thread-2/target", "live", "rm -rf -- ~/.t3/scratch/thread-2/target"],
+      [".t3/scratch/thread-2/unitcache", "live", "rm -rf -- ~/.t3/scratch/thread-2/unitcache"],
     ]);
   });
 });

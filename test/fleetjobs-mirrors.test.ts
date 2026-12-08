@@ -40,10 +40,14 @@ async function scan() {
 }
 
 describe("fleetjobs-mirrors", () => {
-  it("finds each mirror by the first folder that holds a file, and judges it by its last use", async () => {
+  it("finds marked mirrors even below prefixes that contain incidental files", async () => {
     mirror("home/maxi/onmax/fleetjobs", 5);
     mirror("tmp/judge-1", 5, false);
     mirror("tmp/recent", 1);
+    const incidental = join(home, "overflow/mirror/tmp/.DS_Store");
+    writeFileSync(incidental, "");
+    const old = new Date(Date.now() - 5 * DAY);
+    utimesSync(join(incidental, ".."), old, old);
     mkdirSync(join(home, "overflow/mirror/tmp/empty"), { recursive: true });
     expect(await scan()).toEqual([
       [
@@ -51,7 +55,6 @@ describe("fleetjobs-mirrors", () => {
         "safe",
         `rm -rf -- ${home}/overflow/mirror/home/maxi/onmax/fleetjobs`,
       ],
-      ["overflow/mirror/tmp/judge-1", "safe", `rm -rf -- ${home}/overflow/mirror/tmp/judge-1`],
       ["overflow/mirror/tmp/recent", "live", `rm -rf -- ${home}/overflow/mirror/tmp/recent`],
     ]);
   });
