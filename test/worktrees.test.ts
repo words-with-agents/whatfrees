@@ -536,6 +536,22 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     }
   });
 
+  it("reads a worktree's own gitdir when its name ends in a no-break space", async () => {
+    const pushed = path("trailing");
+    const local = path("trailing ");
+    await git(repo, "worktree", "add", "-q", "--detach", pushed, "origin/main");
+    await git(repo, "worktree", "add", "-q", "--detach", local, "origin/main");
+    writeFileSync(join(local, "file.txt"), "local\n");
+    await git(local, "commit", "-q", "-am", "local");
+    age(pushed, 3, gitdir("trailing"));
+    age(local, 3, gitdir("trailing "));
+    try {
+      expect((await checkPath(local, ctx())).verdict).toBe("unsaved");
+    } finally {
+      for (const checkout of [pushed, local]) await git(repo, "worktree", "remove", checkout);
+    }
+  });
+
   it("skips git status when reachability already found unpushed work", async () => {
     const real = join((await git(base, "--exec-path")).trim(), "git");
     const bin = join(base, "record-status-bin");

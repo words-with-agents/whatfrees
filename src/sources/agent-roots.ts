@@ -374,7 +374,9 @@ function readGit(path: string, kind: "worktree" | "clone"): Git | GitIssue {
   let gitdir = dotgit;
   if (kind === "worktree") {
     const text = lstat(dotgit)?.isFile() ? readText(dotgit) : undefined;
-    const pointer = /^gitdir: ([^\r\n]+)$/.exec(text?.trimEnd() ?? "")?.[1]?.trim();
+    // git strips only trailing CR and LF (`read_gitfile_gently` in git's setup.c), so any other
+    // whitespace, a no-break space included, is part of the path.
+    const pointer = /^gitdir: ([^\r\n]+)[\r\n]*$/.exec(text ?? "")?.[1];
     if (!pointer) return { reason: "Its .git file doesn't point at a readable repository." };
     gitdir = resolve(path, pointer);
     try {
