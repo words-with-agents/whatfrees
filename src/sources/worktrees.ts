@@ -450,11 +450,23 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
           "Its submodules may contain local files that git status didn't inspect.",
         );
       }
+    } else if (
+      result.verdict === undefined &&
+      seen.place.kind === "worktree" &&
+      seen.git !== undefined
+    ) {
+      operation = "git ls-files";
+      const submodules = await submoduleData(path, seen.git.gitdir, ctx, gate, until);
+      if (submodules !== undefined) {
+        result.verdict = "ask";
+        result.evidence.push(submodules);
+      }
     }
   } catch (error) {
     result.verdict = "unchecked";
     result.outOfTime = ranOut(error);
     if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
+    // SAFETY: git and the fs reads in the try reject only with Errors.
     result.evidence.push(
       error instanceof GitBudgetSpent
         ? `The budget ran out before ${operation} answered.`
@@ -462,6 +474,44 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
     );
   }
   return result;
+}
+
+/**
+ * `git worktree remove` refuses a gitdir with `modules` unless forced (`validate_no_submodules` in
+ * git's `builtin/worktree.c`), and `git status` doesn't list every file in a gitlink's folder.
+ */
+async function submoduleData(
+  path: string,
+  gitdir: string,
+  ctx: Context,
+  gate: Gate,
+  until: number,
+): Promise<string | undefined> {
+  if (statSync(join(gitdir, "modules"), { throwIfNoEntry: false })?.isDirectory())
+    return "Its gitdir keeps submodule repositories, so git worktree remove refuses it without --force.";
+  const index = await git(path, ["ls-files", "--stage", "-t", "-z"], ctx, gate, until);
+  for (const record of index.split("\0")) {
+    if (!record.startsWith("160000 ", 2)) continue;
+    const name = record.slice(record.indexOf("\t") + 1);
+    // git's output is decoded as UTF-8, so a name with other bytes points somewhere else.
+    if (name.includes("�"))
+      return `Its submodule path ${name} isn't valid UTF-8, so what it holds is unknown.`;
+    const folder = join(path, name);
+    const st = lstat(folder);
+    // `S`: a sparse checkout left it out.
+    if (st === undefined && record.startsWith("S ")) continue;
+    if (st === undefined || !st.isDirectory())
+      return `Its submodule path ${name} isn't a folder, so what it holds is unknown.`;
+    let unlisted = false;
+    const names = list(folder, () => {
+      unlisted = true;
+    });
+    if (unlisted)
+      return `Its submodule folder ${name} can't be listed, so what it holds is unknown.`;
+    if (names.length > 0)
+      return `Its submodule folder ${name} isn't empty, and git status doesn't list every file in it.`;
+  }
+  return undefined;
 }
 
 function describe(seen: Seen): string {

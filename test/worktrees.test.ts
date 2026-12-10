@@ -603,6 +603,44 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(result.evidence.join(" ")).toMatch(/submodules/);
   });
 
+  it("asks for a worktree with submodule data that git worktree remove refuses or git status skips", async () => {
+    const extra = join(base, "submodule-worktrees");
+    const populated = join(extra, "populated");
+    const uninitialized = join(extra, "uninitialized");
+    await git(repo, "worktree", "add", "-q", "-b", "with-submodule", populated, "origin/main");
+    await git(
+      populated,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      origin,
+      "module",
+    );
+    await git(populated, "commit", "-q", "-m", "Add submodule");
+    await git(populated, "push", "-q", "origin", "with-submodule");
+    await git(repo, "worktree", "add", "-q", "--detach", uninitialized, "origin/with-submodule");
+    age(populated, 3, gitdir("populated"));
+    age(uninitialized, 3, gitdir("uninitialized"));
+
+    const report = await worktrees.entries(ctx({ roots: [extra] }));
+    const entry = (p: string) => report.find((item) => item.path === p);
+    const result = await check(populated);
+    expect({ entry: entry(populated), result }).toMatchObject({
+      entry: { verdict: "ask", command: ["whatfrees", "check", populated] },
+      result: { verdict: "ask", deletable: false },
+    });
+    expect(result.evidence.join(" ")).toMatch(/submodule repositories/);
+    expect(entry(uninitialized)).toMatchObject({ verdict: "safe" });
+
+    // git status doesn't list a file in an uninitialized submodule's folder, and git worktree remove deletes it.
+    writeFileSync(join(uninitialized, "module", "notes.txt"), "local\n");
+    const stray = await check(uninitialized);
+    expect(stray).toMatchObject({ verdict: "ask", deletable: false });
+    expect(stray.evidence.join(" ")).toMatch(/submodule folder module isn't empty/);
+  });
+
   it("finds nothing on a machine with no agent folders", async () => {
     const bare = { ...ctx(), home: join(base, "nobody") };
     expect(await worktrees.detect(bare)).toBe(false);
