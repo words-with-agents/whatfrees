@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdtempSync,
   openSync,
+  renameSync,
   readFileSync,
   realpathSync,
   readdirSync,
@@ -635,10 +636,27 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(entry(uninitialized)).toMatchObject({ verdict: "safe" });
 
     // git status doesn't list a file in an uninitialized submodule's folder, and git worktree remove deletes it.
-    writeFileSync(join(uninitialized, "module", "notes.txt"), "local\n");
+    const notes = join(uninitialized, "module", "notes.txt");
+    writeFileSync(notes, "local\n");
     const stray = await check(uninitialized);
     expect(stray).toMatchObject({ verdict: "ask", deletable: false });
     expect(stray.evidence.join(" ")).toMatch(/submodule folder module isn't empty/);
+
+    const facts = await openCache(join(base, "submodule-cache"));
+    const scanWorktree = async () =>
+      (await worktrees.entries(ctx({ roots: [extra], facts }))).find(
+        (item) => item.path === uninitialized,
+      );
+    expect(await scanWorktree()).toMatchObject({ verdict: "ask" });
+    const saved = join(base, "saved-submodule-notes.txt");
+    renameSync(notes, saved);
+    expect(await check(uninitialized)).toMatchObject({ verdict: "safe", deletable: true });
+    expect(await scanWorktree()).toMatchObject({
+      verdict: "safe",
+      evidence: expect.arrayContaining([expect.stringContaining("git status was clean")]),
+    });
+    renameSync(saved, notes);
+    expect(await scanWorktree()).toMatchObject({ verdict: "ask" });
   });
 
   it("finds nothing on a machine with no agent folders", async () => {
