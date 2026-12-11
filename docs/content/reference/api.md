@@ -41,6 +41,21 @@ console.log(report.totals, report.partial);
 
 The library's `min` defaults to `0`. The command line's `--min` defaults to 50 MB.
 
+## summarize
+
+```ts
+import { scan, summarize } from "whatfrees";
+
+const summary = summarize(await scan());
+console.log(summary.verdicts.safe, summary.complete);
+```
+
+`summarize(report)` reduces a `Report` to counts and sizes, with no path, id, command or text from it, so it is safe to log or send. It does not use `report.totals`. Entries that hold each other (a folder and a `node_modules` inside it, or the same path twice) count once, under the strictest verdict among them, so a `safe` folder with `unsaved` work inside is `unsaved`. Entries without a path count as they are.
+
+Each verdict (`safe`, `orphan`, `ask`, `unsaved`, `live`, `unchecked`) has `entries`, `atLeast`, `atMost` and `estimated`. `atLeast` is the bytes whose size is `exact`, `owner` or a `lower-bound`. `atMost` adds `upper-bound` sizes and is `null` when an estimate, a lower bound or an unmeasured entry leaves no ceiling. `estimated` holds the scaled-up samples. A `safe` entry with a `checkedAt` date counts as `ask`, and Ollama rows, whose command only inspects a manifest, are left out.
+
+`complete` is `false` when `reasons` is not empty: `partial` (a source ran out of budget or a size is missing), `skipped` (a source has no entries), `hidden` (`min` hid entries; scan with `all` and `min: 0` for a full summary) or `mount` (a disk shows part of its file system, so paths can overlap in ways the report can't see). `disks` gives each disk's `free`, `total` and `unexplained` bytes without its path.
+
 ## check
 
 ```ts
@@ -124,7 +139,7 @@ Ask the owner first. Run subprocesses with a timeout and pass them `ctx.signal`.
 
 ## Types
 
-`whatfrees` and `whatfrees/schema` export `Report`, `Entry`, `Bytes`, `Disk`, `Skipped`, `Next`, `CheckResult`, `Verdict` and `Precision`. `whatfrees/schema` also exports the two schema ids as constants.
+`whatfrees` exports `Summary`, `Reclaimable` and `DiskSummary`. `whatfrees` and `whatfrees/schema` export `Report`, `Entry`, `Bytes`, `Disk`, `Skipped`, `Next`, `CheckResult`, `Verdict` and `Precision`. `whatfrees/schema` also exports the two schema ids as constants.
 
 ```ts
 import { CHECK_SCHEMA, REPORT_SCHEMA, type Report } from "whatfrees/schema";
