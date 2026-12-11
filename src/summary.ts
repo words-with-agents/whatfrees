@@ -2,9 +2,6 @@
 import { within } from "./mounts.ts";
 import type { Entry, Report, Verdict } from "./schema.ts";
 
-/** Weakest first: a folder takes the strictest verdict among the entries inside it. */
-const STRICTNESS: readonly Verdict[] = ["safe", "orphan", "ask", "unchecked", "unsaved", "live"];
-
 /** What the entries of one verdict free, each folder counted once. */
 export interface Reclaimable {
   /** Places counted, after nested and repeated paths are folded into the folder that holds them. */
@@ -42,8 +39,7 @@ export interface Summary {
   reasons: ("partial" | "skipped" | "hidden" | "mount")[];
 }
 
-const stricter = (a: Verdict, b: Verdict) =>
-  STRICTNESS.indexOf(b) > STRICTNESS.indexOf(a) ? b : a;
+const emptyGroup = (): Reclaimable => ({ entries: 0, atLeast: 0, atMost: 0, estimated: 0 });
 
 /** `/` sorts below every other character, so a folder comes right before what it holds. */
 const key = (path: string) => path.replaceAll("/", "\0");
@@ -62,9 +58,16 @@ function counted(entry: Entry): Entry | undefined {
  * The summary covers the entries the report lists: when it hides some, `complete` is false.
  */
 export function summarize(report: Report): Summary {
-  const verdicts = Object.fromEntries(
-    STRICTNESS.map((verdict) => [verdict, { entries: 0, atLeast: 0, atMost: 0, estimated: 0 }]),
-  ) as Record<Verdict, Reclaimable>;
+  // A folder takes the strictest verdict inside it, in order from weakest to strongest.
+  const verdicts: Summary["verdicts"] = {
+    safe: emptyGroup(),
+    orphan: emptyGroup(),
+    ask: emptyGroup(),
+    unchecked: emptyGroup(),
+    unsaved: emptyGroup(),
+    live: emptyGroup(),
+  };
+  const order = Object.keys(verdicts);
   const add = (entry: Entry, verdict: Verdict) => {
     const group = verdicts[verdict];
     const { frees, precision } = entry.bytes;
@@ -102,7 +105,7 @@ export function summarize(report: Report): Summary {
   for (const entry of placed) {
     if (root !== undefined && within(entry.path!, root.entry.path!)) {
       nested++;
-      root.verdict = stricter(root.verdict, entry.verdict);
+      if (order.indexOf(entry.verdict) > order.indexOf(root.verdict)) root.verdict = entry.verdict;
       continue;
     }
     close();
