@@ -1,4 +1,5 @@
 import { expect, it } from "vite-plus/test";
+import { shellCommand } from "../src/command.ts";
 import { summarize } from "../src/index.ts";
 import {
   REPORT_SCHEMA,
@@ -7,6 +8,7 @@ import {
   type Report,
   type Verdict,
 } from "../src/schema.ts";
+import { removeTree } from "../src/sources/places.ts";
 
 const MB = 1024 ** 2;
 
@@ -25,7 +27,7 @@ function entry(
     bytes: { frees, apparent: frees, shared: 0, precision },
     verdict,
     evidence: ["SECRET-EVIDENCE"],
-    command: "rm -rf SECRET-COMMAND",
+    command: path === undefined ? "docker image rm SECRET-COMMAND" : shellCommand(removeTree(path)),
     lastUsed: null,
     ...extra,
   };
@@ -181,4 +183,86 @@ it("prints no path, id, command, label, evidence or raw total", () => {
   );
   expect(text).not.toMatch(/SECRET/);
   expect(text).not.toContain(String(999 * MB));
+});
+
+it("keeps a child's verdict and lower bound under an in-tree `make clean`, and counts no lower bound for the tree", () => {
+  const summary = summarize(
+    report([
+      entry("/k/linux", 500 * MB, "ask", "upper-bound", {
+        command: shellCommand(["make", "-C", "/k/linux", "clean"]),
+      }),
+      entry("/k/linux/tools/node_modules", 100 * MB, "safe"),
+      entry("/k/linux/tools/node_modules/.cache", 5 * MB, "live"),
+    ]),
+  );
+  // `rm -rf` of node_modules holds the cache folder inside it; `make clean` holds nothing.
+  expect(summary.verdicts.safe).toMatchObject({ entries: 0, atLeast: 0 });
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 100 * MB });
+  expect(summary.verdicts.ask).toEqual({ entries: 1, atLeast: 0, atMost: 500 * MB, estimated: 0 });
+  expect(summary.nested).toBe(1);
+  expect(summary.demoted).toBe(1);
+});
+
+it("counts a child under a tree that `make clean` leaves alone as its own bytes", () => {
+  const summary = summarize(
+    report([
+      entry("/k/linux", 500 * MB, "ask", "upper-bound", {
+        command: shellCommand(["make", "-C", "/k/linux", "clean"]),
+      }),
+      entry("/k/linux/tools/node_modules", 100 * MB, "safe"),
+    ]),
+  );
+  expect(summary.verdicts.safe).toMatchObject({ entries: 1, atLeast: 100 * MB, atMost: 100 * MB });
+  expect(summary.verdicts.ask.atLeast).toBe(0);
+  expect(summary.nested).toBe(0);
+  expect(summary.demoted).toBe(0);
+});
+
+it("does not take a folder removed by another command as holding what is inside", () => {
+  const summary = summarize(
+    report([
+      entry("/w/tree", 300 * MB, "safe", "exact", {
+        command: shellCommand(["git", "-C", "/w/main", "worktree", "remove", "/w/tree"]),
+      }),
+      entry("/w/tree/node_modules", 200 * MB, "safe"),
+    ]),
+  );
+  expect(summary.verdicts.safe).toEqual({
+    entries: 2,
+    atLeast: 200 * MB,
+    atMost: 500 * MB,
+    estimated: 0,
+  });
+});
+
+it("gives no lower bound for placed entries when the report hides some, and unplaced keep theirs", () => {
+  const hidden = [
+    { command: "whatfrees --all", reason: "1 entry hidden: in use or under the minimum" },
+  ];
+  const summary = summarize(
+    report([entry("/w/app", 300 * MB, "safe"), entry(undefined, 20 * MB, "safe")], {
+      next: hidden,
+    }),
+  );
+  // A live folder inside /w/app may be hidden, so none of its bytes is confirmed.
+  expect(summary.verdicts.safe).toMatchObject({ entries: 2, atLeast: 20 * MB, atMost: 320 * MB });
+  expect(summary.complete).toBe(false);
+});
+
+it("has no ceiling when entries share hard-linked blocks", () => {
+  const shared = (path: string) =>
+    entry(path, 10 * MB, "safe", "exact", {
+      bytes: { frees: 10 * MB, apparent: 60 * MB, shared: 50 * MB, precision: "exact" },
+    });
+  const summary = summarize(report([shared("/w/a"), shared("/w/b")]));
+  expect(summary.verdicts.safe).toEqual({
+    entries: 2,
+    atLeast: 20 * MB,
+    atMost: null,
+    estimated: 0,
+  });
+  const alone = summarize(report([shared("/w/a")]));
+  expect(alone.verdicts.safe.atMost).toBe(10 * MB);
+  const missing = summarize(report([shared("/w/a")], { partial: true }));
+  expect(missing.verdicts.safe.atMost).toBeNull();
 });

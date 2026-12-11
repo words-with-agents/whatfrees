@@ -1,6 +1,8 @@
 // A report reduced to sizes and counts: how much could be freed, and how sure that is.
+import { shellCommand } from "./command.ts";
 import { within } from "./mounts.ts";
 import type { Entry, Report, Verdict } from "./schema.ts";
+import { removeTree } from "./sources/places.ts";
 
 /** What the entries of one verdict free, each folder counted once. */
 export interface Reclaimable {
@@ -52,10 +54,34 @@ function counted(entry: Entry): Entry | undefined {
     : entry;
 }
 
+/** A node of the entries sorted by path: what its command frees, and what sits inside it. */
+interface Root {
+  entry: Entry;
+  verdict: Verdict;
+  /** A place inside it that is its own root: it keeps its own bytes, so this one's lower bound can't include them. */
+  holds: boolean;
+}
+
 /**
- * What a report says can be freed, with no path, id, command or text from it. Entries that hold
- * each other count once and take the strictest verdict inside, and each size keeps its precision.
- * The summary covers the entries the report lists: when it hides some, `complete` is false.
+ * Whether the entry's command removes everything under its path. That is true only of the command
+ * `removeTree` builds, which every source that deletes a folder uses; another command (`make
+ * clean`, `git worktree remove`) may leave what is inside, so nothing is proven about it.
+ */
+const removesTree = ({ command, path }: Entry) =>
+  path !== undefined && command === shellCommand(removeTree(path));
+
+/**
+ * What a report says can be freed, with no path, id, command or text from it, and only bounds it
+ * can prove. Paths are compared as written: two spellings of one place (a symlink, a bind mount)
+ * are not seen as the same place, which `mount` reports only when the report knows the mount is partial.
+ *
+ * - An entry whose command removes its whole folder holds the entries inside it: they count once,
+ *   and the folder takes the strictest verdict among them. Any other entry leaves what is inside it
+ *   to its own entry, which keeps its verdict and its own lower bound, and the outer one counts
+ *   no lower bound, since its bytes may include the inner ones.
+ * - Entries that share hard-linked blocks free more together than the sum of what each frees, so
+ *   `atMost` is null then. With entries missing from the report, a size that has shared blocks has
+ *   no ceiling either, and no placed entry has a lower bound: a hidden entry inside it may be in use.
  */
 export function summarize(report: Report): Summary {
   // A folder takes the strictest verdict inside it, in order from weakest to strongest.
@@ -68,18 +94,13 @@ export function summarize(report: Report): Summary {
     live: emptyGroup(),
   };
   const order = Object.keys(verdicts);
-  const add = (entry: Entry, verdict: Verdict) => {
-    const group = verdicts[verdict];
-    const { frees, precision } = entry.bytes;
-    group.entries++;
-    if (precision === "estimate") group.estimated += frees;
-    else if (precision !== "upper-bound" && precision !== "unmeasured") group.atLeast += frees;
-    if (group.atMost !== null)
-      group.atMost =
-        precision === "estimate" || precision === "lower-bound" || precision === "unmeasured"
-          ? null
-          : group.atMost + frees;
-  };
+
+  const reasons: Summary["reasons"] = [];
+  if (report.partial) reasons.push("partial");
+  if (report.skipped.length > 0) reasons.push("skipped");
+  const hidden = report.next.some(({ command }) => command === "whatfrees --all");
+  if (hidden) reasons.push("hidden");
+  if (report.unexplained.some(({ partial }) => partial)) reasons.push("mount");
 
   const found = report.entries.flatMap((entry) => counted(entry) ?? []);
   const placed = found
@@ -91,39 +112,53 @@ export function summarize(report: Report): Summary {
           ? 1
           : b.bytes.frees - a.bytes.frees,
     );
-  const unplaced = found.length - placed.length;
-  for (const entry of found) if (entry.path === undefined) add(entry, entry.verdict);
+  const unplaced = found.filter((entry) => entry.path === undefined);
 
   let nested = 0;
   let demoted = 0;
-  let root: { entry: Entry; verdict: Verdict } | undefined;
-  const close = () => {
-    if (root === undefined) return;
-    if (root.verdict !== root.entry.verdict) demoted++;
-    add(root.entry, root.verdict);
-  };
+  const roots: Root[] = [];
+  const open: Root[] = [];
   for (const entry of placed) {
-    if (root !== undefined && within(entry.path!, root.entry.path!)) {
+    while (open.length > 0 && !within(entry.path!, open.at(-1)!.entry.path!)) open.pop();
+    const holder = open.find((root) => removesTree(root.entry));
+    if (holder !== undefined) {
       nested++;
-      if (order.indexOf(entry.verdict) > order.indexOf(root.verdict)) root.verdict = entry.verdict;
+      if (order.indexOf(entry.verdict) > order.indexOf(holder.verdict))
+        holder.verdict = entry.verdict;
       continue;
     }
-    close();
-    root = { entry, verdict: entry.verdict };
+    for (const root of open) root.holds = true;
+    const root = { entry, verdict: entry.verdict, holds: false };
+    roots.push(root);
+    open.push(root);
   }
-  close();
 
-  const reasons: Summary["reasons"] = [];
-  if (report.partial) reasons.push("partial");
-  if (report.skipped.length > 0) reasons.push("skipped");
-  if (report.next.some(({ command }) => command === "whatfrees --all")) reasons.push("hidden");
-  if (report.unexplained.some(({ partial }) => partial)) reasons.push("mount");
+  const sharing = roots.length + unplaced.length > 1 || reasons.length > 0;
+  const add = ({ bytes }: Entry, verdict: Verdict, lowerBound: boolean) => {
+    const group = verdicts[verdict];
+    const { frees, precision } = bytes;
+    group.entries++;
+    if (precision === "estimate") group.estimated += frees;
+    else if (lowerBound && precision !== "upper-bound" && precision !== "unmeasured")
+      group.atLeast += frees;
+    const noCeiling =
+      precision === "estimate" ||
+      precision === "lower-bound" ||
+      precision === "unmeasured" ||
+      (bytes.shared > 0 && sharing);
+    if (group.atMost !== null) group.atMost = noCeiling ? null : group.atMost + frees;
+  };
+  for (const entry of unplaced) add(entry, entry.verdict, true);
+  for (const root of roots) {
+    if (root.verdict !== root.entry.verdict) demoted++;
+    add(root.entry, root.verdict, !root.holds && !(hidden && root.verdict !== "live"));
+  }
 
   return {
     verdicts,
     nested,
     demoted,
-    unplaced,
+    unplaced: unplaced.length,
     disks: report.disk.map(({ path, free, total }) => {
       const space = report.unexplained.find((item) => item.path === path);
       return {
