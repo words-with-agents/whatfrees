@@ -15,7 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
@@ -380,6 +380,16 @@ describe("build-output", () => {
 
 describe("node_modules and Nuxt output", () => {
   const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  const discover = () =>
+    sources
+      .find((source) => source.id === "build-output")!
+      .entries({
+        platform,
+        home,
+        env: { HOME: home },
+        roots: [],
+        signal: new AbortController().signal,
+      });
 
   /** A Nuxt app with its dependencies installed and built, all `days` old. */
   function nuxtApp(root: string, days = 10): void {
@@ -398,6 +408,27 @@ describe("node_modules and Nuxt output", () => {
       ["code/app/.output", "ask", "rm -rf -- ~/code/app/.output"],
       ["code/app/node_modules", "ask", "rm -rf -- ~/code/app/node_modules"],
     ]);
+  });
+
+  it("finds a differently cased output only when the filesystem resolves its name", async () => {
+    const app = join(home, ".t3/scratch/thread/site");
+    const canonical = join(app, ".nuxt");
+    const mixedCase = join(app, ".Nuxt");
+    write(join(app, "package.json"), "{}\n");
+    put(join(mixedCase, "app.mjs"));
+    expect((await discover()).map((entry) => entry.path)).toEqual(
+      existsSync(canonical) ? [canonical] : [],
+    );
+
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(lstat).mockImplementation((path, options) =>
+      actual.lstat(path === canonical ? mixedCase : path, options),
+    );
+    try {
+      expect((await discover()).map((entry) => entry.path)).toEqual([canonical]);
+    } finally {
+      vi.mocked(lstat).mockReset();
+    }
   });
 
   it("does not mark a tracked and locally edited dependency safe", async () => {
@@ -481,6 +512,40 @@ describe("node_modules and Nuxt output", () => {
       [".t3/scratch/thread-1/site/node_modules", "ask"],
       // The thread's own file changed, so its dependencies are in use.
       [".t3/scratch/thread-2/site/node_modules", "live"],
+    ]);
+  });
+
+  it("starts discovering descendant packages while a scratch cache marker is pending", async () => {
+    const thread = join(home, ".t3/scratch/thread");
+    const site = join(thread, "site");
+    const marker = join(thread, ".cache/CACHEDIR.TAG");
+    write(marker, tag);
+    write(join(site, "package.json"), "{}\n");
+    put(join(site, ".nuxt/app.mjs"));
+
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.mocked(readdir).mockClear();
+    vi.mocked(lstat).mockImplementation(async (...args) => {
+      if (args[0] === marker) {
+        started.resolve();
+        await release.promise;
+      }
+      return actual.lstat(...args);
+    });
+    const pending = discover();
+    try {
+      await started.promise;
+      expect(readdir).toHaveBeenCalledWith(site, { withFileTypes: true });
+    } finally {
+      release.resolve();
+      await pending;
+      vi.mocked(lstat).mockReset();
+    }
+    expect((await pending).map((entry) => entry.path)).toEqual([
+      join(site, ".nuxt"),
+      join(thread, ".cache"),
     ]);
   });
 

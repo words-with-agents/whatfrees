@@ -278,6 +278,18 @@ const SCRATCH_OUTPUTS = [
   { name: "unitcache", kind: "scratch-cache", what: "test unit cache" },
 ] as const;
 
+async function classifyScratchOutput(output: Output): Promise<Output> {
+  if (output.kind === "scratch-cache") {
+    const marker = join(output.path, "CACHEDIR.TAG");
+    if (
+      (await stat(marker))?.isFile() &&
+      (await text(marker, 256))?.split(/\r?\n/, 1)[0] === CACHEDIR_TAG
+    )
+      return { ...output, kind: "cachedir" };
+  }
+  return output;
+}
+
 async function nestedOutputs(
   root: string,
   depth: number,
@@ -285,32 +297,32 @@ async function nestedOutputs(
   scratch: boolean,
 ): Promise<Output[]> {
   // Package output gets the first share of the measurement budget.
-  const packages: Output[] = [];
-  const extras: Output[] = [];
+  const packages: (Output | Promise<Output | undefined>)[] = [];
+  const extras: Promise<Output>[] = [];
   const look = async (dir: string, level: number): Promise<void> => {
     const children = await entriesOf(dir);
     const names = new Set(children.map((child) => child.name));
     const dirs = new Set(children.filter((c) => c.isDirectory()).map((c) => c.name));
     const watch = [...new Set([root, dir])];
     if (names.has("package.json"))
-      for (const { name, kind, what } of NODE_OUTPUTS)
-        if (dirs.has(name)) packages.push({ path: join(dir, name), kind, what, checkout, watch });
+      for (const { name, kind, what } of NODE_OUTPUTS) {
+        const output = { path: join(dir, name), kind, what, checkout, watch };
+        if (dirs.has(name)) packages.push(output);
+        else if (children.some((child) => child.isDirectory() && child.name.toLowerCase() === name))
+          packages.push(stat(output.path).then((st) => (st?.isDirectory() ? output : undefined)));
+      }
     if (scratch)
       for (const spec of SCRATCH_OUTPUTS) {
         if (!dirs.has(spec.name) || ("beside" in spec && !names.has(spec.beside))) continue;
-        const path = join(dir, spec.name);
-        const marker = join(path, "CACHEDIR.TAG");
-        const tagged =
-          spec.kind === "scratch-cache" &&
-          (await stat(marker))?.isFile() &&
-          (await text(marker, 256))?.split(/\r?\n/, 1)[0] === CACHEDIR_TAG;
-        extras.push({
-          path,
-          kind: tagged ? "cachedir" : spec.kind,
-          what: spec.what,
-          checkout,
-          watch,
-        });
+        extras.push(
+          classifyScratchOutput({
+            path: join(dir, spec.name),
+            kind: spec.kind,
+            what: spec.what,
+            checkout,
+            watch,
+          }),
+        );
       }
     if (level === depth) return;
     await Promise.all(
@@ -320,7 +332,7 @@ async function nestedOutputs(
     );
   };
   await look(root, 0);
-  return packages.concat(extras);
+  return (await Promise.all([...packages, ...extras])).filter((output) => output !== undefined);
 }
 
 /** What one project holds that a build made and a build makes again. */
