@@ -46,19 +46,19 @@ The library's `min` defaults to `0`. The command line's `--min` defaults to 50 M
 ```ts
 import { scan, summarize } from "whatfrees";
 
-const summary = summarize(await scan());
+const summary = summarize(await scan({ all: true }));
 console.log(summary.verdicts.safe, summary.complete);
 ```
 
 `summarize(report)` reduces a `Report` to counts and sizes, with no path, id, command or text from it, so it is safe to log or send. It does not use `report.totals`, and it gives only bounds it can prove.
 
-- An entry whose command is `rm -rf` of its own folder holds the entries inside it: they count once, and the folder takes the strictest verdict among them, so a `safe` folder with `unsaved` work inside is `unsaved`. Any other command (`make clean`, `git worktree remove`) is not known to remove what is inside, so the entries inside keep their own verdict and lower bound, and the outer entry counts no lower bound.
+- An entry whose command removes its whole folder (`rm -rf` or `git worktree remove`, including commands guarded by `whatfrees check`) holds the entries inside it: they count once, and the folder takes the strictest verdict among them, so a `safe` folder with `unsaved` work inside is `unsaved`. A narrower command such as `make clean` is not known to remove what is inside, so the entries inside keep their own verdict and lower bound, and the outer entry counts no lower bound.
 - Entries with the same path are folded the same way. Entries without a path count as they are.
-- Entries that share hard-linked blocks free more together than the sum of each, so `atMost` is `null` for them. It is also `null` when the report is incomplete.
-- When the report hides entries (`min`, or entries in use), an entry with a path counts no lower bound: a hidden one inside it may be in use. Scan with `all` and `min: 0` for a summary that confirms bytes.
+- Entries with shared hard-linked blocks can free more together than the sum of each, so `atMost` is `null` for them when other entries exist or the report is incomplete. A finite `atMost` covers only the listed actions, not any omitted entries.
+- When the report hides entries (`min`, or entries in use), a placed `safe` entry counts as `ask`, and only placed `live` entries can keep a lower bound: a hidden one inside another folder may be in use. Use `scan({ all: true })` to include entries the scan would otherwise hide.
 - Paths are compared as written. Two spellings of one place, such as a symlink or a bind mount, are not seen as the same, so the summary can count both.
 
-Each verdict (`safe`, `orphan`, `ask`, `unsaved`, `live`, `unchecked`) has `entries`, `atLeast`, `atMost` and `estimated`. `atLeast` is the bytes whose size is `exact`, `owner` or a `lower-bound`. `atMost` adds `upper-bound` sizes and is `null` when an estimate, a lower bound or an unmeasured entry leaves no ceiling. `estimated` holds the scaled-up samples. A `safe` entry with a `checkedAt` date counts as `ask`, and Ollama rows, whose command only inspects a manifest, are left out.
+Each verdict (`safe`, `orphan`, `ask`, `unsaved`, `live`, `unchecked`) has `entries`, `atLeast`, `atMost` and `estimated`. `atLeast` is the bytes whose size is `exact`, `owner` or a `lower-bound`. `atMost` adds `upper-bound` sizes and is `null` when an estimate, a lower bound or an unmeasured entry leaves no ceiling. `estimated` holds the scaled-up samples. A `safe` entry with a `checkedAt` date counts as `ask`. Entries that only inspect files, such as Ollama manifests and legacy T3 Code databases, are left out.
 
 `complete` is `false` when `reasons` is not empty: `partial` (a source ran out of budget or a size is missing), `skipped` (a source has no entries), `hidden` (entries are left out of the report) or `mount` (a disk shows part of its file system, so paths can overlap in ways the report can't see). `disks` gives each disk's `free`, `total` and `unexplained` bytes without its path.
 

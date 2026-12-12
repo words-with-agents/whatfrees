@@ -1,8 +1,7 @@
 // A report reduced to sizes and counts: how much could be freed, and how sure that is.
-import { shellCommand } from "./command.ts";
+import { quote } from "./command.ts";
 import { within } from "./mounts.ts";
 import type { Entry, Report, Verdict } from "./schema.ts";
-import { removeTree } from "./sources/places.ts";
 
 /** What the entries of one verdict free, each folder counted once. */
 export interface Reclaimable {
@@ -10,7 +9,7 @@ export interface Reclaimable {
   entries: number;
   /** Bytes known to free: `exact`, `owner` and `lower-bound` sizes. */
   atLeast: number;
-  /** Most it can free, or null when an `estimate`, `lower-bound` or `unmeasured` entry has no ceiling. */
+  /** Ceiling for the listed actions, or null when their sizes or shared blocks leave it unknown. */
   atMost: number | null;
   /** Scaled-up samples; `atLeast` leaves them out. */
   estimated: number;
@@ -30,7 +29,7 @@ export interface Summary {
   verdicts: Record<Verdict, Reclaimable>;
   /** Entries folded into a folder that another entry holds, or into one with the same path. */
   nested: number;
-  /** Folders moved to a stricter verdict by what is inside them. */
+  /** Placed entries moved to a stricter verdict by a descendant or hidden entries. */
   demoted: number;
   /** Entries with no path: counted as they are, since nothing says whether they overlap. */
   unplaced: number;
@@ -46,9 +45,13 @@ const emptyGroup = (): Reclaimable => ({ entries: 0, atLeast: 0, atMost: 0, esti
 /** `/` sorts below every other character, so a folder comes right before what it holds. */
 const key = (path: string) => path.replaceAll("/", "\0");
 
-/** Ollama rows print a command that only inspects a manifest, so they free nothing. A dated `safe` needs a recheck. */
+/** Inspection prints a command that frees nothing. A dated `safe` needs a recheck. */
 function counted(entry: Entry): Entry | undefined {
-  if (entry.source === "ollama") return undefined;
+  if (
+    entry.source === "ollama" ||
+    (entry.path !== undefined && entry.command === `ls -l -- ${quote(entry.path)}`)
+  )
+    return undefined;
   return entry.verdict === "safe" && entry.checkedAt !== undefined
     ? { ...entry, verdict: "ask" }
     : entry;
@@ -62,13 +65,22 @@ interface Root {
   holds: boolean;
 }
 
-/**
- * Whether the entry's command removes everything under its path. That is true only of the command
- * `removeTree` builds, which every source that deletes a folder uses; another command (`make
- * clean`, `git worktree remove`) may leave what is inside, so nothing is proven about it.
- */
-const removesTree = ({ command, path }: Entry) =>
-  path !== undefined && command === shellCommand(removeTree(path));
+/** Match one quoted Git directory; a path can itself contain spaces, quotes or `&&`. */
+const gitDirectory = /^git -C (?:\/[\w@%+=:,./-]*|'\/(?:[^']|'\\'')*')$/;
+
+/** Both guarded and bare removals cover the whole tree if they succeed; `make clean` does not. */
+function removesTree({ command, path }: Entry): boolean {
+  if (path === undefined) return false;
+  const target = quote(path);
+  const rm = `rm -rf -- ${target}`;
+  const safe = `whatfrees check --require=safe ${target} && `;
+  const orphan = `whatfrees check --require=orphan ${target} && `;
+  if (command === rm || command === safe + rm || command === orphan + rm) return true;
+  const git = command.startsWith(safe) ? command.slice(safe.length) : command;
+  return [` worktree remove ${target}`, ` worktree remove --force ${target}`].some(
+    (suffix) => git.endsWith(suffix) && gitDirectory.test(git.slice(0, -suffix.length)),
+  );
+}
 
 /**
  * What a report says can be freed, with no path, id, command or text from it, and only bounds it
@@ -81,7 +93,8 @@ const removesTree = ({ command, path }: Entry) =>
  *   no lower bound, since its bytes may include the inner ones.
  * - Entries that share hard-linked blocks free more together than the sum of what each frees, so
  *   `atMost` is null then. With entries missing from the report, a size that has shared blocks has
- *   no ceiling either, and no placed entry has a lower bound: a hidden entry inside it may be in use.
+ *   no ceiling either. If entries are hidden, placed `safe` entries become `ask` and only placed
+ *   `live` entries can keep a lower bound: a hidden entry inside another place may be in use.
  */
 export function summarize(report: Report): Summary {
   // A folder takes the strictest verdict inside it, in order from weakest to strongest.
@@ -150,8 +163,9 @@ export function summarize(report: Report): Summary {
   };
   for (const entry of unplaced) add(entry, entry.verdict, true);
   for (const root of roots) {
-    if (root.verdict !== root.entry.verdict) demoted++;
-    add(root.entry, root.verdict, !root.holds && !(hidden && root.verdict !== "live"));
+    const verdict = hidden && root.verdict === "safe" ? "ask" : root.verdict;
+    if (verdict !== root.entry.verdict) demoted++;
+    add(root.entry, verdict, !root.holds && (!hidden || verdict === "live"));
   }
 
   return {

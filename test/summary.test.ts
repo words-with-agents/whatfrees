@@ -122,15 +122,20 @@ it("keeps what is known apart from bounds, estimates and unmeasured entries", ()
   expect(none.verdicts.ask).toMatchObject({ atLeast: 0, atMost: null });
 });
 
-it("treats a dated safe entry as one to recheck, and leaves out inspect-only ollama rows", () => {
+it("treats a dated safe entry as one to recheck, and leaves out inspect-only rows", () => {
   const summary = summarize(
     report([
       entry("/a", 100 * MB, "safe", "exact", { checkedAt: "2026-12-01T00:00:00.000Z" }),
       entry("/m", 900 * MB, "ask", "exact", { source: "ollama" }),
+      entry("/t3/state's old.sqlite", 25 * MB, "unchecked", "exact", {
+        source: "worktrees",
+        command: shellCommand(["ls", "-l", "--", "/t3/state's old.sqlite"]),
+      }),
     ]),
   );
   expect(summary.verdicts.safe.entries).toBe(0);
   expect(summary.verdicts.ask.atLeast).toBe(100 * MB);
+  expect(summary.verdicts.unchecked.entries).toBe(0);
 });
 
 it("counts entries without a path on their own", () => {
@@ -218,24 +223,33 @@ it("counts a child under a tree that `make clean` leaves alone as its own bytes"
   expect(summary.demoted).toBe(0);
 });
 
-it("does not take a folder removed by another command as holding what is inside", () => {
+const tree = "/w/dev's && checkout";
+it.each([
+  ["safe", ["git", "-C", "/w/repo's && main", "worktree", "remove", tree]],
+  ["safe", ["rm", "-rf", "--", tree]],
+  ["orphan", ["rm", "-rf", "--", tree]],
+] as const)("folds live children into a guarded %s removal (%j)", (verdict, removal) => {
+  const command = shellCommand([
+    "whatfrees",
+    "check",
+    `--require=${verdict}`,
+    tree,
+    "&&",
+    ...removal,
+  ]);
   const summary = summarize(
     report([
-      entry("/w/tree", 300 * MB, "safe", "exact", {
-        command: shellCommand(["git", "-C", "/w/main", "worktree", "remove", "/w/tree"]),
-      }),
-      entry("/w/tree/node_modules", 200 * MB, "safe"),
+      entry(tree, 300 * MB, verdict, "exact", { command }),
+      entry(`${tree}/node_modules`, 200 * MB, "live"),
     ]),
   );
-  expect(summary.verdicts.safe).toEqual({
-    entries: 2,
-    atLeast: 200 * MB,
-    atMost: 500 * MB,
-    estimated: 0,
-  });
+  expect(summary.verdicts[verdict]).toMatchObject({ entries: 0, atLeast: 0, atMost: 0 });
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 300 * MB, atMost: 300 * MB });
+  expect(summary.nested).toBe(1);
+  expect(summary.demoted).toBe(1);
 });
 
-it("gives no lower bound for placed entries when the report hides some, and unplaced keep theirs", () => {
+it("moves placed safe entries to ask when the report hides some, and unplaced stay safe", () => {
   const hidden = [
     { command: "whatfrees --all", reason: "1 entry hidden: in use or under the minimum" },
   ];
@@ -245,7 +259,9 @@ it("gives no lower bound for placed entries when the report hides some, and unpl
     }),
   );
   // A live folder inside /w/app may be hidden, so none of its bytes is confirmed.
-  expect(summary.verdicts.safe).toMatchObject({ entries: 2, atLeast: 20 * MB, atMost: 320 * MB });
+  expect(summary.verdicts.safe).toMatchObject({ entries: 1, atLeast: 20 * MB, atMost: 20 * MB });
+  expect(summary.verdicts.ask).toMatchObject({ entries: 1, atLeast: 0, atMost: 300 * MB });
+  expect(summary.demoted).toBe(1);
   expect(summary.complete).toBe(false);
 });
 
