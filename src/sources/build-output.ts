@@ -271,43 +271,6 @@ const NODE_OUTPUTS = [
   { name: ".output", kind: "nitro", what: "Nitro build output" },
 ] as const;
 
-/** `root` and the folders up to `depth` levels below it that hold a `package.json`. */
-async function packageFolders(root: string, depth: number): Promise<string[]> {
-  const found: string[] = [];
-  const look = async (dir: string, level: number): Promise<void> => {
-    const children = await entriesOf(dir);
-    if (children.some((child) => child.name === "package.json")) found.push(dir);
-    if (level === depth) return;
-    await Promise.all(
-      children
-        .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-        .map((c) => look(join(dir, c.name), level + 1)),
-    );
-  };
-  await look(root, 0);
-  return found;
-}
-
-/** Possible build output in packages under `root`. */
-async function nodeOutputs(root: string, depth: number, checkout: string | undefined) {
-  const out: Output[] = [];
-  for (const dir of await packageFolders(root, depth)) {
-    for (const { name, kind, what } of NODE_OUTPUTS) {
-      const path = join(dir, name);
-      const st = await stat(path);
-      if (st?.isDirectory())
-        out.push({
-          path,
-          kind,
-          what,
-          checkout,
-          watch: [...new Set([root, dir])],
-        });
-    }
-  }
-  return out;
-}
-
 /** What a T3 Code thread's folder holds besides packages: a Cargo build and the caches tools keep next to their work. */
 const SCRATCH_OUTPUTS = [
   { name: "target", kind: "cargo", what: "Cargo build output", beside: "Cargo.toml" },
@@ -315,30 +278,40 @@ const SCRATCH_OUTPUTS = [
   { name: "unitcache", kind: "scratch-cache", what: "test unit cache" },
 ] as const;
 
-/** Cargo output and tool caches in a thread's folder or the folders up to `depth` levels below it. */
-async function scratchOutputs(root: string, depth: number): Promise<Output[]> {
-  const out: Output[] = [];
+async function nestedOutputs(
+  root: string,
+  depth: number,
+  checkout: string | undefined,
+  scratch: boolean,
+): Promise<Output[]> {
+  // Package output gets the first share of the measurement budget.
+  const packages: Output[] = [];
+  const extras: Output[] = [];
   const look = async (dir: string, level: number): Promise<void> => {
     const children = await entriesOf(dir);
     const names = new Set(children.map((child) => child.name));
-    for (const spec of SCRATCH_OUTPUTS) {
-      const found = children.some((child) => child.name === spec.name && child.isDirectory());
-      if (found && (!("beside" in spec) || names.has(spec.beside))) {
+    const dirs = new Set(children.filter((c) => c.isDirectory()).map((c) => c.name));
+    const watch = [...new Set([root, dir])];
+    if (names.has("package.json"))
+      for (const { name, kind, what } of NODE_OUTPUTS)
+        if (dirs.has(name)) packages.push({ path: join(dir, name), kind, what, checkout, watch });
+    if (scratch)
+      for (const spec of SCRATCH_OUTPUTS) {
+        if (!dirs.has(spec.name) || ("beside" in spec && !names.has(spec.beside))) continue;
         const path = join(dir, spec.name);
         const marker = join(path, "CACHEDIR.TAG");
         const tagged =
           spec.kind === "scratch-cache" &&
           (await stat(marker))?.isFile() &&
           (await text(marker, 256))?.split(/\r?\n/, 1)[0] === CACHEDIR_TAG;
-        out.push({
+        extras.push({
           path,
           kind: tagged ? "cachedir" : spec.kind,
           what: spec.what,
-          checkout: undefined,
-          watch: [...new Set([root, dir])],
+          checkout,
+          watch,
         });
       }
-    }
     if (level === depth) return;
     await Promise.all(
       children
@@ -347,7 +320,7 @@ async function scratchOutputs(root: string, depth: number): Promise<Output[]> {
     );
   };
   await look(root, 0);
-  return out;
+  return packages.concat(extras);
 }
 
 /** What one project holds that a build made and a build makes again. */
@@ -410,28 +383,26 @@ async function outputsOf(root: string): Promise<Output[]> {
           if ((await kernelSource(path)) === root) add(path, "kernel", "kernel build output");
       }),
   );
-  out.push(...(await nodeOutputs(root, PACKAGE_DEPTH, checkout)));
+  out.push(...(await nestedOutputs(root, PACKAGE_DEPTH, checkout, false)));
   return out;
 }
 
-/** The newest change to each folder and to what sits directly in it. */
-async function lastChange(dirs: readonly string[], stop: () => boolean) {
+/** The newest change to a folder and to what sits directly in it. */
+async function folderChange(dir: string, stop: () => boolean) {
   let latest = -Infinity;
   let complete = true;
-  for (const dir of dirs) {
-    const own = await stat(dir);
-    if (own === undefined) continue;
-    latest = Math.max(latest, own.mtimeMs);
-    for (const child of await entriesOf(dir)) {
-      if (stop()) {
-        complete = false;
-        break;
-      }
-      const st = await stat(join(dir, child.name));
-      if (st !== undefined) latest = Math.max(latest, st.mtimeMs);
+  const own = await stat(dir);
+  if (own === undefined) return { latest, complete };
+  latest = own.mtimeMs;
+  for (const child of await entriesOf(dir)) {
+    if (stop()) {
+      complete = false;
+      break;
     }
+    const st = await stat(join(dir, child.name));
+    if (st !== undefined) latest = Math.max(latest, st.mtimeMs);
   }
-  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
+  return { latest, complete };
 }
 
 /** Look for a recent write without following symlinks or assuming an incomplete walk means idle. */
@@ -569,10 +540,7 @@ const projectBuilds = defineSource({
       ...threads.map(async (child) => {
         if (stop()) return;
         const thread = join(scratch, child.name);
-        outputs.push(
-          ...(await nodeOutputs(thread, SCRATCH_DEPTH, undefined)),
-          ...(await scratchOutputs(thread, SCRATCH_DEPTH)),
-        );
+        outputs.push(...(await nestedOutputs(thread, SCRATCH_DEPTH, undefined, true)));
       }),
     ]);
     if (cut) ctx.reportTimeout?.();
@@ -587,6 +555,23 @@ const projectBuilds = defineSource({
       }
       return stopped;
     };
+    // Outputs of one project watch the same folders: read each once per scan.
+    const changes = new Map<string, ReturnType<typeof folderChange>>();
+    const lastChange = async (dirs: readonly string[]) => {
+      let latest = -Infinity;
+      let complete = true;
+      for (const dir of dirs) {
+        let pending = changes.get(dir);
+        if (!pending) {
+          pending = folderChange(dir, stopActivity);
+          changes.set(dir, pending);
+        }
+        const change = await pending;
+        latest = Math.max(latest, change.latest);
+        if (!change.complete) complete = false;
+      }
+      return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
+    };
     const now = Date.now();
     return Promise.all(
       unique.map(async (output) => {
@@ -596,7 +581,7 @@ const projectBuilds = defineSource({
           ? { lastUsed: null, complete: false }
           : output.watch === undefined
             ? await activity(output.path, stopActivity, recent)
-            : await lastChange(output.watch, stopActivity);
+            : await lastChange(output.watch);
         return judge(output, changed, inUse, recent);
       }),
     );
