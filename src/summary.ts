@@ -45,16 +45,17 @@ const emptyGroup = (): Reclaimable => ({ entries: 0, atLeast: 0, atMost: 0, esti
 /** `/` sorts below every other character, so a folder comes right before what it holds. */
 const key = (path: string) => path.replaceAll("/", "\0");
 
-/** Inspection prints a command that frees nothing. A dated `safe` needs a recheck. */
-function counted(entry: Entry): Entry | undefined {
-  if (
-    entry.source === "ollama" ||
-    (entry.path !== undefined && entry.command === `ls -l -- ${quote(entry.path)}`)
-  )
-    return undefined;
-  return entry.verdict === "safe" && entry.checkedAt !== undefined
-    ? { ...entry, verdict: "ask" }
-    : entry;
+/** Inspection prints a command that frees nothing, unlike a check followed by removal. */
+function inspectionOnly({ source, command, path }: Entry): boolean {
+  if (source === "ollama") return true;
+  if (path === undefined) return false;
+  const target = quote(path);
+  return (
+    command === `ls -l -- ${target}` ||
+    command === `whatfrees check ${target}` ||
+    command === `whatfrees check --require=safe ${target}` ||
+    command === `whatfrees check --require=orphan ${target}`
+  );
 }
 
 /** A node of the entries sorted by path: what its command frees, and what sits inside it. */
@@ -115,33 +116,38 @@ export function summarize(report: Report): Summary {
   if (hidden) reasons.push("hidden");
   if (report.unexplained.some(({ partial }) => partial)) reasons.push("mount");
 
-  const found = report.entries.flatMap((entry) => counted(entry) ?? []);
+  const found = report.entries.map((entry) => ({ entry, inspection: inspectionOnly(entry) }));
   const placed = found
-    .filter((entry) => entry.path !== undefined)
-    .sort((a, b) =>
-      key(a.path!) < key(b.path!)
-        ? -1
-        : key(a.path!) > key(b.path!)
-          ? 1
-          : b.bytes.frees - a.bytes.frees,
-    );
-  const unplaced = found.filter((entry) => entry.path === undefined);
+    .filter(({ entry }) => entry.path !== undefined)
+    .sort((left, right) => {
+      const leftKey = key(left.entry.path!);
+      const rightKey = key(right.entry.path!);
+      if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
+      return (
+        Number(left.inspection) - Number(right.inspection) ||
+        right.entry.bytes.frees - left.entry.bytes.frees
+      );
+    });
+  const unplaced = found.filter(({ entry, inspection }) => entry.path === undefined && !inspection);
+  const currentVerdict = ({ verdict, checkedAt }: Entry): Verdict =>
+    verdict === "safe" && checkedAt !== undefined ? "ask" : verdict;
 
   let nested = 0;
   let demoted = 0;
   const roots: Root[] = [];
   const open: Root[] = [];
-  for (const entry of placed) {
+  for (const { entry, inspection } of placed) {
     while (open.length > 0 && !within(entry.path!, open.at(-1)!.entry.path!)) open.pop();
     const holder = open.find((root) => removesTree(root.entry));
+    const verdict = currentVerdict(entry);
     if (holder !== undefined) {
-      nested++;
-      if (order.indexOf(entry.verdict) > order.indexOf(holder.verdict))
-        holder.verdict = entry.verdict;
+      if (!inspection) nested++;
+      if (order.indexOf(verdict) > order.indexOf(holder.verdict)) holder.verdict = verdict;
       continue;
     }
+    if (inspection) continue;
     for (const root of open) root.holds = true;
-    const root = { entry, verdict: entry.verdict, holds: false };
+    const root = { entry, verdict, holds: false };
     roots.push(root);
     open.push(root);
   }
@@ -161,10 +167,10 @@ export function summarize(report: Report): Summary {
       (bytes.shared > 0 && sharing);
     if (group.atMost !== null) group.atMost = noCeiling ? null : group.atMost + frees;
   };
-  for (const entry of unplaced) add(entry, entry.verdict, true);
+  for (const { entry } of unplaced) add(entry, currentVerdict(entry), true);
   for (const root of roots) {
     const verdict = hidden && root.verdict === "safe" ? "ask" : root.verdict;
-    if (verdict !== root.entry.verdict) demoted++;
+    if (verdict !== currentVerdict(root.entry)) demoted++;
     add(root.entry, verdict, !root.holds && (!hidden || verdict === "live"));
   }
 

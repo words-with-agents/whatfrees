@@ -150,6 +150,44 @@ it("counts entries without a path on their own", () => {
   expect(summary.unplaced).toBe(2);
 });
 
+it("does not count the current T3 database's check command as reclaiming bytes", () => {
+  const path = "/t3/statev2.sqlite";
+  const summary = summarize(
+    report([
+      entry(path, 75 * MB, "ask", "exact", {
+        source: "worktrees",
+        command: shellCommand(["whatfrees", "check", path]),
+      }),
+    ]),
+  );
+  expect(summary.verdicts.ask).toEqual({ entries: 0, atLeast: 0, atMost: 0, estimated: 0 });
+});
+
+it.each(["/t3/state.sqlite", "/t3"])(
+  "keeps the legacy database verdict without adding its bytes to a removal of %s",
+  (target) => {
+    const path = "/t3/state.sqlite";
+    const summary = summarize(
+      report([
+        entry(path, 75 * MB, "unchecked", "upper-bound", {
+          source: "worktrees",
+          command: shellCommand(["ls", "-l", "--", path]),
+        }),
+        entry(target, 50 * MB, "safe"),
+      ]),
+    );
+    expect(summary.verdicts.safe.entries).toBe(0);
+    expect(summary.verdicts.unchecked).toEqual({
+      entries: 1,
+      atLeast: 50 * MB,
+      atMost: 50 * MB,
+      estimated: 0,
+    });
+    expect(summary.nested).toBe(0);
+    expect(summary.demoted).toBe(1);
+  },
+);
+
 it("says why it is incomplete: partial scan, skipped sources, hidden entries", () => {
   const summary = summarize(
     report([entry("/a", MB, "safe")], {
