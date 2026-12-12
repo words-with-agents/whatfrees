@@ -163,6 +163,28 @@ it("does not count the current T3 database's check command as reclaiming bytes",
   expect(summary.verdicts.ask).toEqual({ entries: 0, atLeast: 0, atMost: 0, estimated: 0 });
 });
 
+const checkedRemoval = (path: string, frees: number) =>
+  entry(path, frees, "ask", "exact", {
+    command: shellCommand(["whatfrees", "check", path]),
+    // oxlint-disable-next-line unicorn/no-thenable -- the report's `then` is a string.
+    then: shellCommand(removeTree(path)),
+  });
+
+it("counts a cleanup that follows a check", () => {
+  const summary = summarize(report([checkedRemoval("/w/checkout to clean", MB)]));
+  expect(summary.verdicts.ask).toEqual({ entries: 1, atLeast: MB, atMost: MB, estimated: 0 });
+});
+
+it("folds a live child into a whole-tree cleanup in then", () => {
+  const path = "/w/checkout to clean";
+  const summary = summarize(
+    report([checkedRemoval(path, 3 * MB), entry(`${path}/node_modules`, MB, "live")]),
+  );
+  expect(summary.verdicts.ask.entries).toBe(0);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 3 * MB, atMost: 3 * MB });
+  expect(summary.nested).toBe(1);
+});
+
 it.each(["/t3/state.sqlite", "/t3"])(
   "keeps the legacy database verdict without adding its bytes to a removal of %s",
   (target) => {

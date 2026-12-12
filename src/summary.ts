@@ -45,16 +45,20 @@ const emptyGroup = (): Reclaimable => ({ entries: 0, atLeast: 0, atMost: 0, esti
 /** `/` sorts below every other character, so a folder comes right before what it holds. */
 const key = (path: string) => path.replaceAll("/", "\0");
 
-/** Inspection prints a command that frees nothing, unlike a check followed by removal. */
-function inspectionOnly({ source, command, path }: Entry): boolean {
-  if (source === "ollama") return true;
-  if (path === undefined) return false;
-  const target = quote(path);
+function inspects(command: string, target: string): boolean {
   return (
     command === `ls -l -- ${target}` ||
     command === `whatfrees check ${target}` ||
     command === `whatfrees check --require=safe ${target}` ||
     command === `whatfrees check --require=orphan ${target}`
+  );
+}
+
+/** Inspection prints a command that frees nothing, unlike a check followed by removal. */
+function inspectionOnly({ source, command, path, then }: Entry): boolean {
+  return (
+    then === undefined &&
+    (source === "ollama" || (path !== undefined && inspects(command, quote(path))))
   );
 }
 
@@ -70,14 +74,15 @@ interface Root {
 const gitDirectory = /^git -C (?:\/[\w@%+=:,./-]*|'\/(?:[^']|'\\'')*')$/;
 
 /** Both guarded and bare removals cover the whole tree if they succeed; `make clean` does not. */
-function removesTree({ command, path }: Entry): boolean {
+function removesTree({ command, path, then }: Entry): boolean {
   if (path === undefined) return false;
   const target = quote(path);
+  const action = then !== undefined && inspects(command, target) ? then : command;
   const rm = `rm -rf -- ${target}`;
   const safe = `whatfrees check --require=safe ${target} && `;
   const orphan = `whatfrees check --require=orphan ${target} && `;
-  if (command === rm || command === safe + rm || command === orphan + rm) return true;
-  const git = command.startsWith(safe) ? command.slice(safe.length) : command;
+  if (action === rm || action === safe + rm || action === orphan + rm) return true;
+  const git = action.startsWith(safe) ? action.slice(safe.length) : action;
   return [` worktree remove ${target}`, ` worktree remove --force ${target}`].some(
     (suffix) => git.endsWith(suffix) && gitDirectory.test(git.slice(0, -suffix.length)),
   );
