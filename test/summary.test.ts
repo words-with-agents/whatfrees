@@ -185,6 +185,37 @@ it("folds a live child into a whole-tree cleanup in then", () => {
   expect(summary.nested).toBe(1);
 });
 
+it("folds a live child into cleanup guarded by a check of the containing checkout", () => {
+  const checkout = "/w/checkout's space && more";
+  const path = `${checkout}/node_modules`;
+  const summary = summarize(
+    report([
+      entry(path, 3 * MB, "safe", "exact", {
+        command: shellCommand(["whatfrees", "check", "--require=safe", checkout]),
+        // oxlint-disable-next-line unicorn/no-thenable -- the report's `then` is a string.
+        then: shellCommand(removeTree(path)),
+      }),
+      entry(`${path}/pkg`, MB, "live"),
+    ]),
+  );
+  expect(summary.verdicts.safe.entries).toBe(0);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 3 * MB, atMost: 3 * MB });
+});
+
+it("does not count bytes from two inspections", () => {
+  const path = "/w/checkout/node_modules";
+  const summary = summarize(
+    report([
+      entry(path, MB, "ask", "exact", {
+        command: shellCommand(["ls", "-l", "--", path]),
+        // oxlint-disable-next-line unicorn/no-thenable -- the report's `then` is a string.
+        then: shellCommand(["whatfrees", "check", "/w/checkout"]),
+      }),
+    ]),
+  );
+  expect(summary.verdicts.ask).toEqual({ entries: 0, atLeast: 0, atMost: 0, estimated: 0 });
+});
+
 it.each(["/t3/state.sqlite", "/t3"])(
   "keeps the legacy database verdict without adding its bytes to a removal of %s",
   (target) => {

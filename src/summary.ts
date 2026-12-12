@@ -45,21 +45,17 @@ const emptyGroup = (): Reclaimable => ({ entries: 0, atLeast: 0, atMost: 0, esti
 /** `/` sorts below every other character, so a folder comes right before what it holds. */
 const key = (path: string) => path.replaceAll("/", "\0");
 
-function inspects(command: string, target: string): boolean {
-  return (
-    command === `ls -l -- ${target}` ||
-    command === `whatfrees check ${target}` ||
-    command === `whatfrees check --require=safe ${target}` ||
-    command === `whatfrees check --require=orphan ${target}`
-  );
-}
+/** One path printed by `quote`, even if the quoted path contains `&&`. */
+const pathWord = String.raw`(?:/[\w@%+=:,./-]*|'/(?:[^']|'\\'')*')`;
+const inspection = new RegExp(
+  `^(?:ls -l --|whatfrees check(?: --require=(?:safe|orphan))?) ${pathWord}$`,
+);
 
 /** Inspection prints a command that frees nothing, unlike a check followed by removal. */
-function inspectionOnly({ source, command, path, then }: Entry): boolean {
-  return (
-    then === undefined &&
-    (source === "ollama" || (path !== undefined && inspects(command, quote(path))))
-  );
+function inspectionOnly({ source, command, then }: Entry): boolean {
+  return then === undefined
+    ? source === "ollama" || inspection.test(command)
+    : inspection.test(command) && inspection.test(then);
 }
 
 /** A node of the entries sorted by path: what its command frees, and what sits inside it. */
@@ -70,14 +66,13 @@ interface Root {
   holds: boolean;
 }
 
-/** Match one quoted Git directory; a path can itself contain spaces, quotes or `&&`. */
-const gitDirectory = /^git -C (?:\/[\w@%+=:,./-]*|'\/(?:[^']|'\\'')*')$/;
+const gitDirectory = new RegExp(`^git -C ${pathWord}$`);
 
 /** Both guarded and bare removals cover the whole tree if they succeed; `make clean` does not. */
 function removesTree({ command, path, then }: Entry): boolean {
   if (path === undefined) return false;
   const target = quote(path);
-  const action = then !== undefined && inspects(command, target) ? then : command;
+  const action = then !== undefined && inspection.test(command) ? then : command;
   const rm = `rm -rf -- ${target}`;
   const safe = `whatfrees check --require=safe ${target} && `;
   const orphan = `whatfrees check --require=orphan ${target} && `;
