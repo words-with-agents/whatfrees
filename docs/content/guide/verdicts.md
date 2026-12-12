@@ -51,6 +51,7 @@ whatfrees found a reason for a person to decide:
 
 - `git status` lists ignored files. Even in a folder named `dist` or `node_modules`, ignored files can contain local-only work.
 - A standalone clone has worktrees elsewhere that would break, or submodules that `git status` didn't inspect.
+- A worktree keeps submodule repositories in its gitdir, which `git worktree remove` refuses without `--force`, or a submodule path that isn't an empty, readable folder, where `git status` doesn't list every file. A submodule a sparse checkout leaves out doesn't count.
 - git has it locked, so someone asked to keep it.
 - A folder in an agent's worktree folder that isn't a git checkout. There isn't enough evidence to remove it.
 - A T3 Code thread for it is still open, or its state couldn't be verified.

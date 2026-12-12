@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdtempSync,
   openSync,
+  renameSync,
   readFileSync,
   realpathSync,
   readdirSync,
@@ -539,6 +540,22 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     }
   });
 
+  it("reads a worktree's own gitdir when its name ends in a no-break space", async () => {
+    const pushed = path("trailing");
+    const local = path("trailing ");
+    await git(repo, "worktree", "add", "-q", "--detach", pushed, "origin/main");
+    await git(repo, "worktree", "add", "-q", "--detach", local, "origin/main");
+    writeFileSync(join(local, "file.txt"), "local\n");
+    await git(local, "commit", "-q", "-am", "local");
+    age(pushed, 3, gitdir("trailing"));
+    age(local, 3, gitdir("trailing "));
+    try {
+      expect((await checkPath(local, ctx())).verdict).toBe("unsaved");
+    } finally {
+      for (const checkout of [pushed, local]) await git(repo, "worktree", "remove", checkout);
+    }
+  });
+
   it("skips git status when reachability already found unpushed work", async () => {
     const real = join((await git(base, "--exec-path")).trim(), "git");
     const bin = join(base, "record-status-bin");
@@ -588,6 +605,61 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
       result: { verdict: "ask", deletable: false },
     });
     expect(result.evidence.join(" ")).toMatch(/submodules/);
+  });
+
+  it("asks for a worktree with submodule data that git worktree remove refuses or git status skips", async () => {
+    const extra = join(base, "submodule-worktrees");
+    const populated = join(extra, "populated");
+    const uninitialized = join(extra, "uninitialized");
+    await git(repo, "worktree", "add", "-q", "-b", "with-submodule", populated, "origin/main");
+    await git(
+      populated,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      origin,
+      "module",
+    );
+    await git(populated, "commit", "-q", "-m", "Add submodule");
+    await git(populated, "push", "-q", "origin", "with-submodule");
+    await git(repo, "worktree", "add", "-q", "--detach", uninitialized, "origin/with-submodule");
+    age(populated, 3, gitdir("populated"));
+    age(uninitialized, 3, gitdir("uninitialized"));
+
+    const report = await worktrees.entries(ctx({ roots: [extra] }));
+    const entry = (p: string) => report.find((item) => item.path === p);
+    const result = await check(populated);
+    expect({ entry: entry(populated), result }).toMatchObject({
+      entry: { verdict: "ask", command: ["whatfrees", "check", populated] },
+      result: { verdict: "ask", deletable: false },
+    });
+    expect(result.evidence.join(" ")).toMatch(/submodule repositories/);
+    expect(entry(uninitialized)).toMatchObject({ verdict: "safe" });
+
+    // git status doesn't list a file in an uninitialized submodule's folder, and git worktree remove deletes it.
+    const notes = join(uninitialized, "module", "notes.txt");
+    writeFileSync(notes, "local\n");
+    const stray = await check(uninitialized);
+    expect(stray).toMatchObject({ verdict: "ask", deletable: false });
+    expect(stray.evidence.join(" ")).toMatch(/submodule folder module isn't empty/);
+
+    const facts = await openCache(join(base, "submodule-cache"));
+    const scanWorktree = async () =>
+      (await worktrees.entries(ctx({ roots: [extra], facts }))).find(
+        (item) => item.path === uninitialized,
+      );
+    expect(await scanWorktree()).toMatchObject({ verdict: "ask" });
+    const saved = join(base, "saved-submodule-notes.txt");
+    renameSync(notes, saved);
+    expect(await check(uninitialized)).toMatchObject({ verdict: "safe", deletable: true });
+    expect(await scanWorktree()).toMatchObject({
+      verdict: "safe",
+      evidence: expect.arrayContaining([expect.stringContaining("git status was clean")]),
+    });
+    renameSync(saved, notes);
+    expect(await scanWorktree()).toMatchObject({ verdict: "ask" });
   });
 
   it("finds nothing on a machine with no agent folders", async () => {
