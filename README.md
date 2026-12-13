@@ -9,11 +9,11 @@
 
 <!-- /automd -->
 
-[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=whatfrees.loadsheet.dev)](https://whatfrees.loadsheet.dev)
+[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=whatfrees.wordswithagents.com)](https://whatfrees.wordswithagents.com)
 
 Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run. It deletes nothing.
 
-[Docs](https://whatfrees.loadsheet.dev) · [Installation](https://whatfrees.loadsheet.dev/guide/installation) · [Verdicts](https://whatfrees.loadsheet.dev/guide/verdicts) · [Sources](https://whatfrees.loadsheet.dev/guide/sources) · [JSON report](https://whatfrees.loadsheet.dev/reference/report) · [API](https://whatfrees.loadsheet.dev/reference/api) · [For agents](https://whatfrees.loadsheet.dev/guide/agents)
+[Docs](https://whatfrees.wordswithagents.com) · [Installation](https://whatfrees.wordswithagents.com/guide/installation) · [Verdicts](https://whatfrees.wordswithagents.com/guide/verdicts) · [Sources](https://whatfrees.wordswithagents.com/guide/sources) · [JSON report](https://whatfrees.wordswithagents.com/reference/report) · [API](https://whatfrees.wordswithagents.com/reference/api) · [For agents](https://whatfrees.wordswithagents.com/guide/agents)
 
 ## Install
 
@@ -58,7 +58,7 @@ The package ships a skill in the Agent Skills format, [`skills/whatfrees/SKILL.m
 When the disk is full or you're asked to free space, run `df -h ~` and `npx whatfrees --json`. If the JSON is partial, retry once only if `next` suggests a larger `--budget`, keeping `npx` and `--json`. Report any remaining scan limits. Delete only `safe` entries automatically, using the exact `command`, then its `then` if present. Show `orphan` and `ask` entries to the user and get explicit approval before deleting any of them. Leave `ask` worktrees for manual handling: their command rechecks rather than deletes. For any eligible `worktrees` entry, run `npx whatfrees check --json <path>` right before deletion and skip it unless the exit code is 0 and the verdict is unchanged. Never touch `live`, `unsaved` or `unchecked`. Run `df -h ~` again and report what you deleted and what it freed. When the report's `next` suggests `whatfrees map`, run it with `npx` and `--json` and show the user its `rows`: they have no verdict or command, so delete none of them.
 ```
 
-`pnpm eval` runs a real agent in a disposable Linux container with no host directories or sockets mounted. It checks what the agent deleted and what it left alone. It requires a working Docker daemon, network access, and a dedicated `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for the agent. See [For agents](https://whatfrees.loadsheet.dev/guide/agents) for the loop.
+`pnpm eval` runs a real agent in a disposable Linux container with no host directories or sockets mounted. It checks what the agent deleted and what it left alone. It requires a working Docker daemon, network access, and a dedicated `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for the agent. See [For agents](https://whatfrees.wordswithagents.com/guide/agents) for the loop.
 
 If `ANTHROPIC_BASE_URL` points to a loopback proxy, the eval uses Docker's [host networking](https://docs.docker.com/engine/network/drivers/host/). On Docker Desktop this requires version 4.34 or later and **Enable host networking** in Settings. In this mode, the agent can reach other host-local network services as well as the proxy. Unset the base URL or use a non-loopback endpoint to keep the default network.
 

@@ -25,7 +25,7 @@ npm install --global whatfrees
 pnpm add whatfrees
 ```
 
-The library has one runtime dependency, [readerly](https://readerly.loadsheet.dev), which shapes the command line's output for the reader. Its entries are `whatfrees`, `whatfrees/measure`, `whatfrees/sources` and `whatfrees/schema`. See the [JavaScript API](/reference/api).
+The library has one runtime dependency, [readerly](https://readerly.wordswithagents.com), which shapes the command line's output for the reader. Its entries are `whatfrees`, `whatfrees/measure`, `whatfrees/sources` and `whatfrees/schema`. See the [JavaScript API](/reference/api).
 
 ## First run
 

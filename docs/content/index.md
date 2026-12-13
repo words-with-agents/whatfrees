@@ -14,7 +14,7 @@ whatfrees looks at agent worktrees, pnpm stores, Docker, and package-manager, de
 ```text
 Run npx whatfrees --json. Consider only safe entries for automatic cleanup. Leave orphan entries for a person to inspect and approve.
 For a safe worktrees entry, run npx whatfrees check --json <path> right before deletion. Use the entry's own command only if the check exits with 0 and still reports safe; otherwise skip it.
-Read https://whatfrees.loadsheet.dev/guide/agents first.
+Read https://whatfrees.wordswithagents.com/guide/agents first.
 ```
 
 #humans

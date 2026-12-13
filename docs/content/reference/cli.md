@@ -29,7 +29,7 @@ whatfrees map [<path>]    list the largest folders no entry holds, on the file s
 | `--version` | | Print the version. It answers before anything else loads |
 
 
-[readerly](https://readerly.loadsheet.dev) shapes the output and reads its own flags too, such as `--format`, `--full`, `--max-chars` and `--color`.
+[readerly](https://readerly.wordswithagents.com) shapes the output and reads its own flags too, such as `--format`, `--full`, `--max-chars` and `--color`.
 
 ## Output
 

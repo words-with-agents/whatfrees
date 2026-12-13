@@ -36,7 +36,7 @@ export default defineNuxtConfig({
   docs: {
     site: {
       name: 'whatfrees',
-      url: 'https://whatfrees.loadsheet.dev',
+      url: 'https://whatfrees.wordswithagents.com',
       description: 'Tells a coding agent what deleting each thing on the disk really frees, whether it is safe, and the command to run. It deletes nothing.',
       logo: { light: '/logo.svg' },
     },
@@ -71,7 +71,10 @@ export default defineNuxtConfig({
   nitro: {
     cloudflare: {
       wrangler: {
-        routes: [{ pattern: 'whatfrees.loadsheet.dev', custom_domain: true }],
+        routes: [
+          { pattern: 'whatfrees.wordswithagents.com', custom_domain: true },
+          { pattern: 'whatfrees.loadsheet.dev', custom_domain: true },
+        ],
         workers_dev: false,
         // The public key of the ViteHub Console link, so the Console's signed requests verify: app a40d99c4 is
         // whatfrees.loadsheet.dev.
