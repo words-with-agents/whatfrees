@@ -12,7 +12,7 @@ whatfrees looks at agent worktrees, pnpm stores, Docker, and package-manager, de
 
 #agents
 ```text
-Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
+Run npx whatfrees --json. Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
 #humans

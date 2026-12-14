@@ -8,7 +8,7 @@ icon: i-lucide-bot
 Give an agent this prompt.
 
 ```text
-Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
+Run npx whatfrees --json. Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
 ## The loop
@@ -17,7 +17,7 @@ Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entrie
 ### Scan
 
 ```sh
-whatfrees --json
+npx whatfrees --json
 ```
 
 Read `entries`. They are sorted by `bytes.frees`, biggest first. `disk[].free` is the free space before you start.
@@ -40,7 +40,7 @@ Only a `safe` entry can proceed without manual review:
 For a `safe` entry from the `worktrees` source, run this right before the delete, not at the start of the session. `whatfrees check` only knows Git checkouts and the agents' leftovers; the pnpm store is always `ask`.
 
 ```sh
-whatfrees check --json /home/you/.codex/worktrees/9f2c/app
+npx whatfrees check --json /home/you/.codex/worktrees/9f2c/app
 ```
 
 Go on only if the check exits with 0 and the JSON `verdict` is still `safe`. Skip the entry on any error or missing verdict. If it is now `orphan`, leave it for manual review even if the exit code is 0.
@@ -53,7 +53,7 @@ Don't add `--force`. Don't swap in another command.
 
 ### Confirm
 
-Run `whatfrees` again. `disk[].free` should have grown by about the `frees` you counted. Report both numbers.
+Run `npx whatfrees --json` again. `disk[].free` should have grown by about the `frees` you counted. Report both numbers.
 ::
 
 ## Rules
