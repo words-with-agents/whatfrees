@@ -8,9 +8,7 @@ icon: i-lucide-bot
 Give an agent this prompt.
 
 ```text
-Run npx whatfrees --json. Consider only safe entries for automatic cleanup. Leave orphan entries for a person to inspect and approve.
-For a safe worktrees entry, run npx whatfrees check --json <path> right before deletion. Use the entry's own command only if the check exits with 0 and still reports safe; otherwise skip it.
-Read https://whatfrees.loadsheet.dev/guide/agents first.
+Follow https://whatfrees.loadsheet.dev/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
 ## The loop
