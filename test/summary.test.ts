@@ -404,6 +404,25 @@ it("counts a folded place under the source of the entry that holds it, and leave
   expect(summary.nested).toBe(2);
 });
 
+it("keeps a source whose name is also a property of every object", () => {
+  const summary = summarize(
+    report([
+      entry("/a", 10 * MB, "safe", "exact", { source: "constructor" }),
+      entry("/b", 20 * MB, "safe", "exact", { source: "__proto__" }),
+    ]),
+  );
+  const freed = Object.entries(summary.sources).map(([source, groups]) => [
+    source,
+    groups.safe.atLeast,
+  ]);
+  expect(new Map(freed as [string, number][])).toEqual(
+    new Map([
+      ["constructor", 10 * MB],
+      ["__proto__", 20 * MB],
+    ]),
+  );
+});
+
 it("splits each verdict across sources so they add up to it, bounds and no-path entries included", () => {
   const summary = summarize(
     report([

@@ -116,7 +116,8 @@ function removesTree({ command, path, then }: Entry): boolean {
  */
 export function summarize(report: Report): Summary {
   const verdicts = emptyVerdicts();
-  const sources: Summary["sources"] = {};
+  // No prototype: a source named "constructor" is a key like any other.
+  const sources: Summary["sources"] = Object.create(null);
   const order = Object.keys(verdicts);
 
   const reasons: Summary["reasons"] = [];
