@@ -31,6 +31,7 @@ The walker threads run in a child process (`createWalkHost` in `src/measure/inde
 ## Easy to break
 
 - The public API is the four entries in `vite.config.ts` (`pack.entry`). A new subpath needs an entry there and an `exports` entry in `package.json`; `test/package.test.ts` packs the package and loads every export from the build.
+- `docs/STRUCTURE.md` lists every docs page with its kind, its word budget and what it holds. Read it before you add or move a page, and keep a fact on the one page that holds it.
 - The docs pages (`docs/content`) quote flags, defaults, verdicts and fields from `src/`. A change to one changes those pages, and `pnpm lint:words` checks their wording.
 - `doctor-baseline.json` records the strict Vite Doctor warnings that `src/` had when the docs site landed. `pnpm check:doctor` reports only findings absent from it, so fix a recorded one and regenerate the file with `--update-baseline`, never add to it.
 - `whatfrees check` knows git checkouts and the agents' leftovers only. A path outside them is `ask`, so a page must not tell an agent to check a cache or an image.

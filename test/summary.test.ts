@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import { shellCommand } from "../src/command.ts";
-import { summarize } from "../src/index.ts";
+import { summarize, type Reclaimable } from "../src/index.ts";
 import {
   REPORT_SCHEMA,
   type Entry,
@@ -372,4 +372,90 @@ it("has no ceiling when entries share hard-linked blocks", () => {
   expect(alone.verdicts.safe.atMost).toBe(10 * MB);
   const missing = summarize(report([shared("/w/a")], { partial: true }));
   expect(missing.verdicts.safe.atMost).toBeNull();
+});
+
+const sum = (groups: Reclaimable[]): Reclaimable => ({
+  entries: groups.reduce((total, group) => total + group.entries, 0),
+  atLeast: groups.reduce((total, group) => total + group.atLeast, 0),
+  atMost: groups.some((group) => group.atMost === null)
+    ? null
+    : groups.reduce((total, group) => total + group.atMost!, 0),
+  estimated: groups.reduce((total, group) => total + group.estimated, 0),
+});
+
+it("counts a folded place under the source of the entry that holds it, and leaves out a source with none", () => {
+  const summary = summarize(
+    report([
+      entry("/w/feature", 300 * MB, "safe", "exact", { source: "worktrees" }),
+      entry("/w/feature/dist", 200 * MB, "safe", "exact", { source: "build-output" }),
+      entry("/w/feature/node_modules", 100 * MB, "orphan", "exact", { source: "node-modules" }),
+      entry("/p/store", 50 * MB, "safe", "exact", { source: "pnpm-store" }),
+    ]),
+  );
+  expect(Object.keys(summary.sources).sort()).toEqual(["pnpm-store", "worktrees"]);
+  expect(summary.sources.worktrees?.orphan).toEqual({
+    entries: 1,
+    atLeast: 300 * MB,
+    atMost: 300 * MB,
+    estimated: 0,
+  });
+  expect(summary.sources.worktrees?.safe.entries).toBe(0);
+  expect(summary.sources["pnpm-store"]?.safe).toMatchObject({ entries: 1, atLeast: 50 * MB });
+  expect(summary.nested).toBe(2);
+});
+
+it("keeps a source whose name is also a property of every object", () => {
+  const summary = summarize(
+    report([
+      entry("/a", 10 * MB, "safe", "exact", { source: "constructor" }),
+      entry("/b", 20 * MB, "safe", "exact", { source: "__proto__" }),
+    ]),
+  );
+  const freed = Object.entries(summary.sources).map(([source, groups]) => [
+    source,
+    groups.safe.atLeast,
+  ]);
+  expect(new Map(freed as [string, number][])).toEqual(
+    new Map([
+      ["constructor", 10 * MB],
+      ["__proto__", 20 * MB],
+    ]),
+  );
+});
+
+it("splits each verdict across sources so they add up to it, bounds and no-path entries included", () => {
+  const summary = summarize(
+    report([
+      entry("/w/a", 100 * MB, "safe", "exact", { source: "worktrees" }),
+      entry("/w/a/dist", 40 * MB, "safe", "exact", { source: "build-output" }),
+      entry("/w/b/dist", 30 * MB, "safe", "upper-bound", { source: "build-output" }),
+      entry("/c/pip", 20 * MB, "safe", "estimate", { source: "dev-caches" }),
+      entry(undefined, 60 * MB, "ask", "exact", { source: "docker" }),
+      entry("/c/npm", 10 * MB, "ask", "lower-bound", { source: "dev-caches" }),
+    ]),
+  );
+  expect(summary.sources.docker?.ask).toEqual({
+    entries: 1,
+    atLeast: 60 * MB,
+    atMost: 60 * MB,
+    estimated: 0,
+  });
+  expect(summary.sources["build-output"]?.safe).toEqual({
+    entries: 1,
+    atLeast: 0,
+    atMost: 30 * MB,
+    estimated: 0,
+  });
+  // The estimate leaves dev-caches with no ceiling, so the verdict has none either.
+  expect(summary.sources["dev-caches"]?.safe.atMost).toBeNull();
+  expect(summary.verdicts.safe).toEqual({
+    entries: 3,
+    atLeast: 100 * MB,
+    atMost: null,
+    estimated: 20 * MB,
+  });
+  for (const verdict of Object.keys(summary.verdicts) as Verdict[])
+    expect(sum(Object.values(summary.sources).map((groups) => groups[verdict]))).toEqual(
+      summary.verdicts[verdict],
+    );
 });

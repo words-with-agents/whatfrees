@@ -1,75 +1,88 @@
 ---
-title: For agents
-description: The loop a coding agent follows to free disk space with whatfrees, and the rules that keep it from deleting work.
-navigation.order: 7
+title: Free space with an agent
+description: Give a coding agent the prompt, shipped skill, verdict rules and JSON loop to free space without deleting unsaved work.
+navigation.order: 4
+navigation.group: Tasks
 icon: i-lucide-bot
 ---
 
-Give an agent this prompt.
+Paste this prompt into a coding agent.
 
 ```text
-Run npx whatfrees --json. Follow https://whatfrees.wordswithagents.com/guide/agents to clean up only safe entries with their own commands. Immediately before deleting a worktree, run npx whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
+Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.wordswithagents.com/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
+
+The package also ships this loop as an Agent Skills file, `skills/whatfrees/SKILL.md`: copy it into your agent's skills folder.
 
 ## The loop
 
 ::steps
-### Scan
+### Install and scan
 
-```sh
-npx whatfrees --json
-```
+Install with `npm install --global whatfrees`, then run `df -h ~` and `whatfrees --json`. If a global install is not possible, use `npx whatfrees --json` and keep `npx` on every scan, check and worktree command. Never parse text output.
 
-Read `entries`. They are sorted by `bytes.frees`, biggest first. `disk[].free` is the free space before you start.
+Entries arrive biggest [`bytes.frees`](/guide/sizes) first. If [`partial`](/guide/speed) is `true`, retry once with the `whatfrees --budget <n>` hint in `next` (keeping `--json`), or pass `--exact`. Disclose remaining limits and `skipped` sources, since skipped sources are not empty and unreached places may be missing. Never pass `--all` to find more to delete.
 
-### Choose
+### Sort by verdict
 
-Only a `safe` entry can proceed without manual review:
+See [Verdicts](/guide/verdicts) for how each verdict and its `evidence` are decided.
 
-| Verdict | What to do |
+| Verdict | Action |
 | --- | --- |
-| `safe` | Go on to the next step |
-| `orphan` | Leave it for a person to inspect and approve. A worktree without Git metadata may still hold the only copy of a file |
-| `ask` | Show the person the `what`, the `evidence` and the size, and let them decide |
-| `unsaved` | Never delete. The work exists nowhere else |
-| `live` | Never delete. Something uses it |
-| `unchecked` | Never delete. whatfrees couldn't tell |
+| `safe` | Delete after step 3 |
+| `orphan` | Show `what`, `evidence`, `frees`; delete only with approval |
+| `ask` | Show `what`, `evidence`, `frees`; get approval for non-worktrees, leave `ask` worktrees to the user |
+| `unsaved`, `live`, `unchecked` | Never touch |
 
-### Check again
+### Re-check worktrees
 
-For a `safe` entry from the `worktrees` source, run this right before the delete, not at the start of the session. `whatfrees check` only knows Git checkouts and the agents' leftovers; the pnpm store is always `ask`.
+For each eligible `worktrees` entry, run `whatfrees check --json <path>` right before its command. This checks Git checkouts and agents' leftovers only, not caches or images.
 
 ```sh
-npx whatfrees check --json /home/you/.codex/worktrees/9f2c/app
+whatfrees check --json ~/.codex/worktrees/9f2c/app
 ```
 
-Go on only if the check exits with 0 and the JSON `verdict` is still `safe`. Skip the entry on any error or missing verdict. If it is now `orphan`, leave it for manual review even if the exit code is 0.
+```json [Output]
+{
+  "schema": "whatfrees/check@1",
+  "path": "/home/you/.codex/worktrees/9f2c/app",
+  "exists": true,
+  "verdict": "safe",
+  "deletable": true,
+  "evidence": [
+    "Clean, pushed and untouched for 9 days."
+  ]
+}
+```
+
+Continue only when exit code is `0` and `verdict` matches (`safe` automatically; `orphan` with approval). Skip on any error or missing verdict.
 
 ### Run the command
 
-Run the entry's `command` as it is. It is a quoted POSIX command built from a short list of known verbs, so a path with spaces or `$(...)` in it can't become a second command. If the entry has a `then`, run it after, for the bytes to come back.
+Run `entry.command` verbatim, then `entry.then` if present. Never add `--force` or swap commands. After scanning with `npx`, prefix a worktree command's `whatfrees check` with `npx` ([`whatfrees: command not found`](/reference/troubleshooting#whatfrees-command-not-found)).
 
-Don't add `--force`. Don't swap in another command.
+```sh
+whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+```
 
-### Confirm
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems /home/you/.codex/worktrees/9f2c/app is safe: deletable
 
-Run `npx whatfrees --json` again. `disk[].free` should have grown by about the `frees` you counted. Report both numbers.
+Clean, pushed and untouched for 9 days.
+```
+
+> [!WARNING]
+> Never run a command starting with `sudo` (like a swap resize or `/tmp` rule). Give it to the user, because it changes system state.
+
+### Report results
+
+Run `df -h ~` or `whatfrees --json` (`disk[].free`) and report free space before and after, deleted entries, and remaining `orphan` or `ask` items. If `next` suggests `whatfrees map <path>`, run it with `--json` and show its `rows` without deleting any.
 ::
-
-## Rules
-
-- whatfrees deletes nothing. The agent does, and the agent is responsible for the delete.
-- A worktree's `safe` means clean when `git status` last ran; `checkedAt` dates a check from an earlier run. A person or another agent may start work afterwards. Run `whatfrees check` right before deleting a worktree.
-- Don't pass `--all` to find more to delete. It adds entries that are in use or small, and `live` stays `live`.
-- When `partial` is `true`, sizes are lower bounds or missing, and places the budget didn't reach may be absent from `entries`. Run the first `next` command to get a longer budget, or pass `--exact`.
-- A source in `skipped` has no entries in this report. It doesn't mean the thing is empty.
-- Don't read the text report to parse it. Use `--json` and the fields in [the JSON report](/reference/report).
 
 ## In code
 
-The same loop in a script.
-
-```ts
+```ts [safe-commands.ts]
 import { check, scan } from "whatfrees";
 
 const report = await scan();
@@ -84,4 +97,15 @@ for (const entry of report.entries) {
 }
 ```
 
-whatfrees gives the command. Running it is up to you. See [the JavaScript API](/reference/api).
+<!-- prettier-ignore -->
+```text [Output]
+whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+npm cache clean --force --cache /home/you/.npm
+whatfrees check --require=safe /home/you/.codex/worktrees/a1d0/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/a1d0/app
+```
+
+## Next
+
+- [JSON report](/reference/report), `report@1` and `check@1` fields.
+- [Check a path](/guide/check), `--require` and edge cases.
+- [Find unexplained space](/guide/map), when `next` suggests `map`.
