@@ -5,7 +5,7 @@ navigation.order: 3
 icon: i-lucide-code
 ---
 
-whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS, with one runtime dependency (`readerly`). Nothing here deletes or modifies user files. Only the cache and temporary T3 Code snapshots are written.
+whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS, with one runtime dependency ([readerly](https://readerly.wordswithagents.com)). Nothing here deletes or modifies user files. Only the cache and temporary T3 Code snapshots are written.
 
 ```sh pm
 pnpm add whatfrees

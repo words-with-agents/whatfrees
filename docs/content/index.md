@@ -12,7 +12,7 @@ Inspect a Linux or macOS disk to see what deleting each item frees, whether it i
 
 #agents
 ```text
-Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.loadsheet.dev/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
+Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.wordswithagents.com/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
 #humans

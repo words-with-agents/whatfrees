@@ -1,6 +1,6 @@
 # whatfrees
 
-whatfrees gives a coding agent the context to decide what to delete to free disk space on a Linux or macOS machine: agent worktrees and their leftovers, package-manager caches with the bytes deleting really frees, Docker images, volumes and build cache, and other dev caches. It reads and prints; it deletes nothing. `docs/` is the docs site (whatfrees.loadsheet.dev), a separate Nuxt app on ViteHub Docs.
+whatfrees gives a coding agent the context to decide what to delete to free disk space on a Linux or macOS machine: agent worktrees and their leftovers, package-manager caches with the bytes deleting really frees, Docker images, volumes and build cache, and other dev caches. It reads and prints; it deletes nothing. `docs/` is the docs site (whatfrees.wordswithagents.com), a separate Nuxt app on ViteHub Docs.
 
 ## Entries
 

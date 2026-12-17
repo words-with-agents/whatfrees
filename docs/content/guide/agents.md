@@ -9,7 +9,7 @@ icon: i-lucide-bot
 Paste this prompt into a coding agent.
 
 ```text
-Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.loadsheet.dev/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
+Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.wordswithagents.com/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
 The package also ships this loop as an Agent Skills file, `skills/whatfrees/SKILL.md`: copy it into your agent's skills folder.

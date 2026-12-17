@@ -127,7 +127,7 @@ Largest outside every entry:
 | `--help`, `-h` | off | Print usage and exit `0` |
 | `--version` | off | Print version |
 
-[readerly](https://readerly.loadsheet.dev) formats output and adds flags such as `--format`, `--full`, `--max-chars`, `--color` and `--quiet`.
+[readerly](https://readerly.wordswithagents.com) formats output and adds flags such as `--format`, `--full`, `--max-chars`, `--color` and `--quiet`.
 
 `whatfrees --version` prints the version:
 
