@@ -1,150 +1,195 @@
 ---
 title: Sources
-description: Every place whatfrees looks for space, what it finds there, who it asks, and the verdict it gives.
-navigation.order: 5
+description: Look up all 32 built-in whatfrees sources, their paths, environment variables, default verdicts, exceptions and commands.
+navigation.order: 9
+navigation.group: Lookup
 icon: i-lucide-folder-search
 ---
 
-A source is one place that holds space. Each one has an id, the platforms it runs on, a cheap `detect` and an `entries` step. A source whose tool isn't on the machine reports nothing and raises no error.
+An absent tool reports nothing and raises no error. Run `whatfrees sources` to list all 32 sources. Pass `--only <ids>` (comma-separated or repeated) to filter, and `--root <dir>` for extra folders.
 
-`whatfrees sources` prints the sources your installed version has. Run `whatfrees --only pnpm-store --all` to list detected pnpm stores, or `whatfrees --only worktrees,pnpm-store,docker --all` to include entries from those three sources.
+```sh
+whatfrees sources
+```
 
-## Agent worktrees
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems
 
-The `worktrees` source looks in the folders where coding agents keep checkouts.
+worktrees  linux, darwin  Worktrees of T3 Code, Claude Code, Codex, Conductor, Cursor and --root, what agents leave next to them, and T3 Code's database.
+pnpm-store  linux, darwin  pnpm content-addressable stores: the files no project links to, which prune removes.
+docker  linux, darwin  Docker (also OrbStack and Docker Desktop): build cache, unused images, stopped containers, unused volumes.
+npm  linux, darwin  npm's cache of downloaded packages.
+yarn  linux, darwin  Yarn's cache of downloaded packages, classic and berry.
+bun  linux, darwin  bun's install cache.
+pip  linux, darwin  pip's cache of downloads and wheels.
+uv  linux, darwin  uv's cache of downloads and builds.
+cargo  linux, darwin  cargo's downloaded crates and git dependencies.
+go  linux, darwin  Go's module cache and build cache.
+gradle  linux, darwin  Gradle's dependency caches.
+maven  linux, darwin  Maven's local repository.
+homebrew  linux, darwin  Homebrew's downloaded bottles and casks.
+playwright  linux, darwin  Browsers Playwright downloaded.
+puppeteer  linux, darwin  Browsers Puppeteer downloaded.
+xcode-derived-data  darwin  Xcode's build products and indexes.
+xcode-simulators  darwin  iOS simulators whose runtime is gone.
+android-sdk  linux, darwin  Android SDK packages: platforms, build tools, NDKs and emulator images.
+android-avd  linux, darwin  Android virtual devices.
+jetbrains  linux, darwin  JetBrains IDE caches, one per IDE version.
+ollama  linux, darwin  Models Ollama pulled, sized from their manifests.
+lm-studio  linux, darwin  Models LM Studio downloaded.
+huggingface  linux, darwin  Models and datasets in the Hugging Face hub cache.
+build-output  linux, darwin  Build output in your projects: AOSP out/, kernel builds, Gradle, Cargo and CMake build folders, and the node_modules and Nuxt output of idle projects.
+ccache  linux, darwin  ccache's compiler cache.
+sccache  linux, darwin  sccache's local compiler cache.
+emscripten-cache  linux, darwin  Emscripten's cache of system libraries built for WebAssembly.
+tmp  linux, darwin  Folders and files in the temp folders that are yours and have sat untouched for 3 days, and on Linux, a rule that deletes what other users left in /tmp when none does.
+swap  linux  A swap file 4 GiB or more bigger than twice the swap in use, or half the RAM, on a machine that doesn't resume from swap.
+codex-sessions  linux, darwin  Codex's session transcripts from before last month: compressed in place when zstd is installed and some are still plain, deleted otherwise.
+fleetjobs-mirrors  linux, darwin  The copies of checkouts that fleetjobs keeps in ~/overflow/mirror on a host it runs jobs on.
+agent-versions  linux, darwin  Old installed versions of T3 Code, Codex, Claude Code and Corepack's package managers, next to the one in use.
+```
 
-| Agent | Folder |
-| --- | --- |
-| T3 Code | `~/.t3/worktrees` |
-| Codex | `$CODEX_HOME/worktrees`, else `~/.codex/worktrees` |
-| Conductor | `~/conductor/workspaces` |
-| Cursor | `~/.cursor/worktrees` |
-| Claude Code | `<project>/.claude/worktrees`, for each project in `~/.claude.json` and each repository found in the folders above |
-| Anything else | Each folder you pass with `--root` |
+Filter to one source with `--only`.
 
-Under each folder, a git checkout is judged with git. A folder that holds checkouts, such as `<bucket>/<repo>`, is listed by its children. Anything else is a leftover: a folder that isn't a checkout is `ask`, and a regular file in an agent's folder is `orphan` after 30 days without a change.
+```sh
+whatfrees --only worktrees
+```
 
-For a checkout under `~/.t3/worktrees`, whatfrees also reads T3 Code's thread database, in a separate process that never opens T3's files for writing. Without sidecar files, it reads the database file alone and doesn't need a writable cache. While T3 Code runs, SQLite would open the write-ahead log (WAL) for writing even on a read-only connection, so whatfrees reads a snapshot instead: a hard link to the database file in its cache folder, opened read-only, and a private copy of the WAL's current transactions. SQLite builds its own index from that copy. Whatfrees opens T3's `-wal` only to copy it and doesn't open its `-shm`. If the database or WAL changes during the read, whatfrees tries once more. The thread state stays unknown when neither attempt can verify the read, when the cache folder is on another filesystem than the database, or when a rollback journal exists. Whatfrees removes each snapshot folder after reading it and cleans up stale snapshots before making another one. The database must have the v2 thread table. During an upgrade, open threads awaiting import still count. Once imported, the v2 record takes precedence. An open thread makes the checkout `ask`. So does a database it can't read safely. A deleted or archived thread adds a line of evidence and changes nothing else, and a checkout no thread names is judged by git alone.
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems in 3 entries (0.6 s)
 
-When `~/.t3/userdata/statev2.sqlite` has an older sibling, `state.sqlite`, whatfrees reports the legacy database and any `-wal` or `-shm` sidecars as `unchecked`, with `ls -l` commands for inspection. A newer database does not prove that migration completed. Keep the files together and let T3 Code verify whether it can remove them.
+Free now: 108 MB (safe). Ask first: 72 MB. Unsaved work: 72 MB.
+/ has 104 GB free of 916 GB.
+whatfrees explains 252 MB of the 793 GB used on /; 793 GB it doesn't.
+Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
 
-## pnpm stores
+Free now: 96 MB in 1 entry
+96 MB safe Codex worktree of app on fix-queue. Clean, pushed and untouched for 9 days. run: whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 
-The `pnpm-store` source looks for versioned stores, such as `v10`. It checks environment variables, settings files and the usual store folders without starting pnpm.
+Ask first: 64 MB in 1 entry
+64 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so git can't tell what it holds. run: whatfrees check --require=orphan /home/you/.codex/worktrees/bb03/app && rm -rf -- /home/you/.codex/worktrees/bb03/app
 
-Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. Without `links/`, the size counts content files no project hard-links to. With a global virtual store (`links/`), it counts the whole store so the upper bound also covers pruned slots. Prune keeps slots still in use, and pnpm 12 also keeps files a registered project copied or cloned. The verdict is `ask`: run the command with the pnpm major that wrote the store (`v3` is pnpm 7 to 9, `v10` is pnpm 10, `v11` is pnpm 11 and 12).
+Unsaved work: 72 MB in 1 entry
+72 MB unsaved Codex worktree of app on wip. git status lists 2 changed or untracked: a.txt, big.bin. run: whatfrees check /home/you/.codex/worktrees/56bb/app
+
+To free 96 MB now, run:
+  whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+
+next: whatfrees --all   (7 entries hidden: in use or under the minimum)
+next: whatfrees map / --only worktrees   (no entry explains 793 GB used on /; map lists the largest folders no source owns)
+next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
+```
+
+Only absolute environment-variable paths apply. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on defaults (unless noted) and `ask` when an env var or config names the folder.
+
+## Worktrees and agent leftovers
+
+| Source | Paths & variables | Verdict & exceptions | Command |
+| --- | --- | --- | --- |
+| `worktrees` | `~/.t3/worktrees`; `$CODEX_HOME/worktrees` (`~/.codex/worktrees`); `~/conductor/workspaces`; `~/.cursor/worktrees`; `<project>/.claude/worktrees` (`$CLAUDE_CONFIG_DIR/.claude.json`, `~/.claude.json`, other agents' repos); `--root` | [Git rules](/guide/verdicts); grouping dirs list children; non-checkouts `ask`; agent-root files (not `--root`) `orphan` after 30d. T3 checkouts `ask` if thread open or `~/.t3/userdata/statev2.sqlite` unreadable (deleted/archived add evidence; legacy rows count until imported). `worktrees:t3-database` `ask`; legacy `state.sqlite`/`-wal`/`-shm` `unchecked` (keep together for T3 Code) | Guarded `git worktree remove` or `rm -rf`; `whatfrees check <p>`; `ls -l -- <p>` (legacy db) |
+| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active/update/newer in `service-state.json`); `~/.codex/packages/standalone/releases/<v>` (`current`); `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`); Corepack `COREPACK_HOME`/`XDG_CACHE_HOME`/`LOCALAPPDATA`/`~/.cache` `node/corepack/v1/<m>/<v>` (`lastKnownGood.json`) | `safe`; `live` if busy; `ask` if active version unknown | — |
+| `codex-sessions` | `$CODEX_HOME/sessions/<y>/<m>` (`~/.codex/sessions`), older than last month | `ask`; plain single-link `.jsonl` (no `.zst`) compresses in place (`upper-bound`, read by Codex/`loadsheet`) if `zstd` is on `PATH`; `rm -rf` ends sessions for good | `zstd -q --rm -- <p>`, else — |
+| `fleetjobs-mirrors` | `~/overflow/mirror` (first dir with a file); `.fleetjobs-mirror-used` or mtime; unreadable skipped | `live` if busy or used in 3d; `safe` with marker, `ask` without | — |
+
+## Package managers
+
+| Source | Paths & variables | Verdict & exceptions | Command |
+| --- | --- | --- | --- |
+| `pnpm-store` | `npm_config_store_dir`, `XDG_CONFIG_HOME` (`pnpm/rc`), `~/.npmrc`, `$PNPM_HOME/store`, `$XDG_DATA_HOME/pnpm/store`, `~/Library/pnpm/store` (macOS), `~/.local/share/pnpm/store` (Linux); `v<N>/files` | `ask` (matching major: `v3` 7–9, `v10` 10, `v11` 11–12). No `links/`: unlinked (`estimate`, 16/256). With `links/`: whole store (`upper-bound`); prune keeps active slots and pnpm 12 clones | `pnpm store prune --store-dir <store>` |
+| `npm` | `<root>/_cacache` (`npm_config_cache`, `NPM_CONFIG_CACHE`, `~/.npm`) | `safe` | `npm cache clean --force --cache <root>` |
+| `yarn` | `YARN_CACHE_FOLDER`, `$XDG_CACHE_HOME/yarn`, `~/Library/Caches/Yarn` (classic); `$YARN_GLOBAL_FOLDER/cache`, `~/.yarn/berry/cache` (berry) | `safe` (classic `ask` via env) | — |
+| `bun` | `BUN_INSTALL_CACHE_DIR`, `$BUN_INSTALL/install/cache`, `$XDG_CACHE_HOME/.bun/install/cache`, `~/.bun/install/cache` | `safe` (`ask` via `BUN_INSTALL_CACHE_DIR`) | — |
+| `pip` | `PIP_CACHE_DIR` (`http`, `http-v2`, `wheels`) or default `pip` cache | `safe` default; `ask` via env | — |
+| `uv` | `UV_CACHE_DIR`, default `uv` cache, `~/.cache/uv` | `safe` | `uv cache clean --cache-dir <path>` |
+| `cargo` | `CARGO_HOME`, `~/.cargo` | `safe` (`registry/src`, `git/checkouts`) with `cargo-cache` on `PATH`; else `ask` (`registry`, `git`) | — |
+| `go` | `GOENV` (`off` skips file), `<config>/go/env`, `GOPATH`, `GOMODCACHE`, `GOCACHE` | `safe` | `env GOMODCACHE=<p> go clean -modcache`; `env GOCACHE=<p> go clean -cache` |
+| `gradle` | `caches` under `GRADLE_USER_HOME`, `~/.gradle` | `safe` | — |
+| `maven` | `~/.m2/repository` | `ask` on default (local `mvn install`) | — |
+| `homebrew` | `downloads` under `HOMEBREW_CACHE` or default `Homebrew` | `safe` | — |
 
 ## Docker
 
-The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
+This source reads `DOCKER_CONFIG`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `BUILDX_BUILDER`, `BUILDX_CONFIG` and `XDG_RUNTIME_DIR`. It queries `/var/run/docker.sock`, `$XDG_RUNTIME_DIR/docker.sock`, `~/.docker/run/docker.sock`, `~/.docker/desktop/docker.sock` and `~/.orbstack/run/docker.sock` via `GET /system/df`, or `docker system df` for named contexts. Commands target the measured endpoint; rescan if a context changes. Remote daemons (`tcp://`, `ssh://`, `host:port`) skip as `remote`. Podman is skipped because querying can initialize its store. On macOS, pruning frees VM disk space first (`upper-bound` on build cache, containers and volumes).
 
-Image sizes are Docker's unique-byte estimates. Each `image rm` entry shows an upper bound on unique bytes freed: Docker may refuse removal or keep a parent image as a dangling image. The estimate omits shared layers, including ones a prune may free if it removes every image that shares them. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
-
-| Entry | Verdict | Command |
+| Entry | Verdict & exceptions | Command |
 | --- | --- | --- |
-| Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
-| Dangling images | `safe` | `docker image prune -f` |
-| Each image with a full ID and no reported containers based on it; the tag is a label | `ask`: check for container image mounts and confirm you can pull or rebuild it. Docker may refuse to remove an image with several tags | `docker image rm <id>` |
-| Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
-| Unused volumes | `ask` | `docker volume rm <name>` |
+| Idle build cache | `safe`; `ask`, `upper-bound`, no `-f` if Buildx may prune another builder | `docker <ep> builder prune -a -f` |
+| Dangling images | `safe` | `docker <ep> image prune -f` |
+| Unused images (full ID) | `ask`, `upper-bound` unique bytes (no shared layers; multi-tag may refuse) | `docker <ep> image rm <id>` |
+| Stopped containers | `ask` (writable layers may hold data) | `docker <ep> container prune` |
+| Unused volumes | `ask` (anonymous: first 12 chars) | `docker <ep> volume rm <name>` |
 
-A daemon on another machine, through `tcp://`, `ssh://`, a bare `host:port` or a context that points there, is skipped with reason `remote`: its bytes aren't on this disk.
+```sh
+DOCKER_HOST=tcp://10.0.0.2:2375 whatfrees --only docker --no-cache
+```
 
-## Caches and models
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems in 0 entries (0.2 s)
 
-Package-manager, dev-tool and model caches each have a source: npm, yarn, bun, pip, uv, cargo, go, gradle, maven, Homebrew, Playwright, Puppeteer, Xcode DerivedData and simulators, Android SDK packages and virtual devices, JetBrains, Ollama, LM Studio and Hugging Face. Paths come from each tool's environment variables and defaults. Go discovery reads its settings file without starting Go. Simulator discovery runs `xcrun simctl list` with a timeout.
+Free now: 0 B (safe). Ask first: 0 B. Unsaved work: 0 B.
+/ has 104 GB free of 916 GB.
+whatfrees explains 0 B of the 793 GB used on /; 793 GB it doesn't.
+skipped: docker (Docker runs on tcp://10.0.0.2:2375; its bytes aren't on this disk.)
+Nothing to free.
 
-Ollama rows show a local manifest inspection command, not a deletion command. Verify which store the server uses before removing a model by name.
+next: whatfrees map / --only docker   (no entry explains 793 GB used on /; map lists the largest folders no source owns)
+```
 
-A tool's own clean command is used when it can target the measured folder, such as `npm cache clean --force --cache <root>` or `uv cache clean --cache-dir <path>`. Otherwise the command is `rm -rf -- <path>`: `safe` on the tool's default folder, and `ask` when an environment variable names the folder, since it may hold files the tool never wrote. Data that exists nowhere else, such as a virtual device or a model you pulled, is `ask`.
+## Dev tools and local models
 
-## Build output in projects
-
-The `build-output` source looks inside your projects for what a build made and a build makes again. It never walks your home folder. It takes projects from their owners first: T3 Code's projects table, the projects in `~/.claude.json`, and the repositories behind Codex, Conductor and Cursor worktrees. Then it looks up to three levels into the folders people keep code in, such as `~/code`, `~/src`, `~/projects`, `~/dev`, `~/work`, `~/aosp`, `~/android`, `~/AndroidStudioProjects` and each `--root`, plus each git or `repo` checkout right in your home folder. It stops at each checkout it finds. T3 Code's projects table uses the same snapshot reader as its thread database, including committed changes in the write-ahead log. If it can't read the projects, whatfrees looks at T3 Code's worktrees instead.
-
-| Output | How it's found | Verdict | Command |
+| Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
-| AOSP `out/` | `out/soong` or `out/target` | `ask`: a rebuild takes hours | `rm -rf -- <out>` |
-| Kernel `O=` folder | `.config` and the `source` link make leaves | `ask` | `rm -rf -- <folder>` |
-| Kernel built in place | `Kconfig`, `.config` and `vmlinux` or a boot image | `ask`, `upper-bound`: the size counts the sources too | `make -C <tree> clean` |
-| Gradle | `.gradle/`, and `build/`, `.cxx/` and `.externalNativeBuild/` next to each build script | `safe` | `rm -rf -- <path>` |
-| Cargo | `target/` next to `Cargo.toml` | `safe` | `rm -rf -- <path>` |
-| CMake and Emscripten builds | A folder with `CMakeCache.txt` pointing to a source tree outside that folder | `safe` | `rm -rf -- <path>` |
-| Tagged caches | A folder with a `CACHEDIR.TAG` | `safe`; `ask` for a Python virtual environment | `rm -rf -- <path>` |
+| `playwright` | `PLAYWRIGHT_BROWSERS_PATH` or default `ms-playwright` | `safe` (`ask` via env) | — |
+| `puppeteer` | `PUPPETEER_CACHE_DIR` or `~/.cache/puppeteer` | `safe` (`ask` via env) | — |
+| `xcode-derived-data` | `~/Library/Developer/Xcode/DerivedData` (macOS) | `safe` | — |
+| `xcode-simulators` | `xcrun simctl list devices unavailable -j` (macOS) | `ask`; never cached | `xcrun simctl delete <udid>` |
+| `android-sdk` | `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, `~/Android/Sdk` | `ask` | `sdkmanager --uninstall <id> --sdk_root=<root>` |
+| `android-avd` | `ANDROID_AVD_HOME`, `$ANDROID_USER_HOME/avd`, `~/.android/avd` | `ask` | `env ANDROID_AVD_HOME=<r> avdmanager delete avd -n <n>`, or — |
+| `jetbrains` | Default `JetBrains` cache, per IDE version | `ask` on default (Local History) | — |
+| `ollama` | `OLLAMA_MODELS`, `~/.ollama/models`, `/usr/share/ollama/.ollama/models` (Linux) | `ask`, `upper-bound`; verify server store | `ls -l -- <manifest>` |
+| `lm-studio` | `<publisher>/<model>` in `~/.lmstudio/models`, `~/.cache/lm-studio/models` | `ask` | — |
+| `huggingface` | `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `$HF_HOME/hub`, `~/.cache/huggingface/hub` | `ask` | `hf cache rm -y <repo> --cache-dir <root>` if `hf` on `PATH`, else — |
 
-Output a build wrote to in the last 24 hours, or that a running process works inside, is `live`. If whatfrees can't finish checking the folder for recent writes, it reports `ask` rather than `safe`. Output of a project that isn't a git checkout is also `ask`, since whatfrees can't tell its sources are still there. JavaScript output such as `dist` or `.next` isn't reported: across 82 projects on one machine it came to 13 MB.
+## Build output and compiler caches
 
-### node_modules and Nuxt output
+The `build-output` source never walks `~`. Projects come from T3 Code's projects table (or worktrees), `~/.claude.json`, other agents' worktrees, and direct git/`.repo` checkouts in `~`. It also looks 3 levels into `--root` and common code folders, stopping at checkouts and skipping `node_modules`, `build`, `out`, `target`, `dist` and `vendor`. Busy or 24-hour-recent outputs are `live`; non-git projects and cut-off checks are `ask`. JS `dist`/`.next` are skipped.
 
-The same source reports `node_modules`, `.nuxt` and `.output` next to a `package.json`, in the projects it finds, up to two levels below each project's folder, and in each folder under `~/.t3/scratch`, up to three levels down. T3 Code gives each thread a scratch folder, with no checkout behind it.
+| Source | Paths & variables | Verdict & exceptions | Command |
+| --- | --- | --- | --- |
+| `build-output` | Code dirs (`code`, `src`, `projects`, `Projects`, `dev`, `work`, `workspace`, `repos`, `git`, `github`, `Developer`, `aosp`, `android`, `AndroidStudioProjects`, `kernel`, `linux`): AOSP `out/soong`\|`target`; Kernel `O=` (`.config`+`source`); Kernel in-tree (`Kconfig`+`.config`+image); Gradle `.gradle/`, `build/`, `.cxx/`, `.externalNativeBuild/`; Cargo `target/`; out-of-tree `CMakeCache.txt`; `CACHEDIR.TAG` | AOSP/Kernel `ask` (in-tree `upper-bound`); Gradle/Cargo/CMake/tagged `safe` (`pyvenv.cfg` `ask`) | —; in-tree kernel: `make -C <tree> clean` |
+| `build-output` (JS & scratch) | `node_modules`, `.nuxt`, `.output` (2 levels in projects, 3 in `~/.t3/scratch`); Cargo `target/`, `.cache`, `unitcache` in `~/.t3/scratch` | `live` if busy or changed in 7d; JS and untagged scratch caches `ask`; scratch Cargo and valid `CACHEDIR.TAG` `safe` | — |
+| `ccache` | `CCACHE_DIR`, `cache_dir` (`CCACHE_CONFIGPATH`, `~/.ccache/ccache.conf`, `<config>/ccache/ccache.conf`), `~/.ccache`, default `ccache` | `safe` default (`ask` env/config); `ask` + `upper-bound` if `ccache.conf` inside cache (skip if `$` in path) | —, or `env CCACHE_DIR=<p> ccache -C` |
+| `sccache` | `SCCACHE_DIR` or default `sccache` | `safe` (`ask` via env) | — |
+| `emscripten-cache` | `EM_CACHE`, `CACHE` in `~/.emscripten`, `$EMSDK` (`~/emsdk`), `~/.emscripten_cache` | `safe` default (`ask` env, `CACHE`, `EM_FROZEN_CACHE`/`FROZEN_CACHE`) | — |
 
-These are `ask` when idle, with `rm -rf -- <path>` for use after approval. The folder name and `package.json` do not prove the contents can be rebuilt or that nobody edited them by hand.
+## System temp and swap
 
-These are `live` when the project changed in the last 7 days, or when a process works in it. The project changed when its folder, or anything directly in it, has a newer modification time: a commit, a new lockfile, an install or a build. For a scratch folder, that includes the thread's own files. The size counts what deleting frees: bytes hard-linked from the pnpm store stay on disk, and the entry reports them as `shared`.
-
-### Cargo and tool caches in scratch folders
-
-In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. They are `live` before the thread has been idle for 7 days by the rule above. After that, Cargo output and folders with a valid `CACHEDIR.TAG` are `safe`, but a cache name alone is `ask`. The command is `rm -rf -- <path>`.
-
-### Compiler caches
-
-The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches: ccache through `CCACHE_DIR` or the `cache_dir` in its settings file, sccache through `SCCACHE_DIR`, and Emscripten through `EM_CACHE`, `~/.emscripten`, emsdk and `~/.emscripten_cache`. Each is `safe` with `rm -rf -- <path>` on its default folder. A cache named directly by an environment variable or settings file is `ask` because `rm -rf` removes everything in that folder. When ccache's settings live in its cache folder, the command is `env CCACHE_DIR=<path> ccache -C` instead, which keeps them along with its statistics and folders, so the entry is `ask` with an `upper-bound` size. whatfrees skips that entry if the path contains `$`, which ccache could expand to a different path. An Emscripten cache with `FROZEN_CACHE` on is `ask`: emcc can't build it again.
-
-## fleetjobs mirrors
-
-The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on a path there that holds a file, the rule fleetjobs itself uses. fleetjobs touches a `.fleetjobs-mirror-used` file in it on each job, and that file's modification time is the last use; a mirror without one dates from its folder's modification time. A folder it can't read is skipped.
-
-A mirror is `live` while a process works inside it or for 3 days after its last use. After that, a marked mirror is `safe` and one without a marker is `ask`, since a stray file can give a parent folder the same shape. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
-
-## Old agent versions
-
-The `agent-versions` source reports the versions that agents' updaters leave next to the one in use. Each version is its own entry, with `rm -rf -- <path>`.
-
-| Tool | Versions | Kept |
-| --- | --- | --- |
-| T3 Code | `~/.t3/runtime/versions/<version>` | `activeVersion` and the update's `fromVersion` and `targetVersion` in `~/.t3/runtime/service-state.json`, and any version newer than the active one |
-| Codex | `~/.codex/packages/standalone/releases/<version>` | the release `current` links to |
-| Claude Code | `~/.local/share/claude/versions/<version>` | the version `~/.local/bin/claude` links to |
-| Corepack | `<corepack-home>/v1/<manager>/<version>` | the versions in `lastKnownGood.json`, excluding their hash suffixes |
-
-Corepack uses `COREPACK_HOME` when set. Otherwise it looks under `node/corepack` in `XDG_CACHE_HOME`, `LOCALAPPDATA`, or `~/.cache`, in that order.
-
-An old version is `safe`, because its tool downloads it again when it needs it. A version a running process executes from, or works inside, is `live`. When a tool names no version in use, such as a Claude Code link that is gone, its versions are `ask`.
-
-## Old temp folders
-
-The `tmp` source looks at the top level of the temp folder: `TMPDIR` when it names one, else `/tmp` and `/var/tmp` on Linux. It reports folders and files that you own and that haven't changed for 3 days: neither the entry nor anything directly in it. A process working in the folder (its current directory) keeps it out. So do sockets, links, other users' files, and names programs keep while they run: `tmux-*`, `ssh-*`, `systemd-private-*`, `claude-*`, `snap-private-tmp` and the X11 and ICE socket folders.
-
-Each is `ask`, with `rm -rf -- <path>`: some tools keep state in the temp folder, and a change deeper in the folder isn't seen.
-
-Other users' files in `/tmp` aren't yours to delete one by one, so on Linux the `tmp` source offers a rule instead. It reads the systemd-tmpfiles rules in `/etc/tmpfiles.d`, `/run/tmpfiles.d`, `/usr/local/lib/tmpfiles.d` and `/usr/lib/tmpfiles.d`, where a file overrides one of the same name in a later folder. Of the lines that make `/tmp`, the one in the file whose name sorts first wins, and a line marked `!` runs only at boot. When that line deletes entries after 3 days or less, the source keeps quiet. Otherwise, when other users left entries in `/tmp` untouched for 3 days, one `ask` entry installs the rule `q /tmp 1777 root root 3d`, which ships with whatfrees, and runs it:
+| Source | Paths & rules | Verdict & exceptions | Command |
+| --- | --- | --- | --- |
+| `tmp` | Top level of `TMPDIR`, else `/tmp` and `/var/tmp` (Linux); owned, untouched 3d (skips busy dirs, links, sockets, `tmux-*`, `ssh-*`, `systemd-private-*`, `claude-*`, `snap-private-tmp`, `whatfrees*`, `.X11-unix`, `.ICE-unix`, `.font-unix`, `.XIM-unix`, `.Test-unix`). On Linux, adds `age-rule` (`q /tmp 1777 root root 3d`, `estimate` of direct single-link files) if no rule cleans `/tmp` in ≤ 3d and other users left 3d-old files | `ask` (daily timer applies rule after install) | —; rule: `sudo install -m 644 -- <pkg>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp` |
+| `swap` | Linux `/proc/swaps` files (not partitions) on ext4/XFS ≥ 4 GiB over `max(2× swap used, RAM/2)` rounded up to GiB; skips `resume=`; warns on EFI hibernation without `nohibernate`/`hibernate=no` | `ask`, `exact`; run when RAM has room | `sudo swapoff <p> && sudo rm -f -- <p> && sudo fallocate -l <n>G <p> && sudo chmod 600 <p> && sudo mkswap <p> && sudo swapon <p>` |
 
 ```sh
-sudo install -m 644 -- <package>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp
+whatfrees --only swap --no-cache
 ```
 
-The name starts with `00-` so the rule sorts before the `tmp.conf` most systems ship. The immediate cleanup is limited to `/tmp`. The size is an `estimate` based on old regular files directly under `/tmp`, after checking timestamps and leaving out potential exclusions. It omits directories and files with multiple hard links; locks and shared extents can reduce what it frees. The daily timer then applies the new rule, so check for programs that keep state in `/tmp` longer than three days.
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems in 1 entry (0.3 s)
 
-## Swap file
+Free now: 0 B (safe). Ask first: 4.0 GB. Unsaved work: 0 B.
+/ has 98 GB free of 916 GB.
+whatfrees explains 4.0 GB of the 799 GB used on /; 795 GB it doesn't.
+Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
 
-The `swap` source reads `/proc/swaps` on Linux and looks at each swap file, never a partition. A file is reported when it is at least 4 GiB bigger than what the machine needs: twice the swap in use, or half the RAM when that is more, rounded up to a whole GiB. It skips a machine with `resume=` on the kernel command line, which resumes from swap. Without `nohibernate` or `hibernate=no` there either, the evidence says that systemd can still hibernate to the file through EFI, which needs swap as big as the RAM. It leaves files on file systems other than ext4 or XFS alone, where `fallocate` may not make a file `swapon` takes.
+Ask first: 4.0 GB in 1 entry
+4.0 GB ask Oversized swap file. It takes 6.0 GiB; the machine has 4.0 GiB of RAM and 0.0 GiB of swap in use. Twice the swap in use, or half the RAM when that is more, rounded up, is 2 GiB. swapoff moves what is in swap back to RAM first, so run it when the RAM has room for it. The new file keeps the path, so /etc/fstab still names it. Nothing on the kernel command line turns hibernation off, and systemd can hibernate to a swap file through EFI without resume=. Hibernating needs swap as big as the RAM, so check that this machine never hibernates first. run: sudo swapoff /swapfile && sudo rm -f -- /swapfile && sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
 
-The entry is `ask`, its size is `exact`, the file's size minus the new one, and the command rebuilds the file at the same path:
-
-```sh
-sudo swapoff /swapfile && sudo rm -f -- /swapfile && sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+next: whatfrees map / --only swap   (no entry explains 795 GB used on /; map lists the largest folders no source owns)
+next: whatfrees check /swapfile   (re-checks a path right before you delete it)
 ```
 
-`swapoff` moves what is in swap back to RAM first, so run it when the RAM has room for it.
-
-## Codex sessions
-
-The `codex-sessions` source looks at month folders, `<year>/<month>`, under `$CODEX_HOME/sessions` (else `~/.codex/sessions`) that are older than last month. Each entry is `ask`.
-
-When zstd is installed and the month still holds plain `.jsonl` transcripts, each eligible regular transcript gets its own command: `zstd -q --rm -- <path>`. It compresses only that file in place, leaving neighboring files alone. Codex since June 2026 and loadsheet read the `.jsonl.zst` files, and `codex resume` decompresses one before it writes to it. The size counts the plain transcript whole, as an `upper-bound`.
-
-Otherwise the command is `rm -rf -- <path>`: Codex keeps the transcripts that `codex resume` reads, and deleting a month ends those sessions for good.
-
-## Write your own
-
-A source is a plain object built with `defineSource`. See [the JavaScript API](/reference/api#defining-a-source).
+To build your own source, see [`defineSource`](/reference/api#definesource).

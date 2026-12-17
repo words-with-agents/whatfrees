@@ -1,39 +1,32 @@
 ---
-title: Introduction to whatfrees
-description: whatfrees tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run.
+title: Introduction
+description: Learn what whatfrees reports on Linux and macOS disks, when to use it, and how to preview a scan without installing.
 navigation.order: 1
-navigation.title: Introduction
+navigation.group: Start
 icon: i-lucide-book-open
 ---
 
-An agent that has to free disk space has a bad choice. It can run `du`, guess which folders are safe, and delete. Or it can ask a person. whatfrees gives it the facts instead.
+whatfrees inspects a Linux or macOS disk. It reports what deleting each item frees, whether it is safe, and the command to run. It deletes nothing and never modifies your files.
 
-For each thing that holds space, whatfrees reports:
+A **source** is one place that holds reclaimable space, such as agent worktrees, pnpm stores, Docker, build output or dev caches. Each item found is an **entry** with three parts:
 
-- **What deleting it frees.** Not what `du` prints. A file that has a hard link outside the folder stays on disk, so it doesn't count.
-- **A verdict.** `safe`, `orphan`, `ask`, `unsaved`, `live` or `unchecked`, with the evidence behind it. See [Verdicts](/guide/verdicts).
-- **The command.** A POSIX shell command, quoted, built from a short list of known verbs.
+- **Bytes freed**, not `du` size: blocks kept by an outside hard link do not count.
+- **A safety status** with the facts behind it.
+- **A quoted POSIX shell command**, drawn from `ALLOWED_COMMANDS`.
 
-It runs on Linux and macOS. It reads and prints. It never deletes, moves or changes your files. The one file it writes is its own cache.
+Preview without installing.
 
 ```sh
-whatfrees --min 10MB
+npx whatfrees
 ```
 
-## Where it looks
+## When to use it
 
-A source is a place that holds space. The built-in sources look for agent worktrees and pnpm stores, using Git metadata or pnpm settings when available. See [Sources](/guide/sources) for details, or run `whatfrees sources` to list the sources your installed version supports.
+- Agent worktrees, caches, Docker data or build output filled your disk.
+- You want a coding agent to clean up from facts instead of guesses.
 
-## Pages
+Use something else on Windows, or if you want a tool that deletes files itself.
 
-| Page | What it answers |
-| --- | --- |
-| [Installation](/guide/installation) | How to install it and run it the first time |
-| [How it stays fast](/guide/speed) | Owners first, a walker with a deadline, hard links counted once |
-| [Verdicts](/guide/verdicts) | What each verdict means and which facts decide it |
-| [Sources](/guide/sources) | Every place whatfrees looks |
-| [whatfrees check](/guide/check) | The re-check to run right before a delete |
-| [For agents](/guide/agents) | The loop an agent follows |
-| [Command line](/reference/cli) | Every flag and exit code |
-| [JSON report](/reference/report) | `whatfrees/report@1`, field by field |
-| [JavaScript API](/reference/api) | `scan`, `check`, `measure` and `defineSource` |
+## Next
+
+- [Quick start](/guide/installation), install the command and remove one safe worktree.

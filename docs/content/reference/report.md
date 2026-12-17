@@ -1,81 +1,69 @@
 ---
 title: JSON report
-description: The whatfrees/report@1 document that whatfrees --json prints, field by field.
+description: Field reference for whatfrees/report@1, check@1, map@1, sources@1, failure documents and all six precision values.
 navigation.order: 2
 icon: i-lucide-braces
 ---
 
-`whatfrees --json` prints one JSON document. Its `schema` is `whatfrees/report@1`. The number changes only when a field changes meaning or goes away. New optional fields can appear without a new number, so ignore fields you don't know.
+Pass `--json` to get one JSON document with a versioned `schema` id (TypeScript types are in [`whatfrees/schema`](/reference/api#entries-and-exports)). The schema number changes only when a field changes meaning or disappears; ignore unknown optional fields. `--json` applies the same `--min` and `live` filters as text output (`--all` lifts both).
 
-The types are in `whatfrees/schema`. See [the JavaScript API](/reference/api#types).
+```sh
+npx whatfrees --json
+```
 
-## An example
-
-This report has two entries, cut to fit.
-
-```json
+```json [Output]
 {
   "schema": "whatfrees/report@1",
   "disk": [
     {
       "path": "/",
-      "free": 190215979008,
+      "free": 111815114752,
       "total": 983040749568
     }
   ],
   "unexplained": [
     {
       "path": "/",
-      "used": 790246346752,
-      "explained": 3328599654,
-      "bytes": 786917747098
+      "used": 851211096064,
+      "explained": 471121920,
+      "bytes": 850739974144
     }
   ],
   "totals": {
-    "safe": 21016576,
-    "orphan": 30019584,
-    "ask": 5005312,
-    "unsaved": 11534336
+    "safe": 138514432,
+    "orphan": 75554816,
+    "ask": 95432704,
+    "unsaved": 75563008
   },
   "skipped": [],
   "partial": false,
   "budget": {
     "ms": 5000,
-    "spent": 122
+    "spent": 499
   },
   "next": [
     {
       "command": "whatfrees --all",
-      "reason": "2 entries hidden: in use or under the minimum"
+      "reason": "10 entries hidden: in use or under the minimum"
+    },
+    {
+      "command": "whatfrees map /",
+      "reason": "no entry explains 792 GB used on /; map lists the largest folders no source owns"
+    },
+    {
+      "command": "whatfrees check /home/you/.codex/worktrees/9f2c/app",
+      "reason": "re-checks a path right before you delete it"
     }
   ],
   "entries": [
-    {
-      "id": "worktrees:/home/you/.codex/worktrees/bb03/app",
-      "source": "worktrees",
-      "what": "Codex worktree of a repository that is gone",
-      "path": "/home/you/.codex/worktrees/bb03/app",
-      "bytes": {
-        "frees": 30019584,
-        "apparent": 30019584,
-        "shared": 0,
-        "precision": "exact"
-      },
-      "verdict": "orphan",
-      "evidence": [
-        "Its repository no longer knows it: /home/you/app/.git/worktrees/app3 is gone, so git can't tell what it holds."
-      ],
-      "command": "rm -rf -- /home/you/.codex/worktrees/bb03/app",
-      "lastUsed": "2026-11-26T05:57:39.494Z"
-    },
     {
       "id": "worktrees:/home/you/.codex/worktrees/9f2c/app",
       "source": "worktrees",
       "what": "Codex worktree of app on fix-queue",
       "path": "/home/you/.codex/worktrees/9f2c/app",
       "bytes": {
-        "frees": 21016576,
-        "apparent": 21016576,
+        "frees": 100700160,
+        "apparent": 100700160,
         "shared": 0,
         "precision": "exact"
       },
@@ -83,127 +71,218 @@ This report has two entries, cut to fit.
       "evidence": [
         "Clean, pushed and untouched for 9 days."
       ],
-      "command": "git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app",
-      "lastUsed": "2026-11-26T05:57:39.494Z"
+      "command": "whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app",
+      "lastUsed": "2026-12-08T12:49:17.252Z"
+    },
+    {
+      "id": "worktrees:/home/you/.codex/worktrees/56bb/app",
+      "source": "worktrees",
+      "what": "Codex worktree of app on wip",
+      "path": "/home/you/.codex/worktrees/56bb/app",
+      "bytes": {
+        "frees": 75530240,
+        "apparent": 75530240,
+        "shared": 0,
+        "precision": "exact"
+      },
+      "verdict": "unsaved",
+      "evidence": [
+        "git status lists 2 changed or untracked: a.txt, big.bin."
+      ],
+      "command": "whatfrees check /home/you/.codex/worktrees/56bb/app",
+      "lastUsed": "2026-12-08T12:49:17.315Z"
+    },
+    {
+      "id": "worktrees:/home/you/.codex/worktrees/bb03/app",
+      "source": "worktrees",
+      "what": "Codex worktree of a repository that is gone",
+      "path": "/home/you/.codex/worktrees/bb03/app",
+      "bytes": {
+        "frees": 67145728,
+        "apparent": 67145728,
+        "shared": 0,
+        "precision": "exact"
+      },
+      "verdict": "orphan",
+      "evidence": [
+        "Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so git can't tell what it holds."
+      ],
+      "command": "whatfrees check --require=orphan /home/you/.codex/worktrees/bb03/app && rm -rf -- /home/you/.codex/worktrees/bb03/app",
+      "lastUsed": "2026-12-08T12:49:17.357Z"
+    },
+    {
+      "id": "tmp:/tmp/build-4f1a",
+      "source": "tmp",
+      "what": "Old temp folder",
+      "path": "/tmp/build-4f1a",
+      "bytes": {
+        "frees": 62918656,
+        "apparent": 62918656,
+        "shared": 0,
+        "precision": "exact"
+      },
+      "verdict": "ask",
+      "evidence": [
+        "Untouched for 10 days; no process works in it.",
+        "Some tools keep state in the temp folder, so look at it before you delete it."
+      ],
+      "command": "rm -rf -- /tmp/build-4f1a",
+      "lastUsed": "2026-12-07T12:49:19.579Z"
     }
   ]
 }
 ```
 
-## Report
+## `whatfrees/report@1`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schema` | `"whatfrees/report@1"` | The document's version |
-| `disk` | `Disk[]` | One item per file system among `/`, your home folder and each `--root` |
-| `unexplained` | `Unexplained[]` | One item per item of `disk`, in the same order: how much of its used space the entries explain |
-| `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` for the `safe`, `orphan`, `ask` and `unsaved` entries, before `--min` hides any entry. Dated `safe` entries are left out, as are Ollama models: their command only inspects a manifest. These can mix bounds and owner estimates, and entries can overlap: a project's `node_modules` is also part of the project's folder. Deleting everything can free less than the sum |
-| `skipped` | `Skipped[]` | Sources that have nothing in the report, and why |
-| `partial` | boolean | `true` when a source or a walk didn't finish, so some bytes are lower bounds or missing |
-| `budget` | `{ ms, spent }` | The budget in milliseconds, `null` with `--exact`, and the time spent |
-| `next` | `Next[]` | Commands worth running next |
-| `entries` | `Entry[]` | The things that can go, biggest `bytes.frees` first |
+| `schema` | `"whatfrees/report@1"` | Document schema version |
+| `disk` | `Disk[]` | One item per file system among `/`, `~` and each `--root`: `{ path, free, total }` (`free` is bytes an unprivileged process may write) |
+| `unexplained` | `Unexplained[]` | One item per `disk` in order: `{ path, used, explained, bytes, partial?, largest?, mappedAt? }` (`used` from `df`; `explained` sums `apparent` of placed non-Ollama entries once; `bytes` is `max(0, used - explained)`; `partial: true` on bind mounts, subvolumes, subtrees or nested mounts; `largest` and `mappedAt` appear for 24 hours after a whole-disk map) |
+| `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` before `--min`, excluding dated `safe`, `live`, `unchecked` and Ollama entries; may mix bounds and overlap |
+| `skipped` | `Skipped[]` | Sources with no entries: `{ source, reason, message? }`, where `reason` is `budget`, `error` or `remote` (`message` only with `error` or `remote`) |
+| `partial` | `boolean` | `true` when a source timed out or any size is `lower-bound` or `unmeasured` |
+| `budget` | `{ ms, spent }` | Time budget in milliseconds (`null` with `--exact`) and milliseconds spent |
+| `next` | `Next[]` | Follow-up commands: `{ command, reason }` |
+| `entries` | `Entry[]` | Entries sorted biggest `bytes.frees` first; hides fresh `live` (no `checkedAt`) and entries below `--min` unless `--all` is set |
 
-### Disk
-
-| Field | Meaning |
-| --- | --- |
-| `path` | The root where the file system is mounted |
-| `free` | Bytes an unprivileged process may still write |
-| `total` | Bytes the file system holds |
-
-### Unexplained
-
-| Field | Meaning |
-| --- | --- |
-| `path` | The disk's `path` |
-| `used` | Bytes in use on the file system, as `df` counts them |
-| `explained` | `bytes.apparent` of entries whose bytes live under their paths on this file system. Overlapping paths on the same file system count once. Entries without paths, such as Docker images, and Ollama entries whose bytes describe model blobs rather than their manifests do not count |
-| `bytes` | `used` minus `explained`, at least 0. When the top-level `report.partial` is `true`, sizes cut short can make this gap look larger |
-| `partial` | `true` when the disk is a bind mount, subvolume or subtree of its file system, or has that file system mounted again under it. `used` counts the whole file system, so `bytes` may include space outside this mount; `whatfrees` suggests no map and keeps none for it. Absent otherwise |
-| `largest` | `MapRow[]`: the five biggest rows of a `whatfrees map` of this disk where the space spreads out: no row under one holds over half of it, and none is under another. Only while that map is under a day old |
-| `mappedAt` | ISO 8601 time of that map |
-
-### Skipped
-
-| Field | Meaning |
-| --- | --- |
-| `source` | The source id |
-| `reason` | `budget` when the time ran out before it answered, `error` when it failed, `remote` when its data is on another machine |
-| `message` | Why it failed or was skipped. Only with `error` and `remote` |
-
-### Next
-
-| Field | Meaning |
-| --- | --- |
-| `command` | A command to run, such as `whatfrees --budget 10` |
-| `reason` | Why it helps |
-
-## Entry
+### `Entry`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `id` | string | `<source>:<path or name>`. Stable across runs |
-| `source` | string | The id of the source that found it |
-| `what` | string | What it is, in a few words |
-| `path` | string | The absolute path. Left out when the thing has none, as a Docker image |
-| `bytes` | `Bytes` | What deleting it frees. See below |
-| `verdict` | string | One of the [six verdicts](/guide/verdicts) |
-| `evidence` | string[] | The facts behind the verdict, one short sentence each |
-| `command` | string | A POSIX shell command, its arguments quoted. It may join several commands with `&&`, each one whatfrees prints on its own too, and may start with `sudo`. whatfrees never runs it |
-| `then` | string | A command to run after `command` for the bytes to come back. Optional |
-| `lastUsed` | string or `null` | An ISO 8601 time, or `null` when unknown |
-| `cached` | `true` | The size came from the size cache. Optional |
-| `checkedAt` | string | An ISO 8601 time. Set when the verdict comes from an earlier run's check: because the budget ran out, when a record that was `safe` comes out `ask`, or because a worktree's clean `git status` still holds, when `safe` means clean when `git status` last ran. The evidence dates it. Optional |
-
-The text report hides entries that are `live` without `checkedAt`, and entries that free less than `--min`. A dated `live` entry is not known to be in use now. The JSON report applies the same filter. Pass `--all` for both.
-
-## Bytes
-
-| Field | Meaning |
-| --- | --- |
-| `frees` | What deleting it frees: blocks that no hard link outside it keeps |
-| `apparent` | What it takes on disk, as `du` counts it. Always `frees + shared` |
-| `shared` | Hard-linked bytes that stay because a link outside it keeps them |
-| `precision` | How far to trust the numbers |
-| `measuredAt` | When a cached size was measured, as an ISO 8601 timestamp. Optional |
+| `id` | `string` | Stable `<source>:<key>` identifier |
+| `source` | `string` | Source id |
+| `what` | `string` | Short label |
+| `path` | `string?` | Absolute path; absent for pathless items such as Docker images |
+| `bytes` | `Bytes` | `{ frees, apparent, shared, precision, measuredAt? }` ([What deleting frees](/guide/sizes)) |
+| `verdict` | `Verdict` | One of the [six verdicts](/guide/verdicts) |
+| `evidence` | `string[]` | One short sentence per fact |
+| `command` | `string` | Quoted POSIX command; may chain with `&&` or start with `sudo` |
+| `then` | `string?` | Optional follow-up command to run after `command` |
+| `lastUsed` | `string \| null` | ISO 8601 timestamp or `null` |
+| `cached` | `true?` | Set when `bytes` came from the size cache |
+| `checkedAt` | `string?` | ISO 8601 time of an earlier check (dated record or reused clean `git status`) |
 
 ### Precision
 
-| Value | Meaning |
-| --- | --- |
-| `exact` | The whole tree was read |
-| `lower-bound` | The budget or an unreadable folder cut the walk short. The real number is at least this |
-| `upper-bound` | Part of it may be shared and wasn't checked. The real number is at most this |
-| `owner` | The tool that owns it reported the size, such as Docker |
-| `estimate` | A sample of the tree was read and scaled up, such as 16 of the pnpm store's 256 content folders. The evidence says how many. `--exact` reads all of it |
-| `unmeasured` | Nothing was read in time. All three numbers are `0` |
-
-The text report prints a lower bound as `≥4.2 GB`, an upper bound as `≤4.2 GB`, an estimate as `~4.2 GB`, and an unmeasured entry as `unmeasured`.
-
-## Other documents
-
-Three more commands print JSON of their own.
-
-| Command | `schema` | Shape |
+| Value | Text mark | Meaning |
 | --- | --- | --- |
-| `whatfrees check <path> --json` | `whatfrees/check@1` | See [whatfrees check](/guide/check#json) |
-| `whatfrees sources --json` | `whatfrees/sources@1` | `{ schema, sources: [{ id, platforms, description }] }` |
-| `whatfrees map [<path>] --json` | `whatfrees/map@1` | See below |
+| `exact` | none | Whole tree was read |
+| `lower-bound` | `≥` | Budget or an unreadable folder cut the walk short; real size is at least this |
+| `upper-bound` | `≤` | Part may be shared or stay on disk; real size is at most this |
+| `owner` | none | Owning tool reported the size, such as Docker |
+| `estimate` | `~` | Sampled and scaled (such as 16 of 256 pnpm buckets); `--exact` reads all of it |
+| `unmeasured` | `unmeasured` | Nothing was read in time; `frees`, `apparent` and `shared` are `0` |
 
-### whatfrees/map@1
+## `whatfrees/check@1`
 
-| Field | Meaning |
-| --- | --- |
-| `path` | The folder mapped. The walk stays on its file system |
-| `used` | Bytes in use on that file system |
-| `explained` | Bytes the entries on it take, as in `unexplained` |
-| `mapped` | Bytes the walk counted under `path` outside every entry |
-| `unreadable` | `{ bytes, folders, paths }`: what only root can read. `folders` counts the folders whose listing was refused and `paths` names the first ten, shallowest first. `bytes` is `used` minus `explained` and `mapped`, which also holds what the file system keeps for itself, or `null` when the walk covers only part of the file system's usage |
-| `rows` | `MapRow[]` in the order the text prints them |
-| `mappedAt` | ISO 8601 time of the walk |
-| `ms` | Milliseconds the walk took |
+```sh
+whatfrees check --json ~/.codex/worktrees/9f2c/app
+```
 
-A `MapRow` is `{ path, bytes, kind, depth }`: `kind` is `folder` or `file`, and `depth` is 0 for what sits right under `path`, 1 a level deeper, and so on. Each level lists its five biggest over `--min`, and the next level opens under the one that holds over half of its parent. A row is not an entry: it has no verdict or command.
+```json [Output]
+{
+  "schema": "whatfrees/check@1",
+  "path": "/home/you/.codex/worktrees/9f2c/app",
+  "exists": true,
+  "verdict": "safe",
+  "deletable": true,
+  "evidence": [
+    "Clean, pushed and untouched for 9 days."
+  ]
+}
+```
 
-A failure prints `{ schema, status, error }` in place of the document, with the exit code of the failure.
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | `"whatfrees/check@1"` | Document schema version |
+| `path` | `string` | Resolved absolute path |
+| `exists` | `boolean` | Whether anything exists at `path` |
+| `verdict` | `Verdict` | Fresh verdict |
+| `deletable` | `boolean` | `true` only when `exists` is `true` and `verdict` is `safe` or `orphan` |
+| `evidence` | `string[]` | Facts behind `verdict` |
+
+## `whatfrees/map@1`
+
+```sh
+whatfrees map ~ --json
+```
+
+```json [Output]
+{
+  "schema": "whatfrees/map@1",
+  "path": "/home/you",
+  "used": 851216855040,
+  "explained": 471126016,
+  "mapped": 86988800,
+  "unreadable": {
+    "bytes": null,
+    "folders": 0,
+    "paths": []
+  },
+  "rows": [
+    {
+      "path": "/home/you/scratch",
+      "bytes": 59271168,
+      "kind": "folder",
+      "depth": 0
+    },
+    {
+      "path": "/home/you/scratch/unpacked",
+      "bytes": 58728448,
+      "kind": "folder",
+      "depth": 1
+    },
+    {
+      "path": "/home/you/scratch/unpacked/data.bin",
+      "bytes": 58724352,
+      "kind": "file",
+      "depth": 2
+    }
+  ],
+  "mappedAt": "2026-12-17T12:50:00.440Z",
+  "ms": 113
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | `"whatfrees/map@1"` | Document schema version |
+| `path` | `string` | Folder mapped |
+| `used`, `explained`, `mapped` | `number` | File system bytes used, bytes in entries, and bytes walked outside entries |
+| `unreadable` | `{ bytes, folders, paths }` | Refused folders (`EACCES`/`EPERM`), first 10 shallowest `paths`, and `bytes` (`used - explained - mapped`, or `null` for partial walks) |
+| `rows` | `MapRow[]` | `{ path, bytes, kind, depth }` (`kind` is `folder` or `file`; `depth` starts at `0`), in print order |
+| `mappedAt`, `ms` | `string`, `number` | ISO 8601 walk time and duration in milliseconds |
+
+## `whatfrees/sources@1`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | `"whatfrees/sources@1"` | Document schema version |
+| `sources` | `Array<{ id, platforms, description }>` | Built-in sources with supported platforms (`"linux"`, `"darwin"`) |
+
+## Failure document
+
+A failed `--json` invocation prints `{ schema, status, error }` with the failure's exit code.
+
+```sh
+whatfrees --budget soon --json
+```
+
+```json [Output]
+{
+  "schema": "whatfrees/report@1",
+  "status": "failed",
+  "error": {
+    "fix": "Pass --budget 5.",
+    "message": "--budget soon is not a number of seconds."
+  }
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | `string` | Schema id of the invoked command |
+| `status` | `"failed"` | Indicates failure |
+| `error` | `{ message, fix? }` | Failure message and optional suggested fix |
