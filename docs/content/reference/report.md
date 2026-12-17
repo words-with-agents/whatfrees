@@ -139,9 +139,9 @@ npx whatfrees --json
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | Document schema version |
 | `disk` | `Disk[]` | One item per file system among `/`, `~` and each `--root`: `{ path, free, total }` (`free` is bytes an unprivileged process may write) |
-| `unexplained` | `Unexplained[]` | One item per `disk` in order: `{ path, used, explained, bytes, partial?, largest?, mappedAt? }` (`used` from `df`; `explained` sums `apparent` of placed non-Ollama entries once; `bytes` is `max(0, used - explained)`; `partial: true` on bind mounts, subvolumes, subtrees or nested mounts; `largest` and `mappedAt` appear for 24 hours after a whole-disk map) |
-| `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` before `--min`, excluding dated `safe`, `live`, `unchecked` and Ollama entries; may mix bounds and overlap |
-| `skipped` | `Skipped[]` | Sources with no entries: `{ source, reason, message? }`, where `reason` is `budget`, `error` or `remote` (`message` only with `error` or `remote`) |
+| `unexplained` | `Unexplained[]` | One item per `disk` in order: `{ path, used, explained, bytes, partial?, largest?, mappedAt? }` (`used` from `df`; `explained` sums `apparent` of non-Ollama entries with paths on this disk, counting overlaps once; `bytes` is `max(0, used - explained)`; `partial: true` on bind mounts, subvolumes, subtrees, or a file system mounted again under itself; `largest` and `mappedAt` appear for 24 hours after a whole-disk map) |
+| `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` before `--min`, excluding `safe` entries that carry `checkedAt`, `live`, `unchecked` and Ollama entries; may mix bounds and overlap |
+| `skipped` | `Skipped[]` | Sources that gave no answer: `{ source, reason, message? }`, where `reason` is `budget`, `error` or `remote` (`message` only with `error` or `remote`) |
 | `partial` | `boolean` | `true` when a source timed out or any size is `lower-bound` or `unmeasured` |
 | `budget` | `{ ms, spent }` | Time budget in milliseconds (`null` with `--exact`) and milliseconds spent |
 | `next` | `Next[]` | Follow-up commands: `{ command, reason }` |
@@ -155,7 +155,7 @@ npx whatfrees --json
 | `source` | `string` | Source id |
 | `what` | `string` | Short label |
 | `path` | `string?` | Absolute path; absent for pathless items such as Docker images |
-| `bytes` | `Bytes` | `{ frees, apparent, shared, precision, measuredAt? }` ([What deleting frees](/guide/sizes)) |
+| `bytes` | `Bytes` | `{ frees, apparent, shared, precision, measuredAt? }` ([What deleting frees](/guide/sizes)); `measuredAt` is the ISO 8601 time a cached size was measured |
 | `verdict` | `Verdict` | One of the [six verdicts](/guide/verdicts) |
 | `evidence` | `string[]` | One short sentence per fact |
 | `command` | `string` | Quoted POSIX command; may chain with `&&` or start with `sudo` |
@@ -256,6 +256,8 @@ whatfrees map ~ --json
 | `mappedAt`, `ms` | `string`, `number` | ISO 8601 walk time and duration in milliseconds |
 
 ## `whatfrees/sources@1`
+
+Printed by `whatfrees sources --json`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |

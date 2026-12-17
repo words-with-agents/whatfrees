@@ -12,7 +12,7 @@ Paste this prompt into a coding agent.
 Install whatfrees with npm install --global whatfrees and run whatfrees --json. Follow https://whatfrees.loadsheet.dev/guide/agents to delete only safe entries with their own commands. Right before deleting a worktree, run whatfrees check --json <path> and skip it unless the check exits with 0 and still reports safe.
 ```
 
-An Agent Skills file also ships at `skills/whatfrees/SKILL.md`.
+The package also ships this loop as an Agent Skills file, `skills/whatfrees/SKILL.md`: copy it into your agent's skills folder.
 
 ## The loop
 
@@ -21,9 +21,11 @@ An Agent Skills file also ships at `skills/whatfrees/SKILL.md`.
 
 Install with `npm install --global whatfrees`, then run `df -h ~` and `whatfrees --json`. If a global install is not possible, use `npx whatfrees --json` and keep `npx` on every scan, check and worktree command. Never parse text output.
 
-Entries arrive biggest `bytes.frees` first. If `partial` is `true`, retry once with the `whatfrees --budget <n>` hint in `next` (keeping `--json`), or pass `--exact`. Disclose remaining limits and `skipped` sources, since skipped sources are not empty and unreached places may be missing. Never pass `--all` to find more to delete.
+Entries arrive biggest [`bytes.frees`](/guide/sizes) first. If [`partial`](/guide/speed) is `true`, retry once with the `whatfrees --budget <n>` hint in `next` (keeping `--json`), or pass `--exact`. Disclose remaining limits and `skipped` sources, since skipped sources are not empty and unreached places may be missing. Never pass `--all` to find more to delete.
 
 ### Sort by verdict
+
+See [Verdicts](/guide/verdicts) for how each verdict and its `evidence` are decided.
 
 | Verdict | Action |
 | --- | --- |
@@ -37,7 +39,7 @@ Entries arrive biggest `bytes.frees` first. If `partial` is `true`, retry once w
 For each eligible `worktrees` entry, run `whatfrees check --json <path>` right before its command. This checks Git checkouts and agents' leftovers only, not caches or images.
 
 ```sh
-npx whatfrees check --json /home/you/.codex/worktrees/9f2c/app
+whatfrees check --json ~/.codex/worktrees/9f2c/app
 ```
 
 ```json [Output]
@@ -57,15 +59,15 @@ Continue only when exit code is `0` and `verdict` matches (`safe` automatically;
 
 ### Run the command
 
-Run `entry.command` verbatim, then `entry.then` if present. Never add `--force` or swap commands. After scanning with `npx`, prefix a worktree command's `whatfrees check` with `npx`.
+Run `entry.command` verbatim, then `entry.then` if present. Never add `--force` or swap commands. After scanning with `npx`, prefix a worktree command's `whatfrees check` with `npx` ([`whatfrees: command not found`](/reference/troubleshooting#whatfrees-command-not-found)).
 
 ```sh
-npx whatfrees check --require=safe /home/you/.codex/worktrees/a1d0/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/a1d0/app
+whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
 ```
 
 <!-- prettier-ignore -->
 ```text [Output]
-✔ no problems /home/you/.codex/worktrees/a1d0/app is safe: deletable
+✔ no problems /home/you/.codex/worktrees/9f2c/app is safe: deletable
 
 Clean, pushed and untouched for 9 days.
 ```

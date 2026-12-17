@@ -53,43 +53,33 @@ agent-versions  linux, darwin  Old installed versions of T3 Code, Codex, Claude 
 Filter to one source with `--only`.
 
 ```sh
-whatfrees --only worktrees
+whatfrees --only tmp --no-cache
 ```
 
 <!-- prettier-ignore -->
 ```text [Output]
-✔ no problems in 3 entries (0.6 s)
+✔ no problems in 1 entry (0.4 s)
 
-Free now: 108 MB (safe). Ask first: 72 MB. Unsaved work: 72 MB.
+Free now: 0 B (safe). Ask first: 60 MB. Unsaved work: 0 B.
 / has 104 GB free of 916 GB.
-whatfrees explains 252 MB of the 793 GB used on /; 793 GB it doesn't.
+whatfrees explains 60 MB of the 793 GB used on /; 793 GB it doesn't.
 Totals include entries under --min and can overlap (a project's node_modules is also part of its folder), so deleting everything can free less.
 
-Free now: 96 MB in 1 entry
-96 MB safe Codex worktree of app on fix-queue. Clean, pushed and untouched for 9 days. run: whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
+Ask first: 60 MB in 1 entry
+60 MB ask Old temp folder. Untouched for 10 days; no process works in it. Some tools keep state in the temp folder, so look at it before you delete it. run: rm -rf -- /tmp/build-4f1a
 
-Ask first: 64 MB in 1 entry
-64 MB orphan Codex worktree of a repository that is gone. Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so git can't tell what it holds. run: whatfrees check --require=orphan /home/you/.codex/worktrees/bb03/app && rm -rf -- /home/you/.codex/worktrees/bb03/app
-
-Unsaved work: 72 MB in 1 entry
-72 MB unsaved Codex worktree of app on wip. git status lists 2 changed or untracked: a.txt, big.bin. run: whatfrees check /home/you/.codex/worktrees/56bb/app
-
-To free 96 MB now, run:
-  whatfrees check --require=safe /home/you/.codex/worktrees/9f2c/app && git -C /home/you/app worktree remove /home/you/.codex/worktrees/9f2c/app
-
-next: whatfrees --all   (7 entries hidden: in use or under the minimum)
-next: whatfrees map / --only worktrees   (no entry explains 793 GB used on /; map lists the largest folders no source owns)
-next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
+next: whatfrees map / --only tmp   (no entry explains 793 GB used on /; map lists the largest folders no source owns)
+next: whatfrees check /tmp/build-4f1a   (re-checks a path right before you delete it)
 ```
 
-Only absolute environment-variable paths apply. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on defaults (unless noted) and `ask` when an env var or config names the folder.
+Cache sources, `codex-sessions` and `TMPDIR` accept absolute environment-variable paths only. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on default folders (unless noted) and `ask` when an env var or config names the removed directory directly.
 
 ## Worktrees and agent leftovers
 
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
-| `worktrees` | `~/.t3/worktrees`; `$CODEX_HOME/worktrees` (`~/.codex/worktrees`); `~/conductor/workspaces`; `~/.cursor/worktrees`; `<project>/.claude/worktrees` (`$CLAUDE_CONFIG_DIR/.claude.json`, `~/.claude.json`, other agents' repos); `--root` | [Git rules](/guide/verdicts); grouping dirs list children; non-checkouts `ask`; agent-root files (not `--root`) `orphan` after 30d. T3 checkouts `ask` if thread open or `~/.t3/userdata/statev2.sqlite` unreadable (deleted/archived add evidence; legacy rows count until imported). `worktrees:t3-database` `ask`; legacy `state.sqlite`/`-wal`/`-shm` `unchecked` (keep together for T3 Code) | Guarded `git worktree remove` or `rm -rf`; `whatfrees check <p>`; `ls -l -- <p>` (legacy db) |
-| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active/update/newer in `service-state.json`); `~/.codex/packages/standalone/releases/<v>` (`current`); `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`); Corepack `COREPACK_HOME`/`XDG_CACHE_HOME`/`LOCALAPPDATA`/`~/.cache` `node/corepack/v1/<m>/<v>` (`lastKnownGood.json`) | `safe`; `live` if busy; `ask` if active version unknown | — |
+| `worktrees` | `~/.t3/worktrees`; `$CODEX_HOME/worktrees` (`~/.codex/worktrees`); `~/conductor/workspaces`; `~/.cursor/worktrees`; `<project>/.claude/worktrees` (`$CLAUDE_CONFIG_DIR/.claude.json`, `~/.claude.json`, other agents' repos); `--root` | [Git rules](/guide/verdicts). A folder that is not a checkout is `ask`. A file left in an agent's folder is `orphan` after 30 days. A T3 Code checkout that would be `safe` or `orphan` is `ask` while its thread is open or T3 Code's database cannot be read. | Guarded `git worktree remove` or `rm -rf`, or `whatfrees check <path>` |
+| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active, update and newer in `service-state.json`), `~/.codex/packages/standalone/releases/<v>` (`current`), `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`), and Corepack's `<home>/v1/<manager>/<version>`, where `<home>` is `COREPACK_HOME`, else `node/corepack` under `XDG_CACHE_HOME`, `LOCALAPPDATA` or `~/.cache` (keeps `lastKnownGood.json`) | `safe`. `live` when a process runs from it or works in it. `ask` when the active version is unknown. | — |
 | `codex-sessions` | `$CODEX_HOME/sessions/<y>/<m>` (`~/.codex/sessions`), older than last month | `ask`; plain single-link `.jsonl` (no `.zst`) compresses in place (`upper-bound`, read by Codex/`loadsheet`) if `zstd` is on `PATH`; `rm -rf` ends sessions for good | `zstd -q --rm -- <p>`, else — |
 | `fleetjobs-mirrors` | `~/overflow/mirror` (first dir with a file); `.fleetjobs-mirror-used` or mtime; unreadable skipped | `live` if busy or used in 3d; `safe` with marker, `ask` without | — |
 
@@ -111,7 +101,7 @@ Only absolute environment-variable paths apply. Unless another command is listed
 
 ## Docker
 
-This source reads `DOCKER_CONFIG`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `BUILDX_BUILDER`, `BUILDX_CONFIG` and `XDG_RUNTIME_DIR`. It queries `/var/run/docker.sock`, `$XDG_RUNTIME_DIR/docker.sock`, `~/.docker/run/docker.sock`, `~/.docker/desktop/docker.sock` and `~/.orbstack/run/docker.sock` via `GET /system/df`, or `docker system df` for named contexts. Commands target the measured endpoint; rescan if a context changes. Remote daemons (`tcp://`, `ssh://`, `host:port`) skip as `remote`. Podman is skipped because querying can initialize its store. On macOS, pruning frees VM disk space first (`upper-bound` on build cache, containers and volumes).
+This source reads `DOCKER_CONFIG`, `DOCKER_HOST`, `DOCKER_CONTEXT`, `BUILDX_BUILDER`, `BUILDX_CONFIG` and `XDG_RUNTIME_DIR`. It queries `/var/run/docker.sock`, `$XDG_RUNTIME_DIR/docker.sock`, `~/.docker/run/docker.sock`, `~/.docker/desktop/docker.sock` and `~/.orbstack/run/docker.sock` via `GET /system/df`, or `docker system df` for named contexts. Commands target the measured endpoint; rescan if a context changes. Remote daemons (`tcp://`, `ssh://`, `host:port`) skip as `remote`. Podman is not read because querying can initialize its store. On macOS, pruning frees VM disk space first (`upper-bound` on build cache, containers and volumes).
 
 | Entry | Verdict & exceptions | Command |
 | --- | --- | --- |
@@ -159,18 +149,18 @@ The `build-output` source never walks `~`. Projects come from T3 Code's projects
 
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
-| `build-output` | Code dirs (`code`, `src`, `projects`, `Projects`, `dev`, `work`, `workspace`, `repos`, `git`, `github`, `Developer`, `aosp`, `android`, `AndroidStudioProjects`, `kernel`, `linux`): AOSP `out/soong`\|`target`; Kernel `O=` (`.config`+`source`); Kernel in-tree (`Kconfig`+`.config`+image); Gradle `.gradle/`, `build/`, `.cxx/`, `.externalNativeBuild/`; Cargo `target/`; out-of-tree `CMakeCache.txt`; `CACHEDIR.TAG` | AOSP/Kernel `ask` (in-tree `upper-bound`); Gradle/Cargo/CMake/tagged `safe` (`pyvenv.cfg` `ask`) | —; in-tree kernel: `make -C <tree> clean` |
-| `build-output` (JS & scratch) | `node_modules`, `.nuxt`, `.output` (2 levels in projects, 3 in `~/.t3/scratch`); Cargo `target/`, `.cache`, `unitcache` in `~/.t3/scratch` | `live` if busy or changed in 7d; JS and untagged scratch caches `ask`; scratch Cargo and valid `CACHEDIR.TAG` `safe` | — |
+| `build-output` | In `code`, `src`, `projects`, `Projects`, `dev`, `work`, `workspace`, `repos`, `git`, `github`, `Developer`, `aosp`, `android`, `AndroidStudioProjects`, `kernel` or `linux`: AOSP `out/` (`soong` or `target`), kernel `O=` (`.config` and `source`) and in-tree builds (`Kconfig`, `.config` and a kernel image), Gradle `.gradle/`, `build/`, `.cxx/` and `.externalNativeBuild/`, Cargo `target/`, out-of-tree CMake (`CMakeCache.txt`), and `CACHEDIR.TAG` folders | AOSP and kernel builds are `ask` (in-tree kernel is `upper-bound`). Gradle, Cargo, CMake and `CACHEDIR.TAG` folders are `safe`, except Python virtual environments (`pyvenv.cfg`), which are `ask`. | —, or `make -C <tree> clean` for an in-tree kernel |
+| `build-output` (JS and scratch) | `node_modules`, `.nuxt` and `.output` (up to 2 levels in projects, 3 in `~/.t3/scratch`), plus Cargo `target/`, `.cache` and `unitcache` in `~/.t3/scratch` | `live` when busy or changed in the last 7 days. JS folders and untagged scratch caches are `ask`. Scratch Cargo and `CACHEDIR.TAG` caches are `safe`. | — |
 | `ccache` | `CCACHE_DIR`, `cache_dir` (`CCACHE_CONFIGPATH`, `~/.ccache/ccache.conf`, `<config>/ccache/ccache.conf`), `~/.ccache`, default `ccache` | `safe` default (`ask` env/config); `ask` + `upper-bound` if `ccache.conf` inside cache (skip if `$` in path) | —, or `env CCACHE_DIR=<p> ccache -C` |
 | `sccache` | `SCCACHE_DIR` or default `sccache` | `safe` (`ask` via env) | — |
-| `emscripten-cache` | `EM_CACHE`, `CACHE` in `~/.emscripten`, `$EMSDK` (`~/emsdk`), `~/.emscripten_cache` | `safe` default (`ask` env, `CACHE`, `EM_FROZEN_CACHE`/`FROZEN_CACHE`) | — |
+| `emscripten-cache` | `EM_CACHE`, `CACHE` in `~/.emscripten`, `$EMSDK/upstream/emscripten/cache` (`~/emsdk`), `~/.emscripten_cache` | `safe` default (`ask` via `EM_CACHE`, `CACHE`, or `EM_FROZEN_CACHE`/`FROZEN_CACHE`) | — |
 
 ## System temp and swap
 
 | Source | Paths & rules | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
-| `tmp` | Top level of `TMPDIR`, else `/tmp` and `/var/tmp` (Linux); owned, untouched 3d (skips busy dirs, links, sockets, `tmux-*`, `ssh-*`, `systemd-private-*`, `claude-*`, `snap-private-tmp`, `whatfrees*`, `.X11-unix`, `.ICE-unix`, `.font-unix`, `.XIM-unix`, `.Test-unix`). On Linux, adds `age-rule` (`q /tmp 1777 root root 3d`, `estimate` of direct single-link files) if no rule cleans `/tmp` in ≤ 3d and other users left 3d-old files | `ask` (daily timer applies rule after install) | —; rule: `sudo install -m 644 -- <pkg>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp` |
-| `swap` | Linux `/proc/swaps` files (not partitions) on ext4/XFS ≥ 4 GiB over `max(2× swap used, RAM/2)` rounded up to GiB; skips `resume=`; warns on EFI hibernation without `nohibernate`/`hibernate=no` | `ask`, `exact`; run when RAM has room | `sudo swapoff <p> && sudo rm -f -- <p> && sudo fallocate -l <n>G <p> && sudo chmod 600 <p> && sudo mkswap <p> && sudo swapon <p>` |
+| `tmp` | Top level of `TMPDIR`, else `/tmp` and `/var/tmp` on Linux, owned by you and untouched for 3 days (skips folders a process works in, links, sockets and the system's own folders, such as `tmux-*`, `ssh-*` and `systemd-private-*`). On Linux, adds `age-rule` (`q /tmp 1777 root root 3d`, `estimate` of direct single-link files) when no rule cleans `/tmp` in ≤ 3 days and other users left 3-day-old files | `ask` (daily timer applies rule after install) | —; rule: `sudo install -m 644 -- <pkg>/tmpfiles/whatfrees-tmp.conf /etc/tmpfiles.d/00-whatfrees-tmp.conf && sudo systemd-tmpfiles --clean --prefix=/tmp` |
+| `swap` | Linux swap files in `/proc/swaps` (not partitions) on ext4 or XFS at least 4 GiB over `max(2× swap used, RAM/2)` rounded up to GiB. Skips `resume=`, and warns on EFI hibernation without `nohibernate` or `hibernate=no`. | `ask`, `exact`. Run when RAM has room for active swap. | `sudo` rebuild chain (`swapoff` through `swapon`, shown below) |
 
 ```sh
 whatfrees --only swap --no-cache

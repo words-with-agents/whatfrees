@@ -6,7 +6,7 @@ navigation.group: Concepts
 icon: i-lucide-shield-check
 ---
 
-Every entry carries a **verdict**—whether deleting it is safe—and **evidence**, one short sentence per fact behind it.
+Every entry carries a **verdict**, which says whether deleting it is safe, and **evidence**, one short sentence per fact behind it.
 
 | Verdict | Meaning | Who may delete |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Every entry carries a **verdict**—whether deleting it is safe—and **evidence
 | `live` | Something uses it now | Nobody while in use |
 | `unchecked` | whatfrees could not tell | Nobody until checked |
 
-Totals count fresh `safe` bytes as `Free now`, `ask` plus `orphan` as `Ask first`, and `unsaved` as `Unsaved work`. Dated `safe` entries print under `Recheck first` without a total. `live` and `unchecked` never enter totals.
+Totals count fresh `safe` bytes as `Free now`, `ask` plus `orphan` as `Ask first`, and `unsaved` as `Unsaved work`. A `safe` entry whose clean `git status` was reused from an earlier run prints under `Recheck first` without a total. `live` and `unchecked` never enter totals.
 
 ## What decides each verdict
 
@@ -47,7 +47,7 @@ Its HEAD a3a659c is on no remote branch; if it was squash-merged, its pull reque
 
 ### `orphan`
 
-An `orphan` is not backed up. A worktree whose `.git` file points to a missing gitdir is `orphan` because git cannot inspect it. Regular files in an agent's worktree folder untouched for 30 days are also `orphan`, never under `--root`.
+An `orphan` cannot be verified as backed up. A worktree whose `.git` file points to a missing gitdir is `orphan` because git cannot inspect it. Regular files in an agent's worktree folder untouched for 30 days are also `orphan`, never under `--root`.
 
 ```sh
 whatfrees check ~/.codex/worktrees/bb03/app
@@ -62,7 +62,7 @@ Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so
 
 ### `ask`
 
-A checkout is `ask` when `git status` lists ignored files, git locked it, or a standalone clone has linked worktrees elsewhere or uninspected submodules. Non-checkout folders in agent roots and pnpm stores are `ask`. T3 Code worktrees become `ask` when their thread is open or the database is unreadable; checkouts without a thread follow git alone.
+A checkout is `ask` when `git status` lists ignored files, git locked it, or a standalone clone has linked worktrees elsewhere or uninspected submodules. Non-checkout folders in agent roots and pnpm stores are `ask`. A T3 Code checkout that would be `safe` or `orphan` becomes `ask` when its thread is open or the database is unreadable. Checkouts without a thread follow git alone.
 
 ```sh
 whatfrees check ~/.codex/worktrees/repro-notes
@@ -82,7 +82,9 @@ Nothing above applies for `safe`. A reused clean `git status` carries `checkedAt
 
 ## Guarded commands
 
-Each entry carries one `command`. For a `safe` or `orphan` worktrees entry, whatfrees prints a **guarded command**: `whatfrees check --require=<verdict> <path> &&` ahead of the delete. Linked `safe` worktrees run `git worktree remove` without `--force`, so git refuses new changes too. Standalone `safe` clones and `orphan` entries run `rm -rf -- <path>`. Other worktree verdicts print `whatfrees check <path>`.
+Each entry carries one `command`. For a `safe` or `orphan` worktrees entry, whatfrees prints a **guarded command**: `whatfrees check --require=<verdict> <path> &&` ahead of the delete. Linked `safe` worktrees run `git worktree remove` without `--force`, so git refuses new changes too. Standalone `safe` clones and `orphan` entries run `rm -rf -- <path>`. Other checkout and leftover verdicts print `whatfrees check <path>`.
+
+The guard refuses every other verdict and the delete never runs. Here the worktree changed after the report, so `rm` is skipped:
 
 ```sh
 whatfrees check --require=orphan /home/you/.codex/worktrees/56bb/app && rm -rf -- /home/you/.codex/worktrees/56bb/app

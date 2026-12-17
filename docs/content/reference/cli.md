@@ -74,15 +74,7 @@ next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path ri
 
 ### `whatfrees sources`
 
-Lists every built-in source as `<id>  <platforms>  <description>`, or `No sources are built in yet.` when empty. See [Sources](/guide/sources).
-
-```sh
-whatfrees --version
-```
-
-```text [Output]
-0.1.0
-```
+Lists every built-in source as `<id>  <platforms>  <description>`. [Sources](/guide/sources) shows the output.
 
 ### `whatfrees check`
 
@@ -133,9 +125,19 @@ Largest outside every entry:
 | `--require=<verdict>` | none | With `check` only: exit `0` only for `safe` or `orphan` |
 | `--json` | off | Print the JSON document ([JSON report](/reference/report)) |
 | `--help`, `-h` | off | Print usage and exit `0` |
-| `--version` | off | Print version; answers before loading the CLI when passed alone |
+| `--version` | off | Print version |
 
-[readerly](https://readerly.loadsheet.dev) formats output and adds `--format`, `--full`, `--max-chars` and `--color`.
+[readerly](https://readerly.loadsheet.dev) formats output and adds flags such as `--format`, `--full`, `--max-chars`, `--color` and `--quiet`.
+
+`whatfrees --version` prints the version:
+
+```sh
+whatfrees --version
+```
+
+```text [Output]
+0.1.0
+```
 
 ## Text report lines
 

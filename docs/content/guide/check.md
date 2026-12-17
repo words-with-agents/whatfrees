@@ -7,7 +7,7 @@ navigation.group: Tasks
 icon: i-lucide-badge-check
 ---
 
-A report is a snapshot, and a worktree can change right afterwards. `whatfrees check <path>` re-runs process, file-time, `git status`, unpushed-commit and stash checks for one path, without reading the cache or sizing files.
+A report is a snapshot, and a worktree can change right afterwards. `whatfrees check <path>` re-runs process, file-time, `git status`, unpushed-commit and stash checks for one path, without reading the [cache](/guide/speed) or sizing files.
 
 ## Before you start
 
@@ -69,14 +69,14 @@ Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so
 
 ## What check does not know
 
-`check` knows Git checkouts and agents' leftovers only, not caches, Docker or pnpm stores.
+`check` knows Git checkouts and agents' leftovers only, not caches, Docker or pnpm stores. A missing path is `unchecked`:
 
 ```sh
-whatfrees check ~/.codex/worktrees/9f2c/app
+whatfrees check ~/.codex/worktrees/none/app
 ```
 
 ```text [Output]
-✖ no problems /home/you/.codex/worktrees/9f2c/app is unchecked: don't delete it
+✖ no problems /home/you/.codex/worktrees/none/app is unchecked: don't delete it
 
 The path doesn't exist.
 ```

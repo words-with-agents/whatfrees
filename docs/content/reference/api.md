@@ -5,7 +5,7 @@ navigation.order: 3
 icon: i-lucide-code
 ---
 
-whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS, with one runtime dependency (`readerly`). Nothing here deletes or modifies user files; `scan` writes only its cache and temporary T3 Code snapshots.
+whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS, with one runtime dependency (`readerly`). Nothing here deletes or modifies user files. Only the cache and temporary T3 Code snapshots are written.
 
 ```sh pm
 pnpm add whatfrees
@@ -22,22 +22,9 @@ The package exports four entries plus `./package.json`.
 | `whatfrees/sources` | `sources`, `defineSource`, `runSources`, `SkipSource`, `quote`, `isAllowed`, `ALLOWED_COMMANDS` | `Argv`, `Found`, `Platform`, `Recorded`, `Records`, `Source`, `SourceContext`, `RunOptions`, `RunResult` |
 | `whatfrees/schema` | `REPORT_SCHEMA`, `CHECK_SCHEMA`, `MAP_SCHEMA` | `Report`, `Entry`, `Bytes`, `Disk`, `Unexplained`, `MapRow`, `MapReport`, `Skipped`, `Next`, `CheckResult`, `Verdict`, `Precision` |
 
-```ts [schema.ts]
-const value = { ...(await import("whatfrees/schema")) };
-console.log(JSON.stringify(value, null, 2));
-```
-
-```json [Output]
-{
-  "CHECK_SCHEMA": "whatfrees/check@1",
-  "MAP_SCHEMA": "whatfrees/map@1",
-  "REPORT_SCHEMA": "whatfrees/report@1"
-}
-```
-
 ## `scan`
 
-Runs sources and returns a `Promise<Report>` ([JSON report](/reference/report)). Rejects on Windows (`whatfrees runs on Linux and macOS, not <platform>.`) and throws `No source named <ids>.` for unknown `only` ids.
+Runs sources and returns a `Promise<Report>` ([JSON report](/reference/report)). Rejects on any other platform (`whatfrees runs on Linux and macOS, not <platform>.`) and throws `No source named <ids>.` for unknown `only` ids.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -71,68 +58,19 @@ Reduces a `Report` to a `Summary` of counts and provable bounds without paths, i
 | `verdicts` | Per verdict: `{ entries, atLeast, atMost, estimated }`. `atLeast` sums `exact`, `owner`, `lower-bound`; `atMost` adds `upper-bound` and is `null` if estimates, lower bounds, unmeasured items or shared blocks (with other entries or incomplete report) leave no ceiling |
 | `nested`, `demoted`, `unplaced` | Counts of folded, demoted and pathless entries |
 | `disks`, `complete`, `reasons` | `{ free, total, unexplained, partial? }[]` without paths; `complete` is `false` when `reasons` holds `partial`, `skipped`, `hidden` (`next` has `whatfrees --all`) or `mount` |
-| Folding | Whole-tree removals (`rm -rf`, `git worktree remove`, guarded or bare) absorb inner entries with the strictest inner verdict; narrower commands (`make clean`) keep them separate and drop the outer lower bound. Same-path entries fold; paths compare as written. Dated `safe` counts as `ask`; inspection-only entries (`ls -l`, `whatfrees check`, Ollama) add no bytes unless `then` cleans up (verdicts still propagate); hidden entries demote placed `safe` to `ask` and drop non-`live` lower bounds |
+| Folding | Whole-tree removals (`rm -rf`, `git worktree remove`, guarded or bare) absorb inner entries with the strictest inner verdict; narrower commands (`make clean`) keep them separate and drop the outer lower bound. Same-path entries fold, and paths compare as written. |
+| Dated and inspection | A `safe` entry that carries `checkedAt` counts as `ask`. Inspection-only entries (`ls -l`, `whatfrees check`, Ollama) add no bytes unless `then` cleans up, though verdicts still propagate. |
+| Hidden entries | Hidden entries demote placed `safe` to `ask` and drop placed non-`live` lower bounds. |
 
 ```ts [summarize.ts]
 import { scan, summarize } from "whatfrees";
 
-const value = summarize(await scan({ all: true }));
-console.log(JSON.stringify(value, null, 2));
+const summary = summarize(await scan({ all: true }));
+console.log(summary.verdicts.safe, summary.complete);
 ```
 
-```json [Output]
-{
-  "verdicts": {
-    "safe": {
-      "entries": 3,
-      "atLeast": 138514432,
-      "atMost": 138514432,
-      "estimated": 0
-    },
-    "orphan": {
-      "entries": 3,
-      "atLeast": 75554816,
-      "atMost": 75554816,
-      "estimated": 0
-    },
-    "ask": {
-      "entries": 2,
-      "atLeast": 62922752,
-      "atMost": null,
-      "estimated": 32505856
-    },
-    "unchecked": {
-      "entries": 0,
-      "atLeast": 0,
-      "atMost": 0,
-      "estimated": 0
-    },
-    "unsaved": {
-      "entries": 0,
-      "atLeast": 0,
-      "atMost": 0,
-      "estimated": 0
-    },
-    "live": {
-      "entries": 1,
-      "atLeast": 83902464,
-      "atMost": 83902464,
-      "estimated": 0
-    }
-  },
-  "nested": 0,
-  "demoted": 0,
-  "unplaced": 0,
-  "disks": [
-    {
-      "free": 111822270464,
-      "total": 983040749568,
-      "unexplained": 850732814336
-    }
-  ],
-  "complete": true,
-  "reasons": []
-}
+```text [Output]
+{ entries: 3, atLeast: 138514432, atMost: 138514432, estimated: 0 } true
 ```
 
 ## `check`
@@ -142,21 +80,12 @@ Re-checks one path and returns a `Promise<CheckResult>`. Rejects on unsupported 
 ```ts [check.ts]
 import { check } from "whatfrees";
 
-const value = await check("/home/you/.codex/worktrees/56bb/app");
-console.log(JSON.stringify(value, null, 2));
+const answer = await check("/home/you/.codex/worktrees/9f2c/app");
+if (answer.verdict === "safe") console.log("go on");
 ```
 
-```json [Output]
-{
-  "schema": "whatfrees/check@1",
-  "path": "/home/you/.codex/worktrees/56bb/app",
-  "exists": true,
-  "verdict": "unsaved",
-  "deletable": false,
-  "evidence": [
-    "git status lists 2 changed or untracked: a.txt, big.bin."
-  ]
-}
+```text [Output]
+go on
 ```
 
 ## `measure`
@@ -165,37 +94,22 @@ Walks `paths` in parallel (`Promise<Measured[]>`) without following symlinks or 
 
 | Option / Field | Default / Type | Meaning |
 | --- | --- | --- |
-| `deadlineMs` | none | Time budget; unfinished trees return `lower-bound` |
+| `deadlineMs` | none | Time budget; unfinished trees return `lower-bound` or `unmeasured` |
 | `workers` | `4` | Walker threads (`0` runs in the calling thread) |
 | `signal` | none | `AbortSignal` that rejects on abort |
 | `Measured` | `{ path, frees, apparent, shared, precision, files, error? }` | `precision` is `exact`, `lower-bound`, `upper-bound` (macOS complete walks due to APFS clones) or `unmeasured`; `files` counts non-folders; `error` holds codes like `ENOENT` |
 
+`~/app/node_modules` holds one file of 20 MiB and 16 files of 128 KiB hard-linked from the pnpm store.
+
 ```ts [measure.ts]
 import { measure } from "whatfrees/measure";
 
-const value = await measure(["/home/you/app/node_modules", "/home/you/.local/share/pnpm/store"]);
-console.log(JSON.stringify(value, null, 2));
+const [tree] = await measure(["/home/you/app/node_modules"], { deadlineMs: 2000 });
+console.log(tree.frees, tree.apparent, tree.shared, tree.precision);
 ```
 
-```json [Output]
-[
-  {
-    "path": "/home/you/app/node_modules",
-    "frees": 20983808,
-    "apparent": 23080960,
-    "shared": 2097152,
-    "precision": "exact",
-    "files": 17
-  },
-  {
-    "path": "/home/you/.local/share/pnpm/store",
-    "frees": 32518144,
-    "apparent": 34615296,
-    "shared": 2097152,
-    "precision": "exact",
-    "files": 256
-  }
-]
+```text [Output]
+20979712 23076864 2097152 exact
 ```
 
 ## `defineSource`
@@ -206,7 +120,7 @@ Validates a custom `Source` for `scan({ sources })`. Invalid ids throw `Source i
 | --- | --- |
 | `id`, `description`, `platforms` | Lowercase hyphenated id, description for `whatfrees sources`, and `["linux"]`, `["darwin"]` or both |
 | `detect(ctx)`, `entries(ctx)` | Cheap check and sync/async finder returning `Found[]`; `ctx` holds `platform`, `home`, `env`, `roots`, `signal`, `deadline` |
-| `Found` | Needs `what`, `verdict`, `command` (argv words checked against `ALLOWED_COMMANDS`; disallowed verbs throw `whatfrees doesn't print this command: <words>` and skip as `error`). Optional: `key` (defaults to `path`; missing both throws `Source <id> found "<what>" with no key.`), `path`, `bytes` (omitted measures `path`), `precision`, `evidence`, `then`, `lastUsed` |
+| `Found` | Needs `what`, `verdict`, `command` (argv words checked against `ALLOWED_COMMANDS`; disallowed verbs throw `whatfrees doesn't print this command: <words>` and skip as `error`). Optional: `key` (defaults to `path`; missing both throws `Source <id> found "<what>" with no key.` and skips as `error`), `path`, `bytes` (omitted measures `path`), `precision`, `evidence`, `then`, `lastUsed` |
 | `quote`, `isAllowed` | `quote(arg)` safely quotes shell words (spaces, `$(...)`); `isAllowed(argv)` checks against `ALLOWED_COMMANDS` |
 
 ```ts [source-print.ts]

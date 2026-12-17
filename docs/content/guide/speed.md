@@ -7,11 +7,11 @@ navigation.group: Concepts
 icon: i-lucide-gauge
 ---
 
-Every scan runs under a **budget**—a time limit for the whole run, counted from CLI startup. The default is `5` seconds, or `2` seconds once an earlier run left records.
+Every scan runs under a **budget**, a time limit for the whole run, counted from CLI startup. The default is `5` seconds, or `2` seconds once an earlier run left records.
 
 ## Owners first, then budgeted walks
 
-Owners answer before any walk: Docker's socket, pnpm config without running pnpm, the process table, and Git metadata. Remaining paths walk in order: `orphan`, `safe`, `ask`, `unchecked`, `unsaved`, `live`.
+Owners answer before any walk: Docker's socket, pnpm config without running pnpm, the process table, and Git metadata. Trees are then walked in order of value: what an earlier run found biggest first, then what was never measured, oldest first. `live`, `unchecked` and dated entries are sized only if time is left.
 
 A report is **partial** (`partial: true`, text `Partial: some sizes are lower bounds or missing.`) when a source times out or any size is `lower-bound` or `unmeasured`. Entries stay whole. Unfinished walks return `lower-bound`, unreached paths are `unmeasured`, and timed-out sources fall back to records or `skipped`. Timeouts suggest `whatfrees --budget <n>` (twice the budget, at least `10`).
 
@@ -40,7 +40,9 @@ The **cache** (`records-v4.json`) holds stamped sizes (mtime, blocks and links f
 
 A **dated record** is an entry reused with `checkedAt` when the budget expires first. Scans rotate: never-recorded places first, then oldest. Dated `safe` becomes `ask`, dated `live` stays visible, and never-recorded places are `unchecked`. A stopped `git status` stays `unchecked` until folder, index or `HEAD` moves, git gets twice that time, or 24 hours pass.
 
-Clean `git status` answers are also reused while folder, index and `HEAD` hold. Those entries appear under **`Recheck first`**—a section with a count, no size total, and `whatfrees check <path>`—because in-place edits move no watched stamp.
+Clean `git status` answers are also reused while folder, index and `HEAD` hold. Those entries appear under **`Recheck first`**, a section with a count, no size total and `whatfrees check <path>`, because in-place edits move no watched stamp.
+
+A second `whatfrees`, run right after a full first one, prints:
 
 ```sh
 whatfrees
@@ -84,7 +86,7 @@ next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path ri
 The cache lives in `$XDG_CACHE_HOME/whatfrees` (default `~/Library/Caches/whatfrees` on macOS, `~/.cache/whatfrees` on Linux). Runs write `records-v4.json` via rename and ignore caches from other builds. While T3 Code runs, whatfrees creates and removes a temporary `t3-snapshots` folder there.
 
 ```sh
-whatfrees >/dev/null; find ~ /tmp -newer /run/before
+touch /tmp/before; whatfrees >/dev/null; find ~ /tmp -newer /tmp/before
 ```
 
 ```text [Output]

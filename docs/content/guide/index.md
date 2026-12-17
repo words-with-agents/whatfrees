@@ -12,7 +12,7 @@ A **source** is one place that holds reclaimable space, such as agent worktrees,
 
 - **Bytes freed**, not `du` size: blocks kept by an outside hard link do not count.
 - **A safety status** with the facts behind it.
-- **A quoted POSIX shell command**, drawn from `ALLOWED_COMMANDS`.
+- **A quoted POSIX shell command**, built from a fixed list of commands whatfrees may print.
 
 Preview without installing.
 

@@ -51,7 +51,7 @@ next: whatfrees map /   (no entry explains 792 GB used on /; map lists the large
 next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path right before you delete it)
 ```
 
-Entries appear biggest first in sections by safety status. By default, entries in use and entries under `50MB` are hidden, though the top totals still count the small ones. If you already ran `npx whatfrees` before installing, this second scan prints `Recheck first` instead of `Free now`; run `whatfrees --exact` to print the removal command again.
+Entries appear biggest first in sections by safety status. By default, entries in use and entries under `50MB` are hidden, though the top totals still count the small ones. If you already ran `npx whatfrees` before installing, this second scan lists unchanged worktrees under [`Recheck first`](/guide/speed) instead of `Free now`. Run `whatfrees --exact` to print their removal commands again.
 
 ### Run one safe command
 
@@ -91,7 +91,7 @@ git -C ~/app worktree list
 
 ## Next
 
-- [Check a path before you delete it](/guide/check), guard any delete with `--require`.
+- [Check a path before you delete it](/guide/check), guard a worktree or leftover delete with `--require`.
 - [Verdicts](/guide/verdicts), what `safe`, `orphan`, `ask` and `unsaved` mean.
 - [Budget, cache and partial results](/guide/speed), how caching causes `Recheck first` and where the cache lives.
 - [Sources](/guide/sources), all 32 places whatfrees looks.

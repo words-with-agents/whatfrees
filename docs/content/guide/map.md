@@ -15,7 +15,7 @@ Each scan's `explains` line compares `df` usage with entries on that disk. **Une
 
 ## Map a folder or disk
 
-Run `whatfrees map [<path>]` to scan entries and walk what remains under `<path>` (default `/`) on that file system. The walk has no budget and takes minutes on large disks. Pass `~` to finish faster.
+Run `whatfrees map [<path>]` to scan entries and walk what remains under `<path>` (default `/`) on that file system. The walk has no [budget](/guide/speed) and takes minutes on large disks. Pass `~` to finish faster.
 
 ```sh
 whatfrees map ~
@@ -37,23 +37,6 @@ A **map row** is one folder or file (` (file)` marks files). Each level lists it
 
 Pass `--min` for smaller folders; `--only`, `--root` and `--budget` apply to the scan only.
 
-```sh
-whatfrees map ~ --min 1MB
-```
-
-<!-- prettier-ignore -->
-```text [Output]
-✔ no problems 4 rows (0.1 s walking)
-
-793 GB used on the file system of /home/you: entries explain 449 MB, 83 MB sits under /home/you outside every entry.
-
-Largest outside every entry:
-  57 MB /home/you/scratch
-    56 MB /home/you/scratch/unpacked
-      56 MB /home/you/scratch/unpacked/data.bin (file)
-  26 MB /home/you/app
-```
-
 A folder with nothing over `--min` prints no rows.
 
 ```sh
@@ -70,9 +53,9 @@ No folder or file outside the entries reaches --min.
 
 ## Why rows have no verdict
 
-No source owns a map row, so it carries no verdict and no command. Inspect each path yourself.
+No source owns a map row, so it carries no [verdict](/guide/verdicts) and no command. Inspect each path yourself.
 
-Whole-disk maps also show unreadable space (`<size> only root can read, or the file system keeps for itself.` and `<n> folders only root can read, such as <paths>.`). They cache 24 hours (except subtrees, bind mounts, Btrfs or skipped nested mounts). Matching scans show five spread-out rows except with `--exact`.
+Whole-disk maps also print `<size> only root can read, or the file system keeps for itself.`, and any map prints `<n> folders only root can read, such as <paths>.` when it meets folders it cannot open. Whole-disk maps stay in the [cache](/guide/speed) for 24 hours. During that time a scan with the same `--only` and `--root`, and with entries in the same places, prints up to five of the map's largest rows, none inside another, under `Largest outside every entry, mapped <age>:`. `--exact` leaves them out. Maps of a subfolder, a bind mount, Btrfs, or a file system that is mounted again under itself are not kept.
 
 ## Next
 
