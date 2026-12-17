@@ -72,7 +72,7 @@ next: whatfrees map / --only tmp   (no entry explains 793 GB used on /; map list
 next: whatfrees check /tmp/build-4f1a   (re-checks a path right before you delete it)
 ```
 
-Cache sources, `codex-sessions` and `TMPDIR` accept absolute environment-variable paths only. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on default folders (unless noted) and `ask` when an env var or config names the removed directory directly.
+Cache, dev-tool and model sources, `codex-sessions`, `TMPDIR` and Docker's `XDG_RUNTIME_DIR` accept absolute environment-variable paths only; `GOENV` and the `pnpm-store` variables may be relative. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on default folders (unless noted) and `ask` when an env var or config names the removed directory directly.
 
 ## Worktrees and agent leftovers
 

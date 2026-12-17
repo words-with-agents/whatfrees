@@ -55,7 +55,7 @@ No folder or file outside the entries reaches --min.
 
 No source owns a map row, so it carries no [verdict](/guide/verdicts) and no command. Inspect each path yourself.
 
-Whole-disk maps also print `<size> only root can read, or the file system keeps for itself.`, and any map prints `<n> folders only root can read, such as <paths>.` when it meets folders it cannot open. Whole-disk maps stay in the [cache](/guide/speed) for 24 hours. During that time a scan with the same `--only` and `--root`, and with entries in the same places, prints up to five of the map's largest rows, none inside another, under `Largest outside every entry, mapped <age>:`. `--exact` leaves them out. Maps of a subfolder, a bind mount, Btrfs, or a file system that is mounted again under itself are not kept.
+Whole-disk maps also print `<size> only root can read, or the file system keeps for itself.`, and any map prints `<n> folders only root can read, such as <paths>.` when it meets folders it cannot open. Whole-disk maps stay in the [cache](/guide/speed) for 24 hours. During that time a scan with the same `--only` and `--root`, and with entries in the same places, prints up to five of the map's largest rows in which no child holds over half, none inside another, under `Largest outside every entry, mapped <age>:`. `--exact` leaves them out. Maps of a subfolder, a bind mount, Btrfs, or a file system that is mounted again under itself are not kept.
 
 ## Next
 
