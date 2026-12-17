@@ -76,8 +76,7 @@ export default defineNuxtConfig({
           { pattern: 'whatfrees.loadsheet.dev', custom_domain: true },
         ],
         workers_dev: false,
-        // The public key of the ViteHub Console link, so the Console's signed requests verify: app a40d99c4 is
-        // whatfrees.loadsheet.dev.
+        // Both domains serve the same Worker, which verifies requests from Console app a40d99c4.
         vars: {
           VITEHUB_CONSOLE_KEY_CONSOLE_A40D99C4: '_0KtwJY8TMDv5TIwsIgI_DbreTiBBOgUFBFwHiWfUN0',
         },

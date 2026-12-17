@@ -13,7 +13,7 @@
 
 Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run. It deletes nothing.
 
-[Docs](https://whatfrees.wordswithagents.com) · [Installation](https://whatfrees.wordswithagents.com/guide/installation) · [Verdicts](https://whatfrees.wordswithagents.com/guide/verdicts) · [Sources](https://whatfrees.wordswithagents.com/guide/sources) · [JSON report](https://whatfrees.wordswithagents.com/reference/report) · [API](https://whatfrees.wordswithagents.com/reference/api) · [For agents](https://whatfrees.wordswithagents.com/guide/agents)
+[Docs](https://whatfrees.wordswithagents.com) · [Installation](https://whatfrees.wordswithagents.com/guide/installation) · [API](https://whatfrees.wordswithagents.com/reference/api)
 
 ## Install
 
