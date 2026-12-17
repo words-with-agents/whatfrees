@@ -40,7 +40,7 @@ next: whatfrees map /   (no entry explains 792 GB used on /; map lists the large
 next: whatfrees check /home/you/.codex/worktrees/bb03/app   (re-checks a path right before you delete it)
 ```
 
-Run `whatfrees --all --min 0` to see the unmeasured entry (like `unmeasured live folder in Codex's worktrees`). Run `whatfrees --exact` to measure everything again and clear the line.
+Run `whatfrees --all --min 0` to see the unmeasured entry (like `unmeasured live folder in Codex's worktrees`). Run `whatfrees --exact` to measure everything again, which clears the line unless a folder cannot be read.
 
 ## `whatfrees: command not found`
 

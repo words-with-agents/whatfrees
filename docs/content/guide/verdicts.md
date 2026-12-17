@@ -11,8 +11,8 @@ Every entry carries a **verdict**, which says whether deleting it is safe, and *
 | Verdict | Meaning | Who may delete |
 | --- | --- | --- |
 | `safe` | Deleting loses nothing; clean, pushed and unused for a checkout | Person or agent, after a worktree re-check |
-| `orphan` | Missing worktree metadata, or an old agent leftover file | Person only, after inspecting it |
-| `ask` | A person should decide | Person only |
+| `orphan` | Missing worktree metadata, or an old agent leftover file | Only after a person inspects it and approves |
+| `ask` | A person should decide | Only with a person's approval of that entry; an `ask` worktree is left to the person |
 | `unsaved` | Holds work that exists nowhere else | Nobody until work is saved |
 | `live` | Something uses it now | Nobody while in use |
 | `unchecked` | whatfrees could not tell | Nobody until checked |
