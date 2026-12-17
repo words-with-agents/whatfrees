@@ -240,6 +240,8 @@ async function found(): Promise<Map<string, Found>> {
 describe("worktrees", () => {
   it("does not skip worktrees when a short budget lists an empty root", async () => {
     const empty = mkdtempSync(join(base, "empty-worktrees-"));
+    // The short budget disables readers; starting the listing worker need not fit real time.
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     try {
       const report = await scan({
         sources: [{ ...worktrees, entries: (ctx) => worktrees.entries({ ...ctx, home: empty }) }],
@@ -251,6 +253,7 @@ describe("worktrees", () => {
       expect(report.skipped).toEqual([]);
       expect(report.partial).toBe(false);
     } finally {
+      vi.useRealTimers();
       rmSync(empty, { recursive: true, force: true });
     }
   });

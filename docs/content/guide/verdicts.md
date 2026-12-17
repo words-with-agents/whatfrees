@@ -1,70 +1,105 @@
 ---
 title: Verdicts
-description: What each whatfrees verdict means, which facts decide it, and which ones an agent may act on.
-navigation.order: 4
+description: Understand the six whatfrees verdicts, the evidence behind each one, who may delete them, and how guarded commands work.
+navigation.order: 6
+navigation.group: Concepts
 icon: i-lucide-shield-check
 ---
 
-Every entry has one verdict and a list of `evidence`, one short sentence per fact. The CLI counts `safe` and `orphan` separately; only `safe` qualifies for automatic cleanup after a successful worktree recheck.
+Every entry carries a **verdict**, which says whether deleting it is safe, and **evidence**, one short sentence per fact behind it.
 
-| Verdict | Meaning | An agent may delete |
+| Verdict | Meaning | Who may delete |
 | --- | --- | --- |
-| `safe` | Clean, pushed and unused. Deleting it loses nothing | Yes |
-| `orphan` | Worktree metadata is missing, or an agent's leftover file is old | Only after a person inspects it and approves |
-| `ask` | A person should decide | No |
-| `unsaved` | It holds work that exists nowhere else | No |
-| `live` | Something uses it now | No |
-| `unchecked` | whatfrees couldn't tell | No |
+| `safe` | Deleting loses nothing; clean, pushed and unused for a checkout | Person or agent, after a worktree re-check |
+| `orphan` | Missing worktree metadata, or an old agent leftover file | Only after a person inspects it and approves |
+| `ask` | A person should decide | Only with a person's approval of that entry; an `ask` worktree is left to the person |
+| `unsaved` | Holds work that exists nowhere else | Nobody until work is saved |
+| `live` | Something uses it now | Nobody while in use |
+| `unchecked` | whatfrees could not tell | Nobody until checked |
 
-The totals line counts freshly checked `safe` bytes as free now, `ask` and `orphan` bytes as ask first, and `unsaved` bytes as unsaved work. Dated `safe` entries appear under **Recheck first** and do not count toward the totals. `live` and `unchecked` entries are never added to the totals.
+Totals count fresh `safe` bytes as `Free now`, `ask` plus `orphan` as `Ask first`, and `unsaved` as `Unsaved work`. A `safe` entry whose clean `git status` was reused from an earlier run prints under `Recheck first` without a total. `live` and `unchecked` never enter totals.
 
-## live
+## What decides each verdict
 
-`live` wins over every other verdict. An entry is live when:
+### `live`
 
-- A running process has its working directory inside it. On Linux whatfrees reads `/proc/<pid>/cwd`. On macOS it runs `lsof` for your user.
-- It changed in the last 24 hours. For a checkout that means its folder, its index, its `HEAD` or its `HEAD` log. For anything else it means the folder or anything directly in it.
+`live` beats every other verdict. An entry is `live` if a running process works inside it (`/proc/<pid>/cwd` on Linux, `lsof` for your user on macOS), or if it changed within 24 hours (or a source's window). Checkouts check folder, index, `HEAD` and `HEAD` log times; other folders check the folder and up to 256 direct children. Fresh `live` entries stay hidden without `--all`.
 
-Live entries are hidden unless you pass `--all`.
+### `unsaved`
 
-## unsaved
+A checkout is `unsaved` when any of these hold:
 
-The checkout holds work that no remote has. Any one of these makes it `unsaved`:
-
-- A stash entry was made on its branch. For a standalone clone, any stash entry in its repository counts.
-- Its `HEAD` is on no remote branch. If the work was squash-merged, its pull request says so, and whatfrees can't see that.
+- A stash exists on its branch, or anywhere in the repository for a standalone clone.
+- Its `HEAD` is on no remote branch (git alone cannot see squash-merged PRs).
 - `git status` lists changed or untracked files.
-- For a standalone clone, local branches have commits that no remote branch has.
+- For a standalone clone, any local branch has unpushed commits.
 
-## orphan
+```sh
+whatfrees check ~/.codex/worktrees/c3a9/app
+```
 
-This verdict does not mean the files are backed up. In particular, Git cannot inspect the contents of a worktree whose metadata is gone, so it may still contain unique work. A successful `whatfrees check` does not change that.
+<!-- prettier-ignore -->
+```text [Output]
+✖ no problems /home/you/.codex/worktrees/c3a9/app is unsaved: don't delete it
 
-- A worktree whose `.git` file points to a folder that is gone. Its repository no longer knows it, so git can't tell what it holds.
-- A regular file in an agent's worktree folder that hasn't changed for 30 days.
+Its HEAD a3a659c is on no remote branch; if it was squash-merged, its pull request says so.
+```
 
-A checkout in T3 Code's folder that would be `safe` or `orphan` becomes `ask` when its T3 Code thread is open or T3 Code's database can't be read. A checkout no thread names is judged by git alone. See [Sources](/guide/sources#agent-worktrees).
+### `orphan`
 
-## ask
+An `orphan` cannot be verified as backed up. A worktree whose `.git` file points to a missing gitdir is `orphan` because git cannot inspect it. Regular files in an agent's worktree folder untouched for 30 days are also `orphan`, never under `--root`.
 
-whatfrees found a reason for a person to decide:
+```sh
+whatfrees check ~/.codex/worktrees/bb03/app
+```
 
-- `git status` lists ignored files. Even in a folder named `dist` or `node_modules`, ignored files can contain local-only work.
-- A standalone clone has worktrees elsewhere that would break, or submodules that `git status` didn't inspect.
-- A worktree keeps submodule repositories in its gitdir, which `git worktree remove` refuses without `--force`, or a submodule path that isn't an empty, readable folder, where `git status` doesn't list every file. A submodule a sparse checkout leaves out doesn't count.
-- git has it locked, so someone asked to keep it.
-- A folder in an agent's worktree folder that isn't a git checkout. There isn't enough evidence to remove it.
-- A T3 Code thread for it is still open, or its state couldn't be verified.
-- A pnpm store, where link counts don't tell what `pnpm store prune` would keep.
+<!-- prettier-ignore -->
+```text [Output]
+✔ no problems /home/you/.codex/worktrees/bb03/app is orphan: deletable
 
-## unchecked
+Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so git can't tell what it holds.
+```
 
-whatfrees couldn't decide. The evidence says why: git couldn't resolve `HEAD`, `git status` failed, or the budget ran out before it answered and no earlier run had checked the place. A `git status` the budget stopped is dated and not asked again at the same budget until the checkout's folder, index or `HEAD` moves or a day passes; its evidence names `whatfrees check <path>`. When an earlier run had, the report shows that run's verdict with `checkedAt`, dated in the evidence, and `ask` in place of `safe`. In `whatfrees check`, a path that doesn't exist is also `unchecked`.
+### `ask`
 
-## safe
+A linked worktree is `ask` if its gitdir holds submodule repositories or whatfrees can't confirm that each submodule folder is empty. `git status` can miss files there. Folders omitted by sparse checkout don't count.
 
-Nothing above applied. For a worktree the evidence reads `Clean, pushed and untouched for 9 days.` A scan's `safe` means clean when `git status` last ran, which can be an earlier run's when the checkout's folder, index and `HEAD` haven't moved since; `checkedAt` then dates it, and `whatfrees check <path>` is the fresh recheck right before a delete. The command is `git worktree remove` without `--force`. Git itself refuses to remove a checkout that gained changes, so the command is a second check.
+A checkout is `ask` when `git status` lists ignored files, git locked it, or a standalone clone has linked worktrees elsewhere or uninspected submodules. Non-checkout folders in agent roots and pnpm stores are `ask`. A T3 Code checkout that would be `safe` or `orphan` becomes `ask` when its thread is open or the database is unreadable. Checkouts without a thread follow git alone.
 
-## The command
+```sh
+whatfrees check ~/.codex/worktrees/repro-notes
+```
 
-Each entry has one `command`. For `safe` it removes the checkout. For `orphan` it removes the path, but do not run it without manual inspection and approval. For a worktree with any other verdict, the command is `whatfrees check <path>`, which re-runs the checks and deletes nothing.
+```text [Output]
+✖ no problems /home/you/.codex/worktrees/repro-notes is ask: don't delete it
+
+It isn't a git checkout. There isn't enough evidence to remove this path.
+```
+
+### `unchecked` and `safe`
+
+A checkout is `unchecked` when git cannot resolve `HEAD`, `git status` fails, the budget expires with no record, or a `check` path is missing.
+
+Nothing above applies for `safe`. A reused clean `git status` carries `checkedAt` under `Recheck first` ([Budget and cache](/guide/speed)).
+
+## Guarded commands
+
+Each entry carries one `command`. For a `safe` or `orphan` worktrees entry, whatfrees prints a **guarded command**: `whatfrees check --require=<verdict> <path> &&` ahead of the delete. Linked `safe` worktrees run `git worktree remove` without `--force`, so git refuses new changes too. Standalone `safe` clones and `orphan` entries run `rm -rf -- <path>`. Other checkout and leftover verdicts print `whatfrees check <path>`.
+
+The guard refuses every other verdict and the delete never runs. Here the worktree changed after the report, so `rm` is skipped:
+
+```sh
+whatfrees check --require=orphan /home/you/.codex/worktrees/56bb/app && rm -rf -- /home/you/.codex/worktrees/56bb/app
+```
+
+```text [Output]
+✖ no problems /home/you/.codex/worktrees/56bb/app is live: don't delete it
+
+It changed less than an hour ago.
+```
+
+## Related
+
+- [Check a path](/guide/check), using `--require`.
+- [Budget and cache](/guide/speed), dated records.
+- [Sources](/guide/sources), per-source verdicts.

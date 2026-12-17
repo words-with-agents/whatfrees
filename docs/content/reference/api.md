@@ -1,83 +1,130 @@
 ---
 title: JavaScript API
-description: scan, check, measure, defineSource and the report types, for programs that use whatfrees as a library.
+description: Use whatfrees from Node.js with scan, summarize, check, measure, defineSource, runSources and typed schema exports.
 navigation.order: 3
 icon: i-lucide-code
 ---
 
-whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS. It has four entries.
+whatfrees is an ES module for Node.js 22.20 or later on Linux or macOS, with one runtime dependency (`readerly`). Nothing here deletes or modifies user files. Only the cache and temporary T3 Code snapshots are written.
 
-| Import | Exports |
-| --- | --- |
-| `whatfrees` | `scan`, `check`, `ScanOptions` and every report type |
-| `whatfrees/measure` | `measure`, `diskUsage` and their types |
-| `whatfrees/sources` | `sources`, `defineSource`, `runSources`, `quote`, `isAllowed`, `ALLOWED_COMMANDS` and the source types |
-| `whatfrees/schema` | `REPORT_SCHEMA`, `CHECK_SCHEMA` and the report types |
+```sh pm
+pnpm add whatfrees
+```
 
-Nothing here deletes, moves or changes a file. `scan` writes only its own cache.
+## Entries and exports
 
-## scan
+The package exports four entries plus `./package.json`.
 
-```ts
+| Entry | Values | Types |
+| --- | --- | --- |
+| `whatfrees` | `scan`, `summarize`, `check` | `ScanOptions`, `Summary`, `Reclaimable`, `DiskSummary`, `Report`, `Entry`, `Bytes`, `Disk`, `Unexplained`, `MapRow`, `MapReport`, `Skipped`, `Next`, `CheckResult`, `Verdict`, `Precision` |
+| `whatfrees/measure` | `measure`, `diskUsage` | `Measured`, `MeasureOptions`, `Precision` |
+| `whatfrees/sources` | `sources`, `defineSource`, `runSources`, `SkipSource`, `quote`, `isAllowed`, `ALLOWED_COMMANDS` | `Argv`, `Found`, `Platform`, `Recorded`, `Records`, `Source`, `SourceContext`, `RunOptions`, `RunResult` |
+| `whatfrees/schema` | `REPORT_SCHEMA`, `CHECK_SCHEMA`, `MAP_SCHEMA` | `Report`, `Entry`, `Bytes`, `Disk`, `Unexplained`, `MapRow`, `MapReport`, `Skipped`, `Next`, `CheckResult`, `Verdict`, `Precision` |
+
+## `scan`
+
+Runs sources and returns a `Promise<Report>` ([JSON report](/reference/report)). Rejects on any other platform (`whatfrees runs on Linux and macOS, not <platform>.`) and throws `No source named <ids>.` for unknown `only` ids.
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `only` | `string[]` | all sources | Source ids to run |
+| `roots` | `string[]` | none | Extra folders for `worktrees` and `build-output` |
+| `budget` | `number` | `5`, or `2` with records | Seconds for the scan; `0` asks owners only |
+| `startedAt` | `number` | now | `performance.now()` start time (CLI passes `0`) |
+| `exact` | `boolean` | `false` | Ignore cache, walk to end, then write cache |
+| `cache` | `boolean` | `true` | Enable cache reads and writes |
+| `min` | `number` | `0` | Hide smaller entries (totals keep them; CLI passes `50MB`) |
+| `all` | `boolean` | `false` | Keep entries `min` and `live` would hide |
+| `sources` | `Source[]` | built-in `sources` | Custom sources to run instead |
+
+```ts [scan.ts]
 import { scan } from "whatfrees";
 
 const report = await scan({ min: 10 * 1024 ** 2, budget: 2 });
 console.log(report.totals, report.partial);
 ```
 
-`scan(options?)` returns a `Report`. It rejects on Windows. See [the JSON report](/reference/report) for its shape.
+```text [Output]
+{ safe: 138514432, orphan: 75554816, ask: 95432704, unsaved: 75563008 } false
+```
 
-| Option | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `only` | `string[]` | all sources | Source ids to run. An unknown id throws |
-| `roots` | `string[]` | none | Extra folders for the `worktrees` source |
-| `budget` | number | `5`, or `2` with records | Seconds for the whole scan. Once a run has left records, the default is `2`. With `0`, owners answer and nothing is walked |
-| `startedAt` | number | now | The `performance.now()` time the budget counts from. The CLI passes `0`, the start of the process |
-| `exact` | boolean | `false` | Walk every tree to the end and check every place again, reading nothing from the cache |
-| `cache` | boolean | `true` | Read and write the cache |
-| `min` | number | `0` | Leave out entries that free fewer bytes. The totals still count them. The command line passes 50 MB |
-| `all` | boolean | `false` | Keep the entries `min` and `live` would leave out |
-| `sources` | `Source[]` | the built-in ones | Sources to run instead |
+## `summarize`
 
-The library's `min` defaults to `0`. The command line's `--min` defaults to 50 MB.
+Reduces a `Report` to a `Summary` of counts and provable bounds without paths, entry ids, commands or text. It ignores `report.totals`. Pass `scan({ all: true })` to avoid hidden entries.
 
-## check
+| Field / Rule | Meaning |
+| --- | --- |
+| `verdicts` | Per verdict: `{ entries, atLeast, atMost, estimated }`. `atLeast` sums `exact`, `owner`, `lower-bound`; `atMost` adds `upper-bound` and is `null` if estimates, lower bounds, unmeasured items or shared blocks (with other entries or incomplete report) leave no ceiling |
+| `sources` | Splits the same counted places by source id, each with the same six verdicts. A place counts under the source of the entry that holds it, so a `build-output` folder inside a removed worktree counts under `worktrees`, and each verdict's sources add up to its figures. A source's `atMost` is `null` when one of its places has no ceiling, and then so is the verdict's. A source with no counted place is absent. |
+| `nested`, `demoted`, `unplaced` | Counts of folded, demoted and pathless entries |
+| `disks`, `complete`, `reasons` | `{ free, total, unexplained, partial? }[]` without paths; `complete` is `false` when `reasons` holds `partial`, `skipped`, `hidden` (`next` has `whatfrees --all`) or `mount` |
+| Folding | Whole-tree removals (`rm -rf`, `git worktree remove`, guarded or bare) absorb inner entries with the strictest inner verdict; narrower commands (`make clean`) keep them separate and drop the outer lower bound. Same-path entries fold, and paths compare as written. |
+| Dated and inspection | A `safe` entry that carries `checkedAt` counts as `ask`. Inspection-only entries (`ls -l`, `whatfrees check`, Ollama) add no bytes unless `then` cleans up, though verdicts still propagate. |
+| Hidden entries | Hidden entries demote placed `safe` to `ask` and drop placed non-`live` lower bounds. |
 
-```ts
+```ts [summarize.ts]
+import { scan, summarize } from "whatfrees";
+
+const summary = summarize(await scan({ all: true }));
+console.log(summary.verdicts.safe, summary.complete);
+```
+
+```text [Output]
+{ entries: 3, atLeast: 138514432, atMost: 138514432, estimated: 0 } true
+```
+
+## `check`
+
+Re-checks one path and returns a `Promise<CheckResult>`. Rejects on unsupported platforms. Check `verdict === "safe"` for automatic deletion because `deletable` is also `true` for `orphan`.
+
+```ts [check.ts]
 import { check } from "whatfrees";
 
 const answer = await check("/home/you/.codex/worktrees/9f2c/app");
 if (answer.verdict === "safe") console.log("go on");
 ```
 
-`check(path)` returns a `CheckResult`: `{ schema, path, exists, verdict, deletable, evidence }`. `deletable` is `true` only for `safe` and `orphan` on a path that exists. Check the `verdict` itself before automatic cleanup: an `orphan` still needs manual review. See [whatfrees check](/guide/check).
+```text [Output]
+go on
+```
 
-## measure
+## `measure`
 
-```ts
+Walks `paths` in parallel (`Promise<Measured[]>`) without following symlinks or crossing file systems. Aborting `signal` rejects the call. Use `diskUsage(path)` for `{ free, total }` in bytes.
+
+| Option / Field | Default / Type | Meaning |
+| --- | --- | --- |
+| `deadlineMs` | none | Time budget; unfinished trees return `lower-bound` or `unmeasured` |
+| `workers` | `4` | Walker threads (`0` runs in the calling thread) |
+| `signal` | none | `AbortSignal` that rejects on abort |
+| `Measured` | `{ path, frees, apparent, shared, precision, files, error? }` | `precision` is `exact`, `lower-bound`, `upper-bound` (macOS complete walks due to APFS clones) or `unmeasured`; `files` counts non-folders; `error` holds codes like `ENOENT` |
+
+`~/app/node_modules` holds one file of 20 MiB and 16 files of 128 KiB hard-linked from the pnpm store.
+
+```ts [measure.ts]
 import { measure } from "whatfrees/measure";
 
 const [tree] = await measure(["/home/you/app/node_modules"], { deadlineMs: 2000 });
 console.log(tree.frees, tree.apparent, tree.shared, tree.precision);
 ```
 
-`measure(paths, options?)` walks trees in parallel and returns one `Measured` per path. It doesn't follow symlinks or cross into another file system.
+```text [Output]
+20979712 23076864 2097152 exact
+```
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `deadlineMs` | none | Time budget. A tree still being read comes back as a `lower-bound` |
-| `workers` | `4` | Walker threads. `0` walks in the calling thread |
-| `signal` | none | An `AbortSignal`. Aborting rejects the call |
+## `defineSource`
 
-A `Measured` has `path`, `frees`, `apparent`, `shared`, `precision`, `files` and, when the path couldn't be read, `error` with the code, such as `ENOENT`. Here `precision` is `exact`, `lower-bound`, `upper-bound` or `unmeasured`. A complete walk on macOS reports an `upper-bound`: APFS clones can share blocks even when there are no hard links. `files` counts everything that isn't a folder.
+Validates a custom `Source` for `scan({ sources })`. Invalid ids throw `Source id "<id>" must be lowercase words joined by "-".` Throw `new SkipSource("remote", message)` inside `entries` to skip with reason `remote`.
 
-`diskUsage(path)` returns `{ free, total }` in bytes for the file system that holds `path`.
+| Field / Helper | Meaning |
+| --- | --- |
+| `id`, `description`, `platforms` | Lowercase hyphenated id, description for `whatfrees sources`, and `["linux"]`, `["darwin"]` or both |
+| `detect(ctx)`, `entries(ctx)` | Cheap check and sync/async finder returning `Found[]`; `ctx` holds `platform`, `home`, `env`, `roots`, `signal`, `deadline` |
+| `Found` | Needs `what`, `verdict`, `command` (argv words checked against `ALLOWED_COMMANDS`; disallowed verbs throw `whatfrees doesn't print this command: <words>` and skip as `error`). Optional: `key` (defaults to `path`; missing both throws `Source <id> found "<what>" with no key.` and skips as `error`), `path`, `bytes` (omitted measures `path`), `precision`, `evidence`, `then`, `lastUsed` |
+| `quote`, `isAllowed` | `quote(arg)` safely quotes shell words (spaces, `$(...)`); `isAllowed(argv)` checks against `ALLOWED_COMMANDS` |
 
-## Defining a source
-
-A source is one place that holds space. Build it with `defineSource`, then pass it to `scan`.
-
-```ts
+```ts [source-print.ts]
 import { scan } from "whatfrees";
 import { defineSource } from "whatfrees/sources";
 
@@ -98,38 +145,108 @@ const scratch = defineSource({
 });
 
 const report = await scan({ sources: [scratch], min: 0 });
+console.log(JSON.stringify(report, null, 2));
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `id` | Lowercase words joined by `-`. Anything else throws |
-| `description` | What it covers. `whatfrees sources` prints it |
-| `platforms` | `"linux"`, `"darwin"` or both |
-| `detect(ctx)` | Whether there is anything to look at. Keep it cheap: a file check or a `PATH` lookup |
-| `entries(ctx)` | What it found, as `Found` items. May be async |
+```json [Output]
+{
+  "schema": "whatfrees/report@1",
+  "disk": [
+    {
+      "path": "/",
+      "free": 111814565888,
+      "total": 983040749568
+    }
+  ],
+  "unexplained": [
+    {
+      "path": "/",
+      "used": 851211644928,
+      "explained": 4198400,
+      "bytes": 851207446528
+    }
+  ],
+  "totals": {
+    "safe": 0,
+    "orphan": 0,
+    "ask": 4198400,
+    "unsaved": 0
+  },
+  "skipped": [],
+  "partial": false,
+  "budget": {
+    "ms": 5000,
+    "spent": 167
+  },
+  "next": [
+    {
+      "command": "whatfrees check /home/you/app/scratch",
+      "reason": "re-checks a path right before you delete it"
+    }
+  ],
+  "entries": [
+    {
+      "id": "scratch:/home/you/app/scratch",
+      "source": "scratch",
+      "what": "scratch folder",
+      "path": "/home/you/app/scratch",
+      "bytes": {
+        "frees": 4198400,
+        "apparent": 4198400,
+        "shared": 0,
+        "precision": "exact"
+      },
+      "verdict": "ask",
+      "evidence": [
+        "Nothing says what it is for."
+      ],
+      "command": "rm -rf -- /home/you/app/scratch",
+      "lastUsed": null
+    }
+  ]
+}
+```
 
-`ctx` holds `platform`, `home`, `env`, `roots`, a `signal` that aborts when the budget runs out, and a `deadline`. Stop work when the signal aborts.
+## `runSources`
 
-A `Found` has `what`, `verdict` and `command`. It may also have `key`, `path`, `bytes`, `evidence`, `then` and `lastUsed`.
+Runs `list` under one budget and resolves to `{ entries, skipped, partial }`. Pass `budgetMs`, `platform`, `home` and `env` in `options` (optional: `roots`, `cache`, `refresh`, `workers`, `start`). Calling `scan` wraps it to add totals, disk stats and filters.
 
-- Leave out `bytes` and whatfrees measures `path`. Pass `bytes` when the owner already knows the size.
-- `command` is the words of a command, verb first. whatfrees quotes them. A command whose verb isn't in `ALLOWED_COMMANDS` throws, and the source is skipped with `reason: "error"`.
-- `key` is unique within the source. It defaults to `path`. The entry's id is `<source id>:<key>`.
+```ts [run-sources.ts]
+import { runSources, sources } from "whatfrees/sources";
 
-Ask the owner first. Run subprocesses with a timeout and pass them `ctx.signal`. Never delete in a source.
+const npm = sources.filter((source) => source.id === "npm");
+const value = await runSources(npm, {
+  budgetMs: 5000,
+  platform: "linux",
+  home: "/home/you",
+  env: process.env,
+});
+console.log(JSON.stringify(value, null, 2));
+```
 
-### runSources
-
-`runSources(list, options)` runs sources under one budget and returns `{ entries, skipped, partial }`. `options` needs `budgetMs`, `platform`, `home` and `env`. `scan` builds on it and adds the totals, the disk and the filters.
-
-## Types
-
-`whatfrees` and `whatfrees/schema` export `Report`, `Entry`, `Bytes`, `Disk`, `Skipped`, `Next`, `CheckResult`, `Verdict` and `Precision`. `whatfrees/schema` also exports the two schema ids as constants.
-
-```ts
-import { CHECK_SCHEMA, REPORT_SCHEMA, type Report } from "whatfrees/schema";
-
-function isReport(value: { schema?: string }): value is Report {
-  return value.schema === REPORT_SCHEMA;
+```json [Output]
+{
+  "entries": [
+    {
+      "id": "npm:/home/you/.npm/_cacache",
+      "source": "npm",
+      "what": "npm cache",
+      "path": "/home/you/.npm/_cacache",
+      "bytes": {
+        "frees": 25194496,
+        "apparent": 25194496,
+        "shared": 0,
+        "precision": "exact"
+      },
+      "verdict": "safe",
+      "evidence": [
+        "npm downloads a package again when an install needs it."
+      ],
+      "command": "npm cache clean --force --cache /home/you/.npm",
+      "lastUsed": "2026-11-17T12:49:19.352Z"
+    }
+  ],
+  "skipped": [],
+  "partial": false
 }
 ```
