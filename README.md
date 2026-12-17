@@ -13,7 +13,7 @@
 
 Tells a coding agent what deleting each thing on the disk really frees, whether it's safe, and the command to run. It deletes nothing.
 
-[Docs](https://whatfrees.loadsheet.dev) · [Installation](https://whatfrees.loadsheet.dev/guide/installation) · [Verdicts](https://whatfrees.loadsheet.dev/guide/verdicts) · [Sources](https://whatfrees.loadsheet.dev/guide/sources) · [JSON report](https://whatfrees.loadsheet.dev/reference/report) · [API](https://whatfrees.loadsheet.dev/reference/api) · [For agents](https://whatfrees.loadsheet.dev/guide/agents)
+[Docs](https://whatfrees.loadsheet.dev) · [Installation](https://whatfrees.loadsheet.dev/guide/installation) · [API](https://whatfrees.loadsheet.dev/reference/api)
 
 ## Install
 
