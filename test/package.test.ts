@@ -86,6 +86,36 @@ describe("the packed package", () => {
     },
   );
 
+  it("exits with its code while a read in the thread pool and one in a worker thread never return", () => {
+    const home = join(unpacked, "stuck-home");
+    const fifo = join(unpacked, "never-written");
+    mkdirSync(home);
+    execFileSync("mkfifo", [fifo]);
+    // Opening a FIFO nobody writes to blocks inside the kernel until the process is gone.
+    const preload = join(unpacked, "stuck-reads.cjs");
+    writeFileSync(
+      preload,
+      `
+      const { isMainThread, Worker } = require('node:worker_threads');
+      if (isMainThread) {
+        require('node:fs').promises.open(${JSON.stringify(fifo)}).catch(() => {});
+        new Worker("require('node:fs').openSync(" + JSON.stringify(${JSON.stringify(fifo)}) + ")", { eval: true });
+      }
+    `,
+    );
+    const bin = join(unpacked, "package/dist/cli.mjs");
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, ["--require", preload, bin, ...args], {
+        encoding: "utf8",
+        env: { ...emptyMachine(home), XDG_CACHE_HOME: join(unpacked, "stuck-cache") },
+        timeout: 2400,
+      });
+    const report = run("--only", "docker", "--json", "--budget", "0.1");
+    expect(report.status).toBe(0);
+    expect(JSON.parse(report.stdout)).toMatchObject({ entries: [] });
+    expect(run("--only", "no-such-source").status).toBe(2);
+  });
+
   it.each(["expired", "late", "accepted"])(
     "does not block on a %s cache write",
     async (mode) => {

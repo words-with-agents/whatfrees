@@ -8,7 +8,7 @@ whatfrees gives a coding agent the context to decide what to delete to free disk
 - `whatfrees/measure` (`src/measure.ts`, `src/measure/`): sizes on disk and the bytes deleting really frees.
 - `whatfrees/sources` (`src/sources.ts`): the places that hold reclaimable space.
 - `whatfrees/schema` (`src/schema.ts`): the shape of the output.
-- `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`. It answers `--version` itself and imports `src/main.ts` for everything else, so `--version` stays under 80 ms; keep its imports lazy.
+- `whatfrees` bin (`src/cli.ts`): the command line, built to `dist/cli.mjs`. It answers `--version` itself and imports `src/main.ts` for everything else, so `--version` stays under 80 ms; keep its imports lazy. Once stdout has taken the answer it ends through `process.execve` into `sh -c 'exit <code>'`: `process.exit` joins the libuv pool and every worker thread, and a read on a stalled mount held that for as long as the mount stalled. Nothing may rely on an `exit` listener.
 
 Each source lives in its own file under `src/sources/` and imports `defineSource` and its types from `src/source.ts`, never from `src/sources.ts`, which imports every source to list them. `src/sources/process.ts` runs subprocesses with a timeout and a concurrency cap, and reads every process's working directory once for the `live` checks.
 
