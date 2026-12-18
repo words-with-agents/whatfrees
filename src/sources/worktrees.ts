@@ -723,6 +723,33 @@ const walkOrder: Record<Verdict, number> = {
   live: 5,
 };
 
+/** Inspect the older database and sidecars without offering to remove any of them. */
+function legacyDatabase(site: HostSite, current: string, old: string): Found[] {
+  const { id, name } = site.adapter.host;
+  const live = lstat(current);
+  const legacy = lstat(old);
+  if (!live?.isFile() || !legacy?.isFile() || legacy.mtimeMs >= live.mtimeMs) return [];
+  return ["", "-wal", "-shm"].flatMap((suffix): Found[] => {
+    const path = `${old}${suffix}`;
+    const st = suffix === "" ? legacy : lstat(path);
+    if (!st?.isFile()) return [];
+    return [
+      {
+        key: `${id}-database-superseded${suffix}`,
+        what: `${name}'s legacy database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
+        path,
+        verdict: "unchecked",
+        evidence: [
+          `A newer ${basename(current)} does not prove migration completed.`,
+          `Keep the database and its sidecars together; use ${name} to verify whether it can remove them.`,
+        ],
+        command: ["ls", "-l", "--", path],
+        lastUsed: st.mtime,
+      },
+    ];
+  });
+}
+
 export const worktrees = defineSource({
   id: "worktrees",
   description:
@@ -925,7 +952,8 @@ export const worktrees = defineSource({
     // Cut before it listed a place, with no records to stand in, the source has no answer: a
     // host's database alone would keep it out of `skipped`.
     if (!found.listed && entries.length === 0) return [];
-    for (const [database, { adapter }] of databases) {
+    for (const [database, site] of databases) {
+      const { adapter } = site;
       const name = adapter.host.name;
       entries.push({
         key: `${adapter.host.id}-database`,
@@ -939,6 +967,8 @@ export const worktrees = defineSource({
         command: ["whatfrees", "check", database],
         lastUsed: null,
       });
+      const old = site.paths.legacyStateDb;
+      if (old !== undefined) entries.push(...legacyDatabase(site, database, old));
     }
     return entries;
   },

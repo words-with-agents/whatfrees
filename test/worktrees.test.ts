@@ -1610,6 +1610,50 @@ describe("earlier runs", () => {
       bytes: { precision: WHOLE_TREE },
     });
   });
+
+  it("only offers inspection of the legacy database and its sidecars", async () => {
+    const old = join(database, "..", "state.sqlite");
+    const lastWrite = now - 40 * DAY;
+    const entries = async () =>
+      (await worktrees.entries(ctx({ home, env }))).filter((item) =>
+        item.key?.startsWith("t3-code-database-superseded"),
+      );
+    try {
+      expect(await entries()).toEqual([]);
+      for (const file of [old, `${old}-wal`]) {
+        writeFileSync(file, "x".repeat(4096));
+        utimesSync(file, lastWrite, lastWrite);
+      }
+      expect(await entries()).toMatchObject([
+        {
+          key: "t3-code-database-superseded",
+          what: "T3 Code's legacy database",
+          path: old,
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", old],
+          evidence: [
+            expect.stringContaining("does not prove migration completed"),
+            expect.stringContaining("Keep the database and its sidecars together"),
+          ],
+        },
+        {
+          key: "t3-code-database-superseded-wal",
+          what: "T3 Code's legacy database (wal file)",
+          path: `${old}-wal`,
+          verdict: "unchecked",
+          command: ["ls", "-l", "--", `${old}-wal`],
+        },
+      ]);
+      const recent = statSync(database).mtimeMs / 1000 + 60;
+      utimesSync(old, recent, recent);
+      expect(await entries()).toEqual([]);
+      rmSync(old);
+      expect(await entries()).toEqual([]);
+    } finally {
+      rmSync(old, { force: true });
+      rmSync(`${old}-wal`, { force: true });
+    }
+  });
 });
 
 describe("pnpm store", () => {

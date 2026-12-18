@@ -68,7 +68,7 @@
   },
   "dependencies": {
     "readerly": "catalog:",
-    "whohosts": "https://pkg.pr.new/words-with-agents/whohosts@7f8257a"
+    "whohosts": "https://pkg.pr.new/words-with-agents/whohosts@5898087"
   },
   "devDependencies": {
     "@types/node": "catalog:",
