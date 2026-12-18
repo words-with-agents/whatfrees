@@ -15,6 +15,7 @@ if (argv.length === 1 && argv[0] === "--version") {
   // A read the deadline let go may still wait on a slow disk, and `process.exit` joins the thread
   // it runs on: a stalled mount held exits for as long as it stalled. The answer is out once stdout
   // has taken it, so a shell that only exits takes this process's place, which waits for no thread.
+  // An image without `/bin/sh` keeps the wait: a failed `execve` aborts the process, code lost.
   process.stdout.write("", () => {
     if (existsSync("/bin/sh")) process.execve?.("/bin/sh", ["sh", "-c", `exit ${code}`]);
     process.exit(code);
