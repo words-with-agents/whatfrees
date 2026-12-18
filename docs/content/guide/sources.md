@@ -16,7 +16,7 @@ whatfrees sources
 ```text [Output]
 ✔ no problems
 
-worktrees  linux, darwin  Worktrees of T3 Code, Claude Code, Codex, Conductor, Cursor and --root, what agents leave next to them, and T3 Code's database.
+worktrees  linux, darwin  Worktrees of Claude Code, Codex, Conductor, Cursor, the apps that start agents and --root, what agents leave next to them, and those apps' thread databases.
 pnpm-store  linux, darwin  pnpm content-addressable stores: the files no project links to, which prune removes.
 docker  linux, darwin  Docker (also OrbStack and Docker Desktop): build cache, unused images, stopped containers, unused volumes.
 npm  linux, darwin  npm's cache of downloaded packages.
@@ -47,7 +47,7 @@ tmp  linux, darwin  Folders and files in the temp folders that are yours and hav
 swap  linux  A swap file 4 GiB or more bigger than twice the swap in use, or half the RAM, on a machine that doesn't resume from swap.
 codex-sessions  linux, darwin  Codex's session transcripts from before last month: compressed in place when zstd is installed and some are still plain, deleted otherwise.
 fleetjobs-mirrors  linux, darwin  The copies of checkouts that fleetjobs keeps in ~/overflow/mirror on a host it runs jobs on.
-agent-versions  linux, darwin  Old installed versions of T3 Code, Codex, Claude Code and Corepack's package managers, next to the one in use.
+agent-versions  linux, darwin  Old installed versions of the apps that start agents, Codex, Claude Code and Corepack's package managers, next to the one in use.
 ```
 
 Filter to one source with `--only`.
@@ -75,6 +75,8 @@ next: whatfrees check /tmp/build-4f1a   (re-checks a path right before you delet
 Cache, dev-tool and model sources, `codex-sessions`, `TMPDIR` and Docker's `XDG_RUNTIME_DIR` accept absolute environment-variable paths only; `GOENV` and the `pnpm-store` variables may be relative. Unless another command is listed, the command is `rm -rf -- <path>`. Cache entries using `rm -rf` are `safe` on default folders (unless noted) and `ask` when an env var or config names the removed directory directly.
 
 ## Worktrees and agent leftovers
+
+The folders, databases and runtime versions of apps that start agents, such as T3 Code, come from [whohosts](https://github.com/words-with-agents/whohosts). Each such app's database is its own entry, `worktrees:<host-id>-database`.
 
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |

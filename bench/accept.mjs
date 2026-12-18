@@ -139,7 +139,7 @@ const born = (path) => {
 const places = (report) =>
   new Set(
     report.entries
-      .filter((e) => e.source === "worktrees" && e.path && !e.id.endsWith(":t3-database"))
+      .filter((e) => e.source === "worktrees" && e.path && !e.id.endsWith("-database"))
       .map((e) => e.path),
   );
 

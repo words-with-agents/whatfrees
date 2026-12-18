@@ -1,7 +1,8 @@
 // Old installed versions of the tools coding agents run on. Each updater keeps the versions it
-// replaced: T3 Code, Codex and Claude Code in folders of their own, Corepack in its cache. Each
+// replaced: the apps that start agents, Codex and Claude Code in folders of their own, Corepack in its cache. Each
 // folder names what is active, and whatfrees keeps that and anything newer.
 import { basename, join, resolve } from "node:path";
+import { adapters } from "whohosts/adapters";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, list, physicalPath, readText } from "./agent-roots.ts";
 import { removeTree, row } from "./places.ts";
@@ -53,10 +54,21 @@ function corepackVersion(reference: unknown): string[] {
 }
 
 function installs(ctx: SourceContext): Installed[] {
-  const t3 = join(ctx.home, ".t3/runtime");
-  const state = json(join(t3, "service-state.json"));
-  const update = row(state.update);
-  const active = text(state.activeVersion);
+  const hosts = adapters.flatMap((adapter): Installed[] => {
+    const { host, state } = adapter;
+    const { home, runtimeVersions } = adapter.paths(ctx.home);
+    if (state === undefined || runtimeVersions === undefined) return [];
+    const { active, keep } = state.versions((file) => readText(join(home, file)));
+    return [
+      {
+        dir: runtimeVersions,
+        tool: host.name,
+        keep: new Set(keep),
+        ...(active === undefined ? {} : { newerThan: active }),
+        again: `${host.name} downloads a version again when an update needs it.`,
+      },
+    ];
+  });
   const codex = join(ctx.home, ".codex/packages/standalone");
   const corepackHome = resolve(
     ctx.env.COREPACK_HOME ??
@@ -68,15 +80,7 @@ function installs(ctx: SourceContext): Installed[] {
   const corepack = join(corepackHome, "v1");
   const known = json(join(corepackHome, "lastKnownGood.json"));
   return [
-    {
-      dir: join(t3, "versions"),
-      tool: "T3 Code",
-      keep: new Set(
-        [active, text(update.fromVersion), text(update.targetVersion)].flatMap((v) => v ?? []),
-      ),
-      ...(active === undefined ? {} : { newerThan: active }),
-      again: "T3 Code downloads a version again when an update needs it.",
-    },
+    ...hosts,
     {
       dir: join(codex, "releases"),
       tool: "Codex",
@@ -101,7 +105,7 @@ function installs(ctx: SourceContext): Installed[] {
 export const agentVersions = defineSource({
   id: "agent-versions",
   description:
-    "Old installed versions of T3 Code, Codex, Claude Code and Corepack's package managers, next to the one in use.",
+    "Old installed versions of the apps that start agents, Codex, Claude Code and Corepack's package managers, next to the one in use.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => installs(ctx).some(({ dir }) => lstat(dir)?.isDirectory()),
   async entries(ctx) {

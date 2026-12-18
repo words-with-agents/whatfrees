@@ -199,6 +199,9 @@ importers:
       readerly:
         specifier: 'catalog:'
         version: 0.1.1
+      whohosts:
+        specifier: https://pkg.pr.new/words-with-agents/whohosts@7f8257a
+        version: https://pkg.pr.new/words-with-agents/whohosts@7f8257a
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -9323,6 +9326,11 @@ packages:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
     engines: {node: '>= 8'}
     hasBin: true
+
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@7f8257a:
+    resolution: {integrity: sha512-dmHdZijD3GMW3ZrkI5MfFQzXlimtyGalYzcqo/RVcXN9KghhQ+bbJiu2dAoXQB8mhSumYunaUg5mqwmuhsakWg==, tarball: https://pkg.pr.new/words-with-agents/whohosts@7f8257a}
+    version: 0.1.0
+    engines: {node: '>=22.12.0'}
 
   why-is-node-running@3.2.1:
     resolution: {integrity: sha512-Tb2FUhB4vUsGQlfSquQLYkApkuPAFQXGFzxWKHHumVz2dK+X1RUm/HnID4+TfIGYJ1kTcwOaCk/buYCEJr6YjQ==}
@@ -19788,6 +19796,8 @@ snapshots:
   which@2.0.2:
     dependencies:
       isexe: 2.0.0
+
+  whohosts@https://pkg.pr.new/words-with-agents/whohosts@7f8257a: {}
 
   why-is-node-running@3.2.1: {}
 

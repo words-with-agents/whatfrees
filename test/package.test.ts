@@ -324,8 +324,8 @@ console.log(JSON.stringify(report.entries[0].bytes));
   });
 });
 
-it("has readerly as its only runtime dependency", () => {
-  expect(Object.keys(pkg.dependencies as object)).toEqual(["readerly"]);
+it("has readerly and whohosts as its only runtime dependencies", () => {
+  expect(Object.keys(pkg.dependencies as object)).toEqual(["readerly", "whohosts"]);
   for (const field of ["peerDependencies", "optionalDependencies"])
     expect(pkg[field], field).toBeUndefined();
 });

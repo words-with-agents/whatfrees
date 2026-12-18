@@ -1,15 +1,18 @@
 // What sits in the agents' worktree roots, read from disk without running git: each place's kind,
 // git metadata, last change and the stamps that tell whether an earlier run's facts still hold,
-// plus T3 Code's thread records. `discover` reads it all in worker threads, so a slow disk stalls
-// them instead of the event loop, and the caller can cut them off at its deadline: one thread
-// lists the roots and hands what it finds to the others, which read each place. T3 Code's threads
-// are read by `readT3Threads` in a process of its own, started before discovery.
+// plus the thread records of hosts that keep them. `discover` reads it all in worker threads, so a
+// slow disk stalls them instead of the event loop, and the caller can cut them off at its
+// deadline: one thread lists the roots and hands what it finds to the others, which read each
+// place. A host's threads are read by `readHostThreads` in a process of its own, started before
+// discovery.
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { availableParallelism, homedir } from "node:os";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import type { HostPaths } from "whohosts";
+import { adapters, type Adapter, type ThreadRow } from "whohosts/adapters";
 import { cacheDir } from "../cache.ts";
 
 /** Children of a leftover whose mtimes count as its last use; a bigger folder's own mtime covers the rest. */
@@ -52,6 +55,8 @@ interface GitIssue {
 }
 
 export interface Thread {
+  /** The name of the host whose thread it is. */
+  host: string;
   title: string;
   deletedAt: string | null;
   archivedAt: string | null;
@@ -176,7 +181,10 @@ export function agentRoots(
 ): Root[] {
   const { home, env } = input;
   const roots: Root[] = [
-    { dir: join(home, ".t3", "worktrees"), agent: "T3 Code" },
+    ...adapters.flatMap((adapter) => {
+      const { worktrees } = adapter.paths(home);
+      return worktrees === undefined ? [] : [{ dir: worktrees, agent: adapter.host.name }];
+    }),
     { dir: join(env.CODEX_HOME ?? join(home, ".codex"), "worktrees"), agent: "Codex" },
     { dir: join(home, "conductor", "workspaces"), agent: "Conductor" },
     { dir: join(home, ".cursor", "worktrees"), agent: "Cursor" },
@@ -277,8 +285,8 @@ function probed(path: string, mtimeMs: number, log: ProbeLog | undefined, onErro
 }
 
 /**
- * What a root holds. A folder with no `.git` whose children have one groups checkouts, as T3
- * Code's `<project>/<worktree>`, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
+ * What a root holds. A folder with no `.git` whose children have one groups checkouts, as
+ * `<project>/<worktree>` does in some hosts, Codex's `<bucket>/<repo>` and Conductor's `<repo>/<workspace>`
  * do, so its children are listed instead.
  */
 function* listRoot(
@@ -460,16 +468,17 @@ export function see(place: Place): Seen {
 }
 
 // SQLite opens the `-wal` read-write even for a read-only connection, so only its own logic keeps
-// it from writing T3 Code's files. While T3 runs, the reader works on a snapshot instead: a hard
-// link to the main file, opened read-only, and a private copy of the WAL. SQLite rebuilds its own
-// index from that copy and never opens T3's SHM. Without sidecars the reader can use an
+// it from writing the host's files. While the host runs, the reader works on a snapshot instead: a
+// hard link to the main file, opened read-only, and a private copy of the WAL. SQLite rebuilds its
+// own index from that copy and never opens the host's SHM. The adapter's own `state` reads run in
+// that process, on that snapshot. Without sidecars the reader can use an
 // immutable connection. A rollback journal can only be recovered by writing.
-const T3_READER = String.raw`
+const STATE_READER = String.raw`
   const { DatabaseSync } = require('node:sqlite');
   const { closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, writeSync } = require('node:fs');
   const { join } = require('node:path');
   const { pathToFileURL } = require('node:url');
-  const [file, root, kind] = process.argv.slice(1);
+  const [file, root, method, hostId, moduleUrl] = process.argv.slice(1);
   const wal = file + '-wal';
   let dir;
   const stat = (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -482,29 +491,17 @@ const T3_READER = String.raw`
     return fields.join(':');
   };
   const sidecars = () => ['-wal', '-shm', '-journal'].filter((suffix) => stat(file + suffix));
-  function query(uri) {
+  function query(uri, state) {
     const db = new DatabaseSync(uri.href, { readOnly: true });
     try {
       db.exec('pragma temp_store = memory; begin');
-      if (kind === 'projects') {
-        return db.prepare('select workspace_root as root from projection_projects where deleted_at is null').all();
-      }
-      const tables = new Set(db.prepare("select name from sqlite_schema where type = 'table'").all().map(row => row.name));
-      if (!tables.has('orchestration_v2_projection_threads')) throw new Error('Unknown T3 schema');
-      const fields = 'title, deleted_at as deletedAt, archived_at as archivedAt';
-      const current = "select json_extract(payload_json, '$.worktreePath') as path, " + fields +
-        ' from orchestration_v2_projection_threads where path is not null';
-      const pending = tables.has('projection_threads') ? ' union all select legacy.worktree_path as path, ' + fields +
-        ' from projection_threads as legacy' +
-        ' where legacy.worktree_path is not null and legacy.deleted_at is null and legacy.archived_at is null' +
-        ' and not exists (select 1 from orchestration_v2_projection_threads as v2 where v2.thread_id = legacy.thread_id)' : '';
-      return db.prepare(current + pending).all();
+      return state[method]((sql) => db.prepare(sql).all());
     } finally {
       db.close();
     }
   }
   // The WAL's header and the frames that carry its salts: SQLite stops reading at the first frame
-  // that doesn't, so the frames past it, from before T3's last checkpoint, need no copy.
+  // that doesn't, so the frames past it, from before the host's last checkpoint, need no copy.
   function copyWal(from, to) {
     const source = openSync(from, 'r');
     let copy;
@@ -550,7 +547,7 @@ const T3_READER = String.raw`
     await new Promise((resolve, reject) => process.send(dir, (error) => error ? reject(error) : resolve()));
     return dir;
   }
-  async function attempt(number) {
+  async function attempt(number, state) {
     const found = sidecars();
     if (found.includes('-journal')) return;
     const idle = found.length === 0;
@@ -566,17 +563,19 @@ const T3_READER = String.raw`
       uri.search = 'mode=ro';
       if (walBefore !== undefined) copyWal(wal, target + '-wal');
     }
-    const rows = query(uri);
+    const rows = query(uri, state);
     // A TRUNCATE checkpoint can reset a backfilled WAL without touching the main file.
     if (stamp(file, idle) !== before || stamp(wal) !== walBefore || stat(file + '-journal')) return;
     if (idle && sidecars().length > 0) return;
     return rows;
   }
   async function read() {
+    const { adapters } = await import(moduleUrl);
+    const state = adapters.find((adapter) => adapter.host.id === hostId).state;
     try {
       for (let attemptNumber = 0; attemptNumber < 2; attemptNumber++) {
         try {
-          const rows = await attempt(attemptNumber);
+          const rows = await attempt(attemptNumber, state);
           if (rows !== undefined) return rows;
         } catch {
           // A sidecar can disappear between stat and open. Retry, then leave state unknown.
@@ -593,19 +592,54 @@ const T3_READER = String.raw`
   });
 `;
 
-type ThreadRow = { path: string } & Thread;
+/** A host with a worktrees folder, as it lives on this machine. */
+export interface HostSite {
+  adapter: Adapter;
+  paths: HostPaths;
+  /** The physical worktrees folder, when it exists. */
+  worktrees?: string;
+  /** The physical thread database, when the adapter has state and the file exists. */
+  database?: string;
+}
+
+/** Every adapter's places on this machine; folders that don't exist are left out. */
+export function hostSites(home: string): HostSite[] {
+  return adapters.map((adapter) => {
+    const paths = adapter.paths(home);
+    const worktrees = paths.worktrees === undefined ? undefined : physicalPath(paths.worktrees);
+    const database =
+      adapter.state === undefined || paths.stateDb === undefined
+        ? undefined
+        : physicalPath(paths.stateDb);
+    return {
+      adapter,
+      paths,
+      ...(worktrees === undefined ? {} : { worktrees }),
+      ...(database === undefined ? {} : { database }),
+    };
+  });
+}
 
 /** How long a thread read may take when the caller gives it no deadline. */
 const THREAD_READ_MS = 2000;
 
-function readT3(
-  file: string,
-  kind: "threads" | "projects",
+function readState(
+  site: HostSite,
+  database: string,
+  method: "threads" | "projectRoots",
   timeoutMs = THREAD_READ_MS,
 ): Promise<unknown[] | undefined> {
-  const root = join(cacheDir(process.env, process.platform, homedir()), "t3-snapshots");
+  const root = join(cacheDir(process.env, process.platform, homedir()), "host-snapshots");
+  const args = [
+    "--",
+    database,
+    root,
+    method,
+    site.adapter.host.id,
+    import.meta.resolve("whohosts/adapters"),
+  ];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["-e", T3_READER, "--", file, root, kind], {
+    const child = spawn(process.execPath, ["-e", STATE_READER, ...args], {
       signal: AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs))),
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: {},
@@ -638,76 +672,64 @@ function isOpen(thread: Thread): boolean {
   return thread.deletedAt === null && thread.archivedAt === null;
 }
 
-export function t3Database(home: string): string | undefined {
-  return physicalPath(join(home, ".t3", "userdata", "statev2.sqlite"));
-}
-
 /**
  * Threads by physical worktree path; undefined when the database can't be read within
  * `timeoutMs`. Most recorded paths are gone, so each is resolved through its folder, and only an
  * open thread's own path is followed when it's a symlink.
  */
-export async function t3Threads(
-  file: string,
+export async function hostThreads(
+  site: HostSite,
   timeoutMs = THREAD_READ_MS,
 ): Promise<Map<string, Thread> | undefined> {
-  try {
-    // SAFETY: the child selects these columns for the threads query.
-    const rows = (await readT3(file, "threads", timeoutMs)) as ThreadRow[] | undefined;
-    if (rows === undefined) return undefined;
-    const threads = new Map<string, Thread>();
-    const add = (key: string, thread: Thread) => {
-      const previous = threads.get(key);
-      if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
-    };
-    const folders = new Map<string, string>();
-    for (const { path, ...thread } of rows) {
-      const dir = dirname(resolve(path));
-      let folder = folders.get(dir);
-      if (folder === undefined) folders.set(dir, (folder = physicalPath(dir) ?? dir));
-      add(join(folder, basename(path)), thread);
-      // An open thread vetoes whatever its path leads to.
-      if (isOpen(thread) && lstat(path)?.isSymbolicLink()) {
-        const target = physicalPath(path);
-        if (target !== undefined) add(target, thread);
-      }
+  const { database } = site;
+  if (database === undefined) return undefined;
+  // SAFETY: the adapter's `threads` returns these rows.
+  const rows = (await readState(site, database, "threads", timeoutMs)) as ThreadRow[] | undefined;
+  if (rows === undefined) return undefined;
+  const threads = new Map<string, Thread>();
+  const add = (key: string, thread: Thread) => {
+    const previous = threads.get(key);
+    if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
+  };
+  const folders = new Map<string, string>();
+  for (const { path, ...row } of rows) {
+    const thread = { ...row, host: site.adapter.host.name };
+    const dir = dirname(resolve(path));
+    let folder = folders.get(dir);
+    if (folder === undefined) folders.set(dir, (folder = physicalPath(dir) ?? dir));
+    add(join(folder, basename(path)), thread);
+    // An open thread vetoes whatever its path leads to.
+    if (isOpen(thread) && lstat(path)?.isSymbolicLink()) {
+      const target = physicalPath(path);
+      if (target !== undefined) add(target, thread);
     }
-    return threads;
-  } catch {
-    // Missing, unreadable or unfamiliar T3 databases cannot clear the thread veto.
-    return undefined;
   }
-}
-
-/** What `readT3Threads` found. */
-export interface ThreadRead {
-  /** T3 Code's database file, when it exists. */
-  database?: string;
-  /** Threads by physical worktree path; undefined when the database couldn't be read in time. */
-  threads?: Map<string, Thread>;
+  return threads;
 }
 
 /** Projects are optional; the worktree roots can still answer if the database cannot. */
-export async function t3ProjectRoots(file: string): Promise<string[]> {
-  try {
-    // SAFETY: the child selects the root column for the projects query.
-    const rows = (await readT3(file, "projects")) as { root: unknown }[] | undefined;
-    return (rows ?? []).flatMap(({ root }) =>
-      typeof root === "string" && isAbsolute(root) ? [root] : [],
-    );
-  } catch {
-    // Missing, unreadable or unfamiliar T3 databases leave discovery to the worktrees.
-    return [];
-  }
+export async function hostProjectRoots(site: HostSite): Promise<string[]> {
+  const { database } = site;
+  if (database === undefined) return [];
+  // SAFETY: the adapter's `projectRoots` returns these strings.
+  const rows = (await readState(site, database, "projectRoots")) as string[] | undefined;
+  return rows ?? [];
 }
 
-/** Reads T3 Code's threads, giving up at `deadline` (a `performance.now()` time). */
-export async function readT3Threads(home: string, deadline: number): Promise<ThreadRead> {
-  const database = t3Database(home);
-  if (database === undefined) return {};
+/**
+ * Reads the threads of every host in `sites` that has a database, giving up at `deadline` (a
+ * `performance.now()` time). Undefined when any read failed: the answer would have gaps.
+ */
+export async function readHostThreads(
+  sites: readonly HostSite[],
+  deadline: number,
+): Promise<Map<string, Thread> | undefined> {
   const timeoutMs = Number.isFinite(deadline) ? deadline - performance.now() : THREAD_READ_MS;
-  const threads = timeoutMs > 0 ? await t3Threads(database, timeoutMs) : undefined;
-  return threads === undefined ? { database } : { database, threads };
+  if (timeoutMs <= 0) return undefined;
+  const reads = await Promise.all(sites.map((site) => hostThreads(site, timeoutMs)));
+  return reads.every((read) => read !== undefined)
+    ? new Map(reads.flatMap((read) => [...read]))
+    : undefined;
 }
 
 /** Threads that read places at once: a cold disk answers many small reads in parallel far sooner. */
