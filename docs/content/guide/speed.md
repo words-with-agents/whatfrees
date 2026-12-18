@@ -11,7 +11,7 @@ Every scan runs under a **budget**, a time limit for the whole run, counted from
 
 ## Owners first, then budgeted walks
 
-Owners answer before any walk: Docker's socket, pnpm config without running pnpm, the process table, and Git metadata. Trees are then walked in order of value: what an earlier run found biggest first, then what was never measured, oldest first. `live`, `unchecked` and dated entries are sized only if time is left.
+Owners answer before any walk: Docker's socket, pnpm config without running pnpm, the process table, and Git metadata. With caching enabled, each source walks previously measured trees largest first, then unmeasured trees oldest first. `live`, `unchecked` and dated entries are sized only if time is left.
 
 A report is **partial** (`partial: true`, text `Partial: some sizes are lower bounds or missing.`) when a source times out or any size is `lower-bound` or `unmeasured`. Entries stay whole. Unfinished walks return `lower-bound`, unreached paths are `unmeasured`, and timed-out sources fall back to records or `skipped`. Timeouts suggest `whatfrees --budget <n>` (twice the budget, at least `10`).
 

@@ -139,7 +139,7 @@ npx whatfrees --json
 | --- | --- | --- |
 | `schema` | `"whatfrees/report@1"` | Document schema version |
 | `disk` | `Disk[]` | One item per file system among `/`, `~` and each `--root`: `{ path, free, total }` (`free` is bytes an unprivileged process may write) |
-| `unexplained` | `Unexplained[]` | One item per `disk` in order: `{ path, used, explained, bytes, partial?, largest?, mappedAt? }` (`used` from `df`; `explained` sums `apparent` of non-Ollama entries with paths on this disk, counting overlaps once; `bytes` is `max(0, used - explained)`; `partial: true` on bind mounts, subvolumes, subtrees, or a file system mounted again under itself; `largest` and `mappedAt` appear for 24 hours after a whole-disk map) |
+| `unexplained` | `Unexplained[]` | One item per `disk` in order: `{ path, used, explained, bytes, partial?, largest?, mappedAt? }` (`used` from `df`; `explained` sums `apparent` of non-Ollama entries with paths on this disk, counting overlaps once; `bytes` is `max(0, used - explained)`; `partial: true` on bind mounts, subvolumes, subtrees, or a file system mounted again under itself; `largest` and `mappedAt` require a [matching cached map](/guide/map) at most 24 hours old and no `--exact`) |
 | `totals` | `{ safe, orphan, ask, unsaved }` | Sums of `bytes.frees` before `--min`, excluding `safe` entries that carry `checkedAt`, `live`, `unchecked` and Ollama entries; may mix bounds and overlap |
 | `skipped` | `Skipped[]` | Sources that gave no answer: `{ source, reason, message? }`, where `reason` is `budget`, `error` or `remote` (`message` only with `error` or `remote`) |
 | `partial` | `boolean` | `true` when a source timed out or any size is `lower-bound` or `unmeasured` |
