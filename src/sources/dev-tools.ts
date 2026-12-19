@@ -53,6 +53,21 @@ function puppeteer(ctx: SourceContext): Place[] {
   );
 }
 
+function githubCli(ctx: SourceContext): Place[] {
+  // gh reads XDG_CACHE_HOME on macOS too, so ~/Library/Caches is never its default.
+  const [xdg] = envPaths(ctx, "XDG_CACHE_HOME");
+  const path = join(xdg ?? join(ctx.home, ".cache"), "gh");
+  return [
+    {
+      path,
+      what: "GitHub CLI cache",
+      verdict: "safe",
+      command: removeTree(path),
+      evidence: ["gh downloads run logs and cached API answers again when a command needs them."],
+    },
+  ];
+}
+
 function derivedData(ctx: SourceContext): Place[] {
   const path = join(ctx.home, "Library", "Developer", "Xcode", "DerivedData");
   return [
@@ -294,6 +309,11 @@ export function devToolSources(): Source[] {
       id: "puppeteer",
       description: "Browsers Puppeteer downloaded.",
       places: puppeteer,
+    }),
+    placeSource({
+      id: "github-cli",
+      description: "Run logs and API answers the GitHub CLI cached.",
+      places: githubCli,
     }),
     placeSource({
       id: "xcode-derived-data",

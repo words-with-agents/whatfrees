@@ -287,6 +287,18 @@ describe("one source per cache, on a fixture home", () => {
       expected: (h) => [[`${h}/.cache/puppeteer`, "safe", `rm -rf -- ${h}/.cache/puppeteer`]],
     },
     {
+      id: "github-cli",
+      platform: "linux",
+      files: [".cache/gh/run-log-1-2.zip"],
+      expected: (h) => [[`${h}/.cache/gh`, "safe", `rm -rf -- ${h}/.cache/gh`]],
+    },
+    {
+      id: "github-cli",
+      platform: "darwin",
+      files: [".cache/gh/0a/b"],
+      expected: (h) => [[`${h}/.cache/gh`, "safe", `rm -rf -- ${h}/.cache/gh`]],
+    },
+    {
       id: "xcode-derived-data",
       platform: "darwin",
       files: ["Library/Developer/Xcode/DerivedData/App-abc/a"],
@@ -533,6 +545,7 @@ describe("a machine without the tool", () => {
     "homebrew",
     "playwright",
     "puppeteer",
+    "github-cli",
     "xcode-derived-data",
     "xcode-simulators",
     "android-sdk",
