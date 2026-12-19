@@ -26,7 +26,7 @@ minimumReleaseAgeExclude:
   - glosslint@0.2.3
   - readerly@0.1.1
   # words-with-agents publishes whohosts.
-  - whohosts@0.1.1
+  - whohosts@0.1.2
 
 allowBuilds:
   esbuild: true
