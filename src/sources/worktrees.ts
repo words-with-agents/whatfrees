@@ -26,17 +26,17 @@ import {
   physicalPath,
   see,
   sha,
-  t3Database,
-  readT3Threads,
-  t3Threads,
+  hostSites,
+  hostThreads,
+  readHostThreads,
   type ClaudeFolders,
   type Git,
   type Place,
   type Listing,
   type Probes,
   type Seen,
+  type HostSite,
   type Thread,
-  type ThreadRead,
 } from "./agent-roots.ts";
 import { busyDirs, limiter, ProcessTimeout, run } from "./process.ts";
 
@@ -53,7 +53,7 @@ const DISCOVERY_SHARE = 0.4;
 /** Share a listing still going may take, so a slow disk still lists every place, read or not. */
 const LISTING_SHARE = 0.7;
 /**
- * The share of the budget T3 Code's threads may take: they're read from the start, beside
+ * The share of the budget a host's threads may take: they're read from the start, beside
  * discovery, and are needed only once git has answered, at about this share.
  */
 const THREADS_SHARE = 0.7;
@@ -503,7 +503,7 @@ function commandFor(place: Place, git: Git | undefined, verdict: Verdict): Argv 
 interface AssessOptions {
   /** Working directories of every running process and their parents, read this run. */
   busy: ReadonlySet<string>;
-  /** Undefined when T3 Code's threads weren't read; awaited only once git has answered. */
+  /** Undefined when a host's threads weren't read; awaited only once git has answered. */
   threads:
     | ReadonlyMap<string, Thread>
     | undefined
@@ -534,12 +534,18 @@ function claudeFolders(known: ClaudeFolders | undefined, roots: ReadonlySet<stri
   );
 }
 
-function underWorktreeRoots(roots: Iterable<string>): (entry: Entry) => boolean {
+function underWorktreeRoots(
+  roots: Iterable<string>,
+  databases: { has(path: string): boolean },
+): (entry: Entry) => boolean {
   const dirs = [...roots].map((dir) => dir + sep);
-  return ({ id, path }) =>
-    id === "worktrees:t3-database" ||
-    (path !== undefined && dirs.some((dir) => path.startsWith(dir)));
+  return ({ path }) =>
+    path !== undefined && (databases.has(path) || dirs.some((dir) => path.startsWith(dir)));
 }
+
+/** The sites whose threads answer for the worktrees under them. */
+const threadSites = (sites: readonly HostSite[]) =>
+  sites.filter((site) => site.adapter.state !== undefined && site.worktrees !== undefined);
 
 /**
  * Verdicts for many places at once. Liveness and reachability are always fresh. With `facts`,
@@ -555,8 +561,9 @@ async function assess(
   const now = Date.now();
   const gate = limiter();
   const { busy, facts } = options;
-  const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
-  const isT3 = (place: Place) => t3Root !== undefined && place.path.startsWith(t3Root + sep);
+  const owners = threadSites(hostSites(ctx.home));
+  const ownerOf = (place: Place) =>
+    owners.find((site) => place.path.startsWith(site.worktrees + sep))?.adapter.host.name;
 
   const states: State[] = seen.map((s) => {
     const state: State = { seen: s, evidence: [] };
@@ -667,16 +674,19 @@ async function assess(
       verdict ??= gitIssue.missingGitdir ? "orphan" : "ask";
       evidence.push(gitIssue.reason);
     }
-    if (thread?.deletedAt) evidence.push(`Its T3 Code thread "${thread.title}" was deleted.`);
-    else if (thread?.archivedAt) evidence.push(`Its T3 Code thread "${thread.title}" is archived.`);
+    const owner = ownerOf(place);
+    if (thread?.deletedAt)
+      evidence.push(`Its ${thread.host} thread "${thread.title}" was deleted.`);
+    else if (thread?.archivedAt)
+      evidence.push(`Its ${thread.host} thread "${thread.title}" is archived.`);
     else if (thread !== undefined) {
-      evidence.push(`Its T3 Code thread "${thread.title}" is still open.`);
+      evidence.push(`Its ${thread.host} thread "${thread.title}" is still open.`);
       if (verdict === undefined || verdict === "orphan") verdict = "ask";
-    } else if (isT3(place) && threads === undefined) {
-      evidence.push("Its T3 Code thread state couldn't be verified.");
+    } else if (owner !== undefined && threads === undefined) {
+      evidence.push(`Its ${owner} thread state couldn't be verified.`);
       if (verdict === undefined || verdict === "orphan") verdict = "ask";
-    } else if (isT3(place) && place.kind !== "leftover" && verdict !== "live")
-      evidence.push("No T3 Code thread names it, so git alone decides.");
+    } else if (owner !== undefined && place.kind !== "leftover" && verdict !== "live")
+      evidence.push(`No ${owner} thread names it, so git alone decides.`);
     if (verdict === undefined && git?.locked) {
       verdict = "ask";
       evidence.push("git has it locked, so someone asked to keep it.");
@@ -714,9 +724,9 @@ const walkOrder: Record<Verdict, number> = {
 };
 
 /** Inspect the older database and sidecars without offering to remove any of them. */
-function legacyDatabase(current: string): Found[] {
+function legacyDatabase(site: HostSite, current: string, old: string): Found[] {
+  const { id, name } = site.adapter.host;
   const live = lstat(current);
-  const old = join(dirname(current), "state.sqlite");
   const legacy = lstat(old);
   if (!live?.isFile() || !legacy?.isFile() || legacy.mtimeMs >= live.mtimeMs) return [];
   return ["", "-wal", "-shm"].flatMap((suffix): Found[] => {
@@ -725,13 +735,13 @@ function legacyDatabase(current: string): Found[] {
     if (!st?.isFile()) return [];
     return [
       {
-        key: `t3-database-superseded${suffix}`,
-        what: `T3 Code's legacy database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
+        key: `${id}-database-superseded${suffix}`,
+        what: `${name}'s legacy database${suffix === "" ? "" : ` (${suffix.slice(1)} file)`}`,
         path,
         verdict: "unchecked",
         evidence: [
           `A newer ${basename(current)} does not prove migration completed.`,
-          "Keep the database and its sidecars together; use T3 Code to verify whether it can remove them.",
+          `Keep the database and its sidecars together; use ${name} to verify whether it can remove them.`,
         ],
         command: ["ls", "-l", "--", path],
         lastUsed: st.mtime,
@@ -743,7 +753,7 @@ function legacyDatabase(current: string): Found[] {
 export const worktrees = defineSource({
   id: "worktrees",
   description:
-    "Worktrees of T3 Code, Claude Code, Codex, Conductor, Cursor and --root, what agents leave next to them, and T3 Code's database.",
+    "Worktrees of Claude Code, Codex, Conductor, Cursor, the apps that start agents and --root, what agents leave next to them, and those apps' thread databases.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => ctx.roots.length > 0 || agentRoots(ctx, []).length > 0,
   // A run with other `--root`s shows no records of places under the earlier ones. Claude Code's
@@ -752,6 +762,7 @@ export const worktrees = defineSource({
   // read again on each call to pick up any folders found after replay scope was first needed.
   scope(ctx) {
     const roots = agentRoots(ctx, ctx.roots).map(({ dir }) => dir);
+    const databases = new Set(hostSites(ctx.home).flatMap(({ database }) => database ?? []));
     const own = new Set(roots);
     let read: { fact: unknown; includes: (entry: Entry) => boolean } | undefined;
     return (entry) => {
@@ -759,7 +770,7 @@ export const worktrees = defineSource({
       if (read === undefined || read.fact !== fact) {
         // SAFETY: this source is the only writer of facts under this key.
         const folders = claudeFolders(fact as ClaudeFolders | undefined, own);
-        read = { fact, includes: underWorktreeRoots([...roots, ...folders]) };
+        read = { fact, includes: underWorktreeRoots([...roots, ...folders], databases) };
       }
       return read.includes(entry);
     };
@@ -767,14 +778,17 @@ export const worktrees = defineSource({
   async entries(ctx: SourceContext): Promise<Found[]> {
     const start = performance.now();
     const end = ctx.deadline ?? Infinity;
-    const t3 = physicalPath(join(ctx.home, ".t3", "worktrees")) !== undefined;
-    // T3 Code answers for its own worktrees, so its threads are asked first, under a deadline of
-    // their own. A read that misses leaves every T3 Code checkout `ask`; no earlier read stands in.
+    const owners = threadSites(hostSites(ctx.home));
+    const databases = new Map(
+      owners.flatMap((site) => (site.database ? [[site.database, site]] : [])),
+    );
+    // A host answers for its own worktrees, so its threads are asked first, under a deadline of
+    // their own. A read that misses leaves that host's checkouts `ask`; no earlier read stands in.
     const threadsEnd = start + (end - start) * THREADS_SHARE;
-    const database = t3 ? t3Database(ctx.home) : undefined;
-    const threads = t3
-      ? by(readT3Threads(ctx.home, threadsEnd), end - SETTLE_MS, database ? { database } : {})
-      : Promise.resolve<ThreadRead>({});
+    const threads =
+      owners.length > 0
+        ? by(readHostThreads(owners, threadsEnd), end - SETTLE_MS, undefined)
+        : Promise.resolve(undefined);
     const env = { CODEX_HOME: ctx.env.CODEX_HOME, CLAUDE_CONFIG_DIR: ctx.env.CLAUDE_CONFIG_DIR };
     // SAFETY: this source is the only writer of facts under this key.
     const probes = ctx.facts?.lastFact(PROBES) as Probes | undefined;
@@ -804,7 +818,9 @@ export const worktrees = defineSource({
       "1",
       found.complete ? found.listing : { ...listing, ...found.listing },
     );
-    ctx.setPruningScope?.(underWorktreeRoots([...found.coveredRoots, ...found.claudeChecked]));
+    ctx.setPruningScope?.(
+      underWorktreeRoots([...found.coveredRoots, ...found.claudeChecked], databases),
+    );
     const scanned = found.complete ? found.coveredRoots : undefined;
     const updateFolders = (previous: unknown): ClaudeFolders => {
       const folders: ClaudeFolders = {};
@@ -844,7 +860,7 @@ export const worktrees = defineSource({
     const assessed = await by(
       assess([...found.seen.values()], ctx, {
         busy,
-        threads: threads.then((read) => read.threads),
+        threads,
         gitDeadline: now + (end - now) / 2,
         ...(ctx.facts === undefined ? {} : { facts: ctx.facts }),
         sizeOf: (path) => {
@@ -908,8 +924,7 @@ export const worktrees = defineSource({
       const listed = new Set(found.places.map((place) => place.path));
       for (const record of ctx.records?.all() ?? []) {
         const path = record.entry.path;
-        if (path === undefined || listed.has(path) || record.entry.id.includes(":t3-database"))
-          continue;
+        if (path === undefined || listed.has(path) || databases.has(path)) continue;
         entries.push(
           busy.has(path)
             ? {
@@ -934,23 +949,27 @@ export const worktrees = defineSource({
         );
       }
     }
-    // Cut before it listed a place, with no records to stand in, the source has no answer: T3
-    // Code's database alone would keep it out of `skipped`.
+    // Cut before it listed a place, with no records to stand in, the source has no answer: a
+    // host's database alone would keep it out of `skipped`.
     if (!found.listed && entries.length === 0) return [];
-    if (database !== undefined)
+    for (const [database, site] of databases) {
+      const { adapter } = site;
+      const name = adapter.host.name;
       entries.push({
-        key: "t3-database",
-        what: "T3 Code's database",
+        key: `${adapter.host.id}-database`,
+        what: `${name}'s database`,
         path: database,
         verdict: "ask",
         evidence: [
-          "T3 Code keeps every thread in it and has it open while it runs; deleting it loses them all.",
-          "T3 Code gives space back only when it compacts the database itself.",
+          `${name} keeps every thread in it and has it open while it runs; deleting it loses them all.`,
+          `${name} gives space back only when it compacts the database itself.`,
         ],
         command: ["whatfrees", "check", database],
         lastUsed: null,
       });
-    if (database !== undefined) entries.push(...legacyDatabase(database));
+      const old = site.paths.legacyStateDb;
+      if (old !== undefined) entries.push(...legacyDatabase(site, database, old));
+    }
     return entries;
   },
 });
@@ -980,12 +999,10 @@ export async function checkPath(
     agentRoots(ctx, []).some(
       ({ dir }) => dir === parent || (dir === dirname(parent) && groupsCheckouts(parent)),
     );
-  const t3Root = physicalPath(join(ctx.home, ".t3", "worktrees"));
-  const database = t3Database(ctx.home);
-  const threads =
-    t3Root !== undefined && path.startsWith(t3Root + sep) && database !== undefined
-      ? await t3Threads(database)
-      : undefined;
+  const owner = threadSites(hostSites(ctx.home)).find((site) =>
+    path.startsWith(site.worktrees + sep),
+  );
+  const threads = owner === undefined ? undefined : await hostThreads(owner);
   const [a] = await assess([see({ path, agent: "whatfrees check", kind, agentFile })], ctx, {
     busy,
     threads,

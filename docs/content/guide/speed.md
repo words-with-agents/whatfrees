@@ -83,7 +83,7 @@ next: whatfrees check /home/you/.codex/worktrees/9f2c/app   (re-checks a path ri
 
 ## Cache path and writes
 
-The cache lives in `$XDG_CACHE_HOME/whatfrees` (default `~/Library/Caches/whatfrees` on macOS, `~/.cache/whatfrees` on Linux). Runs write `records-v4.json` via rename and ignore caches from other builds. While T3 Code runs, whatfrees creates and removes a temporary `t3-snapshots` folder there.
+The cache lives in `$XDG_CACHE_HOME/whatfrees` (default `~/Library/Caches/whatfrees` on macOS, `~/.cache/whatfrees` on Linux). Runs write `records-v4.json` via rename and ignore caches from other builds. While a host such as T3 Code runs, whatfrees creates and removes a temporary `host-snapshots` folder there.
 
 ```sh
 touch /tmp/before; whatfrees >/dev/null; find ~ /tmp -newer /tmp/before

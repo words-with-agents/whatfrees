@@ -67,7 +67,8 @@
     "prepare": "vp config"
   },
   "dependencies": {
-    "readerly": "catalog:"
+    "readerly": "catalog:",
+    "whohosts": "^0.1.2"
   },
   "devDependencies": {
     "@types/node": "catalog:",
