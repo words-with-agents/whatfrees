@@ -391,7 +391,7 @@ interface KeptStatus {
   at: number;
 }
 
-const statusKey = (path: string) => `worktrees:status:${path}`;
+const statusKey = (path: string) => `worktrees:git-status:${path}`;
 
 /** A `git status` the budget stopped, kept under the checkout's stamp. */
 interface SlowStatus {
@@ -452,16 +452,69 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
       }
     }
   } catch (error) {
-    result.verdict = "unchecked";
-    result.outOfTime = ranOut(error);
-    if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
-    result.evidence.push(
-      error instanceof GitBudgetSpent
-        ? `The budget ran out before ${operation} answered.`
-        : `${operation} failed (${(error as Error).message}).`,
-    );
+    statusError(result, operation, error);
   }
   return result;
+}
+
+function statusError(result: Status, operation: string, error: unknown): void {
+  result.verdict = "unchecked";
+  result.outOfTime = ranOut(error);
+  if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
+  result.evidence.push(
+    error instanceof GitBudgetSpent
+      ? `The budget ran out before ${operation} answered.`
+      : `${operation} failed (${error instanceof Error ? error.message : String(error)}).`,
+  );
+}
+
+/**
+ * `git worktree remove` refuses a gitdir with `modules` unless forced (`validate_no_submodules` in
+ * git's `builtin/worktree.c`), and `git status` doesn't list every file in a gitlink's folder.
+ */
+async function submoduleData(
+  seen: Seen,
+  gitdir: string,
+  ctx: Context,
+  gate: Gate,
+  until: number,
+  facts: Facts | undefined,
+): Promise<string | undefined> {
+  if (statSync(join(gitdir, "modules"), { throwIfNoEntry: false })?.isDirectory())
+    return "Its gitdir keeps submodule repositories, so git worktree remove refuses it without --force.";
+  const {
+    place: { path },
+    sizeStamp,
+  } = seen;
+  const key = `worktrees:gitlinks:${path}`;
+  // SAFETY: this function is the only writer of facts under this key.
+  let gitlinks = facts?.fact(key, sizeStamp) as string[] | undefined;
+  if (gitlinks === undefined) {
+    const index = await git(path, ["ls-files", "--stage", "-t", "-z"], ctx, gate, until);
+    gitlinks = index.split("\0").filter((record) => record.startsWith("160000 ", 2));
+    facts?.setFact(key, sizeStamp, gitlinks);
+  }
+  for (const record of gitlinks) {
+    const name = record.slice(record.indexOf("\t") + 1);
+    // git's output is decoded as UTF-8, so a name with other bytes points somewhere else.
+    if (name.includes("�"))
+      return `Its submodule path ${name} isn't valid UTF-8, so what it holds is unknown.`;
+    const folder = join(path, name);
+    const st = lstat(folder);
+    // `S`: a sparse checkout left it out.
+    if (st === undefined && record.startsWith("S ")) continue;
+    if (st === undefined || !st.isDirectory())
+      return `Its submodule path ${name} isn't a folder, so what it holds is unknown.`;
+    let unlisted = false;
+    const names = list(folder, () => {
+      unlisted = true;
+    });
+    if (unlisted)
+      return `Its submodule folder ${name} can't be listed, so what it holds is unknown.`;
+    if (names.length > 0)
+      return `Its submodule folder ${name} isn't empty, and git status doesn't list every file in it.`;
+  }
+  return undefined;
 }
 
 function describe(seen: Seen): string {
@@ -581,12 +634,25 @@ async function assess(
   const startStatus = (state: State) => {
     if (statuses.has(state)) return;
     const { seen: s } = state;
+    const inspectSubmodules = async (answer: Status): Promise<Status> => {
+      if (answer.verdict !== undefined || s.place.kind !== "worktree" || s.git === undefined)
+        return answer;
+      try {
+        const blocker = await submoduleData(s, s.git.gitdir, ctx, gate, deadline, facts);
+        if (blocker !== undefined) {
+          return { verdict: "ask", evidence: [...answer.evidence, blocker] };
+        }
+      } catch (error) {
+        statusError(answer, "The submodule check", error);
+      }
+      return answer;
+    };
     // SAFETY: this function is the only writer of facts under this key.
     const hit = facts?.fact(statusKey(s.place.path), s.sizeStamp) as KeptStatus | undefined;
     if (hit !== undefined) {
       statuses.set(
         state,
-        Promise.resolve({
+        inspectSubmodules({
           ...(hit.verdict === undefined ? { cleanAt: hit.at } : { verdict: hit.verdict }),
           evidence: [
             ...hit.evidence,
@@ -625,7 +691,7 @@ async function assess(
         } satisfies SlowStatus);
       return answer;
     });
-    statuses.set(state, asked);
+    statuses.set(state, asked.then(inspectSubmodules));
   };
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {

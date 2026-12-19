@@ -62,6 +62,8 @@ Its repository no longer knows it: /home/you/app/.git/worktrees/app4 is gone, so
 
 ### `ask`
 
+A linked worktree is `ask` if its gitdir holds submodule repositories or whatfrees can't confirm that each submodule folder is empty. `git status` can miss files there. Folders omitted by sparse checkout don't count.
+
 A checkout is `ask` when `git status` lists ignored files, git locked it, or a standalone clone has linked worktrees elsewhere or uninspected submodules. Non-checkout folders in agent roots and pnpm stores are `ask`. A T3 Code checkout that would be `safe` or `orphan` becomes `ask` when its thread is open or the database is unreadable. Checkouts without a thread follow git alone.
 
 ```sh
