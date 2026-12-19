@@ -30,7 +30,9 @@ Totals count fresh `safe` bytes as `Free now`, `ask` plus `orphan` as `Ask first
 A checkout is `unsaved` when any of these hold:
 
 - A stash exists on its branch, or anywhere in the repository for a standalone clone.
-- Its `HEAD` is on no remote branch (git alone cannot see squash-merged PRs).
+- Its `HEAD` is on no remote branch and is no pull request's head on any remote.
+
+A squash merge leaves the branch's commits on no remote branch. GitHub keeps them as `refs/pull/<n>/head`, and GitLab as `refs/merge-requests/<n>/head`, after the merge and after the branch is deleted. So for a `HEAD` on no remote branch, whatfrees asks each remote of the repository for those refs with `git ls-remote`. It never prompts for credentials and gives each remote 1.5 seconds. Only an exact match counts: a `HEAD` with commits after the one the pull request ended on stays `unsaved`. A match makes the checkout's `git status` decide, and later runs reuse it without asking again. `--offline` asks no remote.
 - `git status` lists changed or untracked files.
 - For a standalone clone, any local branch has unpushed commits.
 
@@ -42,7 +44,7 @@ whatfrees check ~/.codex/worktrees/c3a9/app
 ```text [Output]
 ✖ no problems /home/you/.codex/worktrees/c3a9/app is unsaved: don't delete it
 
-Its HEAD a3a659c is on no remote branch; if it was squash-merged, its pull request says so.
+Its HEAD a3a659c is on no remote branch and is no pull request's head on origin.
 ```
 
 ### `orphan`

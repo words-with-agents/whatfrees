@@ -28,6 +28,8 @@ Options:
   --exact          walk every tree to the end, whatever the budget
   --all            also show entries in use or under --min
   --no-cache       don't read or write the cache
+  --offline        don't ask a checkout's remotes whether its unpushed HEAD is a pull
+                   request's head; such a checkout stays unsaved
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
   --json           print the whatfrees/report@1 document, or with map whatfrees/map@1
   --version        print the version
@@ -43,6 +45,7 @@ const options = {
   exact: { type: "boolean" },
   all: { type: "boolean" },
   "no-cache": { type: "boolean" },
+  offline: { type: "boolean" },
   require: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -268,6 +271,7 @@ function scanOptions(values: Values): ScanOptions {
     cache: values["no-cache"] !== true,
     min,
     all: values.all === true,
+    offline: values.offline === true,
   };
 }
 
@@ -347,7 +351,7 @@ export async function main(argv: readonly string[]): Promise<number> {
           "whatfrees check takes one path.",
           "Pass the path: whatfrees check <path>.",
         );
-      const result = await check(args[0]!);
+      const result = await check(args[0]!, { offline: parsed.values.offline === true });
       const passed = result.deletable && (required === undefined || result.verdict === required);
       out.set(result);
       out.write(`${result.evidence.map(stop).join(" ")}\n`);

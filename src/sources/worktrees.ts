@@ -48,6 +48,8 @@ const STALE_MS = 30 * DAY;
 const GIT_TIMEOUT_MS = 5000;
 /** The one `rev-list` that answers for every checkout of a repository may take longer. */
 const REV_LIST_TIMEOUT_MS = 30_000;
+/** How long a remote gets to list its pull request heads; past it the HEAD stays unsaved. */
+const PULL_TIMEOUT_MS = 1500;
 /** The share of the budget discovery may take; on a warm disk it needs a small part of it. */
 const DISCOVERY_SHARE = 0.4;
 /** Share a listing still going may take, so a slow disk still lists every place, read or not. */
@@ -76,6 +78,8 @@ interface Context {
   env: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
   reportTimeout?: () => void;
+  /** Don't ask the remotes whether an unpushed HEAD is a pull request's head. */
+  offline?: boolean;
 }
 
 interface State {
@@ -178,6 +182,106 @@ function unlisted(error: unknown): string {
   return error instanceof GitBudgetSpent
     ? "The budget ran out before git listed its unpushed commits."
     : `git couldn't list its unpushed commits (${(error as Error).message}).`;
+}
+
+/** A pull request whose head is a commit: the remote keeps it under that ref, merged, closed or open. */
+interface Pull {
+  remote: string;
+  ref: string;
+}
+
+const pullKey = (url: string, id: string) => `worktrees:pull:${url}:${id}`;
+
+/** `refs/pull/12/head` as `pull request #12`, `refs/merge-requests/3/head` as `merge request !3`. */
+function pullName(ref: string): string {
+  const [, kind, n] = ref.split("/");
+  return kind === "pull" ? `pull request #${n}` : `merge request !${n}`;
+}
+
+/**
+ * Which of `wanted` are the head of a pull request on one of the repository's remotes. A squash
+ * merge leaves a worktree's HEAD on no remote branch, but GitHub keeps `refs/pull/<n>/head` and
+ * GitLab `refs/merge-requests/<n>/head` after the merge, and after the branch is deleted. Only an
+ * exact match counts. Every remote is asked, so a fork's upstream answers too, without prompts
+ * and within `PULL_TIMEOUT_MS`. A match is kept for later runs: a remote doesn't move a pull
+ * request's head back. A miss isn't: the pull request may come later.
+ */
+async function pullHeads(
+  main: string,
+  wanted: readonly string[],
+  ctx: Context,
+  gate: Gate,
+  until: number,
+  facts: Facts | undefined,
+): Promise<{ found: Map<string, Pull>; asked: string[]; failed: string[] }> {
+  const found = new Map<string, Pull>();
+  const asked: string[] = [];
+  const failed: string[] = [];
+  let config = "";
+  try {
+    config = await git(main, ["config", "--get-regexp", "^remote\\..*\\.url$"], ctx, gate, until, {
+      first: true,
+    });
+  } catch {
+    // No remote at all: git exits 1 and there's nobody to ask.
+  }
+  const remotes = new Map<string, string>();
+  for (const line of config.split("\n")) {
+    const match = /^remote\.(.+)\.url (.+)$/.exec(line);
+    if (match && !remotes.has(match[2]!)) remotes.set(match[2]!, match[1]!);
+  }
+  for (const [url, remote] of remotes)
+    for (const id of wanted) {
+      // SAFETY: this function is the only writer of facts under this key.
+      const ref = facts?.fact(pullKey(url, id), id) as string | undefined;
+      if (ref !== undefined && !found.has(id)) found.set(id, { remote, ref });
+    }
+  if (wanted.every((id) => found.has(id))) return { found, asked, failed };
+  const missing = new Set(wanted.filter((id) => !found.has(id)));
+  await Promise.all(
+    Array.from(remotes, async ([url, remote]) => {
+      try {
+        // Outside the gate: the wait is the network's, and it would hold back every git status.
+        const left = Math.floor(Math.min(PULL_TIMEOUT_MS, until - performance.now()));
+        if (left <= 0) throw new GitBudgetSpent();
+        const out = await run(
+          "git",
+          [
+            "-C",
+            main,
+            "-c",
+            "credential.interactive=never",
+            "ls-remote",
+            url,
+            "refs/pull/*/head",
+            "refs/merge-requests/*/head",
+          ],
+          {
+            timeoutMs: left,
+            env: {
+              ...ctx.env,
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_ASKPASS: "true",
+              GIT_SSH_COMMAND: `${ctx.env.GIT_SSH_COMMAND ?? "ssh"} -o BatchMode=yes`,
+              LC_ALL: "C",
+            },
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          },
+        );
+        asked.push(remote);
+        for (const line of out.split("\n")) {
+          const [id, ref] = line.split("\t");
+          if (id === undefined || ref === undefined || !missing.has(id) || found.has(id)) continue;
+          found.set(id, { remote, ref });
+          facts?.setFact(pullKey(url, id), id, ref);
+        }
+      } catch {
+        failed.push(remote);
+      }
+    }),
+  );
+  return { found, asked, failed };
 }
 
 /**
@@ -308,6 +412,11 @@ async function markUnpushed(
       unpushed: [...unpushedHeads].filter((id) => heads.has(id)).sort(),
     } satisfies Reach);
   }
+  const wanted = worktreeIds.filter((id) => unpushedHeads.has(id));
+  const pulls =
+    wanted.length === 0 || ctx.offline
+      ? undefined
+      : await pullHeads(main, wanted, ctx, gate, until, facts);
   for (const s of group) {
     const id = ids.get(s.seen.git!.head);
     const kind = s.seen.place.kind;
@@ -318,10 +427,24 @@ async function markUnpushed(
       s.verdict ??= "unchecked";
       s.evidence.push(failed);
     } else if (kind === "worktree" && unpushedHeads.has(id)) {
-      s.verdict = "unsaved";
-      s.evidence.push(
-        `Its HEAD ${id.slice(0, 7)} is on no remote branch; if it was squash-merged, its pull request says so.`,
-      );
+      const pull = pulls?.found.get(id);
+      const head = `Its HEAD ${id.slice(0, 7)} is on no remote branch`;
+      if (pull !== undefined)
+        s.evidence.push(
+          `${head}, but ${pull.remote} keeps it as the head of ${pullName(pull.ref)}, merged or not.`,
+        );
+      else {
+        s.verdict = "unsaved";
+        s.evidence.push(
+          pulls === undefined
+            ? `${head}; --offline didn't ask the remotes for their pull requests.`
+            : pulls.failed.length > 0
+              ? `${head}, and ${pulls.failed.join(", ")} didn't answer for ${pulls.failed.length === 1 ? "its" : "their"} pull requests.`
+              : pulls.asked.length > 0
+                ? `${head} and is no pull request's head on ${pulls.asked.join(", ")}.`
+                : `${head}, and the repository has no remote.`,
+        );
+      }
     } else if (kind === "clone" && s.verdict === undefined) {
       // A clone takes its local branches with it, not only HEAD.
       try {

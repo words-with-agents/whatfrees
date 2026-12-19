@@ -412,6 +412,7 @@ export async function runSourcesWithOutcome(
     roots: options.roots ?? [],
     signal: controller.signal,
     deadline: ownerEnd,
+    ...(options.offline ? { offline: true } : {}),
     ...(cache === undefined ? {} : { facts: runFacts(cache, refresh) }),
   };
   // One set of walker threads for every source, so they share the machine instead of competing.
