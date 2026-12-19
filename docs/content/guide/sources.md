@@ -21,6 +21,7 @@ pnpm-store  linux, darwin  pnpm content-addressable stores: the files no project
 docker  linux, darwin  Docker (also OrbStack and Docker Desktop): build cache, unused images, stopped containers, unused volumes.
 npm  linux, darwin  npm's cache of downloaded packages.
 yarn  linux, darwin  Yarn's cache of downloaded packages, classic and berry.
+corepack  linux, darwin  The package managers Corepack downloaded.
 bun  linux, darwin  bun's install cache.
 pip  linux, darwin  pip's cache of downloads and wheels.
 uv  linux, darwin  uv's cache of downloads and builds.
@@ -48,7 +49,7 @@ tmp  linux, darwin  Folders and files in the temp folders that are yours and hav
 swap  linux  A swap file 4 GiB or more bigger than twice the swap in use, or half the RAM, on a machine that doesn't resume from swap.
 codex-sessions  linux, darwin  Codex's session transcripts from before last month: compressed in place when zstd is installed and some are still plain, deleted otherwise.
 fleetjobs-mirrors  linux, darwin  The copies of checkouts that fleetjobs keeps in ~/overflow/mirror on a host it runs jobs on.
-agent-versions  linux, darwin  Old installed versions of T3 Code, Codex, Claude Code and Corepack's package managers, next to the one in use.
+agent-versions  linux, darwin  Old installed versions of T3 Code, Codex and Claude Code, next to the one in use.
 ```
 
 Filter to one source with `--only`.
@@ -80,7 +81,7 @@ Cache, dev-tool and model sources, `codex-sessions`, `TMPDIR` and Docker's `XDG_
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
 | `worktrees` | `~/.t3/worktrees`; `$CODEX_HOME/worktrees` (`~/.codex/worktrees`); `~/conductor/workspaces`; `~/.cursor/worktrees`; `<project>/.claude/worktrees` (`$CLAUDE_CONFIG_DIR/.claude.json`, `~/.claude.json`, other agents' repos); `--root` | [Git rules](/guide/verdicts). A leftover folder is `live` if a process works in it or it changed in the last day. Otherwise it is `ask`. A file left in an agent's folder is `orphan` after 30 days. A T3 Code checkout that would be `safe` or `orphan` is `ask` while its thread is open or T3 Code's database cannot be read. | Guarded `git worktree remove` or `rm -rf`, or `whatfrees check <path>` |
-| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active, update and newer in `service-state.json`), `~/.codex/packages/standalone/releases/<v>` (`current`), `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`), and Corepack's `<home>/v1/<manager>/<version>`, where `<home>` is `COREPACK_HOME`, else `node/corepack` under `XDG_CACHE_HOME`, `LOCALAPPDATA` or `~/.cache` (keeps `lastKnownGood.json`) | `safe`. `live` when a process runs from it or works in it. `ask` when the active version is unknown. | — |
+| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active, update and newer in `service-state.json`), `~/.codex/packages/standalone/releases/<v>` (`current`) and `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`) | `safe`. `live` when a process runs from it or works in it. `ask` when the active version is unknown. | — |
 | `codex-sessions` | `$CODEX_HOME/sessions/<y>/<m>` (`~/.codex/sessions`), older than last month | `ask`; plain single-link `.jsonl` (no `.zst`) compresses in place (`upper-bound`, read by Codex/`loadsheet`) if `zstd` is on `PATH`; `rm -rf` ends sessions for good | `zstd -q --rm -- <p>`, else — |
 | `fleetjobs-mirrors` | `~/overflow/mirror` (first dir with a file); `.fleetjobs-mirror-used` or mtime; unreadable skipped | `live` if busy or used in 3d; `safe` with marker, `ask` without | — |
 
@@ -91,6 +92,7 @@ Cache, dev-tool and model sources, `codex-sessions`, `TMPDIR` and Docker's `XDG_
 | `pnpm-store` | `npm_config_store_dir`, `XDG_CONFIG_HOME` (`pnpm/rc`), `~/.npmrc`, `$PNPM_HOME/store`, `$XDG_DATA_HOME/pnpm/store`, `~/Library/pnpm/store` (macOS), `~/.local/share/pnpm/store` (Linux); `v<N>/files` | `ask` (matching major: `v3` 7–9, `v10` 10, `v11` 11–12). No `links/`: unlinked (`estimate`, 16/256). With `links/`: whole store (`upper-bound`); prune keeps active slots and pnpm 12 clones | `pnpm store prune --store-dir <store>` |
 | `npm` | `<root>/_cacache` (`npm_config_cache`, `NPM_CONFIG_CACHE`, `~/.npm`) | `safe` | `npm cache clean --force --cache <root>` |
 | `yarn` | `YARN_CACHE_FOLDER`, `$XDG_CACHE_HOME/yarn`, `~/Library/Caches/Yarn` (classic); `$YARN_GLOBAL_FOLDER/cache`, `~/.yarn/berry/cache` (berry) | `safe` (classic `ask` via env) | — |
+| `corepack` | `$COREPACK_HOME/v1`, else `node/corepack/v1` under `XDG_CACHE_HOME`, `LOCALAPPDATA` or `~/.cache` | `safe` (`ask` with `COREPACK_ENABLE_NETWORK=0`) | — |
 | `bun` | `BUN_INSTALL_CACHE_DIR`, `$BUN_INSTALL/install/cache`, `$XDG_CACHE_HOME/.bun/install/cache`, `~/.bun/install/cache` | `safe` (`ask` via `BUN_INSTALL_CACHE_DIR`) | — |
 | `pip` | `PIP_CACHE_DIR` (`http`, `http-v2`, `wheels`) or default `pip` cache | `safe` default; `ask` via env | — |
 | `uv` | `UV_CACHE_DIR`, default `uv` cache, `~/.cache/uv` | `safe` | `uv cache clean --cache-dir <path>` |
