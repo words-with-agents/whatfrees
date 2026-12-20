@@ -299,6 +299,29 @@ it("keeps a child's verdict and lower bound under an in-tree `make clean`, and c
   expect(summary.demoted).toBe(1);
 });
 
+it("keeps nested clean commands separate and folds only the children of a removal", () => {
+  const summary = summarize(
+    report([
+      entry("/src", 500 * MB, "ask", "exact", {
+        command: shellCommand(["make", "-C", "/src", "clean"]),
+      }),
+      entry("/src/tools", 300 * MB, "orphan", "exact", {
+        command: shellCommand(["make", "-C", "/src/tools", "clean"]),
+      }),
+      entry("/src/tools/cache", 100 * MB, "safe"),
+      entry("/src/tools/cache/a", 10 * MB, "ask"),
+      entry("/src/tools/cache/b", 20 * MB, "live"),
+      entry("/src/tools/docs", 50 * MB, "safe"),
+    ]),
+  );
+  expect(summary.verdicts.ask).toMatchObject({ entries: 1, atLeast: 0, atMost: 500 * MB });
+  expect(summary.verdicts.orphan).toMatchObject({ entries: 1, atLeast: 0, atMost: 300 * MB });
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 100 * MB, atMost: 100 * MB });
+  expect(summary.verdicts.safe).toMatchObject({ entries: 1, atLeast: 50 * MB, atMost: 50 * MB });
+  expect(summary.nested).toBe(2);
+  expect(summary.demoted).toBe(1);
+});
+
 it("counts a child under a tree that `make clean` leaves alone as its own bytes", () => {
   const summary = summarize(
     report([
