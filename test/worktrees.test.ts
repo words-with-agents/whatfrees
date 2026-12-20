@@ -35,7 +35,6 @@ import {
   claudeProjects,
   discover,
   hostSites,
-  hostThreads,
   readHostThreads,
 } from "../src/sources/agent-roots.ts";
 import { buildOutputSources } from "../src/sources/build-output.ts";
@@ -57,13 +56,14 @@ const env = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.com",
 };
-// Where hostThreads keeps its snapshots: inside the test's folder, on the database's filesystem.
+// Where readHostThreads keeps its snapshots: inside the test's folder, on the database's filesystem.
 const cacheHome = join(base, "xdg-cache");
 const snapshots = join(cacheHome, "whatfrees", "host-snapshots");
 const previousCache = process.env.XDG_CACHE_HOME;
 process.env.XDG_CACHE_HOME = cacheHome;
 // The one adapter whohosts ships with state, pointed at a database file of the test's choosing.
-const threadsOf = (file: string) => hostThreads({ ...hostSites(home)[0]!, database: file });
+const threadsOf = (file: string) =>
+  readHostThreads([{ ...hostSites(home)[0]!, database: file }], Infinity);
 const strace = ["/usr/bin/strace", "/bin/strace"].find((file) => existsSync(file));
 /** A cache folder on another filesystem than the database, where a hard link can't reach it. */
 const crossDevice =
@@ -726,8 +726,8 @@ describe("check", () => {
     async () => {
       const trace = join(base, "openat.txt");
       const module = join(import.meta.dirname, "../src/sources/agent-roots.ts");
-      const reader = `import { hostSites, hostThreads } from ${JSON.stringify(module)};
-        const threads = await hostThreads({ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(database)} });
+      const reader = `import { hostSites, readHostThreads } from ${JSON.stringify(module)};
+        const threads = await readHostThreads([{ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(database)} }], Infinity);
         if (threads?.get(${JSON.stringify(path("gone"))})?.title !== "Only in WAL") process.exit(1);`;
       const args = ["-f", "-e", "trace=openat", "-o", trace, process.execPath];
       await holdOpen(() =>
@@ -852,6 +852,27 @@ describe("check", () => {
     expect(threads.get(path("dirty"))?.title).toBe("Through a link");
     expect(threads.get(path("never-existed"))?.title).toBe("Gone");
     expect(threads.get(path("clean"))?.title).toBe("Aliased");
+  });
+
+  it("keeps an open thread when another host archived the same checkout", async () => {
+    const file = join(base, "archived.sqlite");
+    const db = new DatabaseSync(file);
+    db.exec(
+      "create table orchestration_v2_projection_threads (thread_id text primary key, title text, archived_at text, deleted_at text, payload_json text)",
+    );
+    db.prepare(
+      "insert into orchestration_v2_projection_threads values (?, ?, ?, null, json_object('worktreePath', ?))",
+    ).run("archived", "Archived", "2026-11-01T00:00:00Z", path("open-thread"));
+    db.close();
+    const open = hostSites(home)[0]!;
+    const archived = { ...open, database: file };
+    for (const sites of [
+      [open, archived],
+      [archived, open],
+    ]) {
+      const threads = await readHostThreads(sites, Infinity);
+      expect(threads?.get(path("open-thread"))?.title).toBe("Open work");
+    }
   });
 
   it("gives up on a host's threads at their own deadline", async () => {
@@ -990,8 +1011,8 @@ describe("check", () => {
           return spawn(command, args, options);
         };
         syncBuiltinESMExports();
-        const { hostSites, hostThreads } = await import(${JSON.stringify(module)});
-        const threads = await hostThreads({ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(file)} });
+        const { hostSites, readHostThreads } = await import(${JSON.stringify(module)});
+        const threads = await readHostThreads([{ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(file)} }], Infinity);
         writeFileSync(${JSON.stringify(result)}, JSON.stringify(threads ? [...threads.keys()] : null));`;
       await exec(process.execPath, ["--input-type=module", "-e", reader], {
         env: { ...process.env, XDG_CACHE_HOME: cacheHome },

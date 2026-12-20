@@ -67,8 +67,7 @@
     "prepare": "vp config"
   },
   "dependencies": {
-    "readerly": "catalog:",
-    "whohosts": "^0.1.2"
+    "readerly": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
@@ -78,7 +77,8 @@
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite-doctor": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "whohosts": "^0.1.2"
   },
   "engines": {
     "node": ">=22.20.0"

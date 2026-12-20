@@ -12,7 +12,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { availableParallelism, homedir } from "node:os";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import type { HostPaths } from "whohosts";
-import { adapters, type Adapter, type ThreadRow } from "whohosts/adapters";
+import type { Adapter, ThreadRow } from "whohosts/adapters";
+import { adapters, adapterModule } from "./host-adapters.ts";
 import { cacheDir } from "../cache.ts";
 
 /** Children of a leftover whose mtimes count as its last use; a bigger folder's own mtime covers the rest. */
@@ -630,14 +631,7 @@ function readState(
   timeoutMs = THREAD_READ_MS,
 ): Promise<unknown[] | undefined> {
   const root = join(cacheDir(process.env, process.platform, homedir()), "host-snapshots");
-  const args = [
-    "--",
-    database,
-    root,
-    method,
-    site.adapter.host.id,
-    import.meta.resolve("whohosts/adapters"),
-  ];
+  const args = ["--", database, root, method, site.adapter.host.id, adapterModule];
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["-e", STATE_READER, ...args], {
       signal: AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs))),
@@ -672,12 +666,17 @@ function isOpen(thread: Thread): boolean {
   return thread.deletedAt === null && thread.archivedAt === null;
 }
 
+function addThread(threads: Map<string, Thread>, key: string, thread: Thread) {
+  const previous = threads.get(key);
+  if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
+}
+
 /**
  * Threads by physical worktree path; undefined when the database can't be read within
  * `timeoutMs`. Most recorded paths are gone, so each is resolved through its folder, and only an
  * open thread's own path is followed when it's a symlink.
  */
-export async function hostThreads(
+async function hostThreads(
   site: HostSite,
   timeoutMs = THREAD_READ_MS,
 ): Promise<Map<string, Thread> | undefined> {
@@ -687,21 +686,17 @@ export async function hostThreads(
   const rows = (await readState(site, database, "threads", timeoutMs)) as ThreadRow[] | undefined;
   if (rows === undefined) return undefined;
   const threads = new Map<string, Thread>();
-  const add = (key: string, thread: Thread) => {
-    const previous = threads.get(key);
-    if (previous === undefined || !isOpen(previous)) threads.set(key, thread);
-  };
   const folders = new Map<string, string>();
   for (const { path, ...row } of rows) {
     const thread = { ...row, host: site.adapter.host.name };
     const dir = dirname(resolve(path));
     let folder = folders.get(dir);
     if (folder === undefined) folders.set(dir, (folder = physicalPath(dir) ?? dir));
-    add(join(folder, basename(path)), thread);
+    addThread(threads, join(folder, basename(path)), thread);
     // An open thread vetoes whatever its path leads to.
     if (isOpen(thread) && lstat(path)?.isSymbolicLink()) {
       const target = physicalPath(path);
-      if (target !== undefined) add(target, thread);
+      if (target !== undefined) addThread(threads, target, thread);
     }
   }
   return threads;
@@ -727,9 +722,12 @@ export async function readHostThreads(
   const timeoutMs = Number.isFinite(deadline) ? deadline - performance.now() : THREAD_READ_MS;
   if (timeoutMs <= 0) return undefined;
   const reads = await Promise.all(sites.map((site) => hostThreads(site, timeoutMs)));
-  return reads.every((read) => read !== undefined)
-    ? new Map(reads.flatMap((read) => [...read]))
-    : undefined;
+  const threads = new Map<string, Thread>();
+  for (const read of reads) {
+    if (read === undefined) return undefined;
+    for (const [key, thread] of read) addThread(threads, key, thread);
+  }
+  return threads;
 }
 
 /** Threads that read places at once: a cold disk answers many small reads in parallel far sooner. */

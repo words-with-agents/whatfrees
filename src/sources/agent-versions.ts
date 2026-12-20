@@ -2,7 +2,7 @@
 // replaced in a folder of its own. Each folder names what is active, and whatfrees keeps
 // that and anything newer.
 import { basename, join } from "node:path";
-import { adapters } from "whohosts/adapters";
+import { adapters } from "./host-adapters.ts";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, list, physicalPath, readText } from "./agent-roots.ts";
 import { removeTree } from "./places.ts";

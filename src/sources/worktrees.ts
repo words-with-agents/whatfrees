@@ -27,7 +27,6 @@ import {
   see,
   sha,
   hostSites,
-  hostThreads,
   readHostThreads,
   type ClaudeFolders,
   type Git,
@@ -1122,10 +1121,10 @@ export async function checkPath(
     agentRoots(ctx, []).some(
       ({ dir }) => dir === parent || (dir === dirname(parent) && groupsCheckouts(parent)),
     );
-  const owner = threadSites(hostSites(ctx.home)).find((site) =>
-    path.startsWith(site.worktrees + sep),
-  );
-  const threads = owner === undefined ? undefined : await hostThreads(owner);
+  const owners = threadSites(hostSites(ctx.home));
+  const threads = owners.some((site) => path.startsWith(site.worktrees + sep))
+    ? await readHostThreads(owners, Infinity)
+    : undefined;
   const [a] = await assess([see({ path, agent: "whatfrees check", kind, agentFile })], ctx, {
     busy,
     threads,

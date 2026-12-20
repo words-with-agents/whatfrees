@@ -27,8 +27,14 @@ const config: UserConfig = defineConfig({
       sources: "src/sources.ts",
       schema: "src/schema.ts",
       "measure/walk-host": "src/measure/walk-host.ts",
+      "sources/host-adapters": "src/sources/host-adapters.ts",
     },
     unbundle: true,
+    // Keep bundled adapters outside node_modules so packagers retain them.
+    outputOptions: {
+      sanitizeFileName: (name) =>
+        name.replace(/^.*node_modules\/whohosts\/dist\//, "vendor/whohosts/"),
+    },
     platform: "node",
     format: ["esm"],
     fixedExtension: true,
