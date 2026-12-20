@@ -74,4 +74,4 @@ Asks each tool first, walks under a deadline, and caches results.
 :::
 ::
 
-`npx whatfrees` is a look without installing. To run a command it prints, [install whatfrees first](/guide/installation). It writes only its cache and temporary T3 Code snapshots. Handing it to an agent? Read [the agent guide](/guide/agents).
+`npx whatfrees` is a look without installing. To run a command it prints, [install whatfrees first](/guide/installation). It writes only its cache and temporary snapshots of the hosts' thread databases. Handing it to an agent? Read [the agent guide](/guide/agents).

@@ -1,6 +1,6 @@
 // Build output inside the user's projects (AOSP `out/`, kernel builds, Gradle, Cargo and CMake
-// build folders) and the compiler caches behind them. Projects come from their owners first (T3
-// Code's projects, Claude Code's, the repositories behind agent worktrees), then from a shallow look
+// build folders) and the compiler caches behind them. Projects come from their owners first (the
+// hosts' own projects, Claude Code's, the repositories behind agent worktrees), then from a shallow look
 // at the folders people keep code in; the home folder is never walked.
 import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import type { Dirent } from "node:fs";
@@ -12,8 +12,8 @@ import {
   claudeProjects,
   lstat as lstatSync,
   readText,
-  t3Database,
-  t3ProjectRoots,
+  hostProjectRoots,
+  hostSites,
 } from "./agent-roots.ts";
 import { envPaths, placeSource, removeCache, removeTree, userCache, type Place } from "./places.ts";
 import { busyDirs } from "./process.ts";
@@ -45,7 +45,7 @@ const DISCOVERY_SHARE = 0.4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A package's folders stay while its project changed more recently than this: someone is working on it. */
 const IDLE_MS = 7 * DAY_MS;
-/** Package folders are looked for this deep under a checkout, and under a T3 Code scratch folder. */
+/** Package folders are looked for this deep under a checkout, and under a host's scratch folder. */
 const PACKAGE_DEPTH = 2;
 const SCRATCH_DEPTH = 3;
 const CACHEDIR_TAG = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -191,17 +191,26 @@ async function codeFolderProjects(ctx: SourceContext, stop: () => boolean): Prom
 /** Every project root the owners and the code folders name, each once. */
 async function projectRoots(ctx: SourceContext, stop: () => boolean): Promise<string[]> {
   const env = { CODEX_HOME: ctx.env.CODEX_HOME, CLAUDE_CONFIG_DIR: ctx.env.CLAUDE_CONFIG_DIR };
-  const database = t3Database(ctx.home);
-  const t3 = database === undefined ? [] : await t3ProjectRoots(database);
+  const sites = await Promise.all(
+    hostSites(ctx.home).map(async (site) => ({
+      name: site.adapter.host.name,
+      roots: await hostProjectRoots(site),
+    })),
+  );
+  const named = new Set(sites.flatMap(({ name, roots }) => (roots.length > 0 ? [name] : [])));
   const agents = agentRoots({ home: ctx.home, env }, []).filter(
-    // T3 Code's projects table names its repositories; Claude Code's are in `~/.claude.json`.
-    (root) => root.agent !== "Claude Code" && (root.agent !== "T3 Code" || t3.length === 0),
+    // A host's projects table names its repositories; Claude Code's are in `~/.claude.json`.
+    (root) => root.agent !== "Claude Code" && !named.has(root.agent),
   );
   const lists = await Promise.all([
     codeFolderProjects(ctx, stop),
     ...agents.map((root) => agentRepositories(ctx, root.dir)),
   ]);
-  const all = [...t3, ...claudeProjects({ home: ctx.home, env }), ...lists.flat()];
+  const all = [
+    ...sites.flatMap(({ roots }) => roots),
+    ...claudeProjects({ home: ctx.home, env }),
+    ...lists.flat(),
+  ];
   const physical = await Promise.all([...new Set(all)].map(physicalPath));
   return [...new Set(physical.filter((path) => path !== undefined))].sort();
 }
@@ -271,7 +280,7 @@ const NODE_OUTPUTS = [
   { name: ".output", kind: "nitro", what: "Nitro build output" },
 ] as const;
 
-/** What a T3 Code thread's folder holds besides packages: a Cargo build and the caches tools keep next to their work. */
+/** What a host's thread folder holds besides packages: a Cargo build and the caches tools keep next to their work. */
 const SCRATCH_OUTPUTS = [
   { name: "target", kind: "cargo", what: "Cargo build output", beside: "Cargo.toml" },
   { name: ".cache", kind: "scratch-cache", what: "tool cache" },
@@ -542,16 +551,28 @@ const projectBuilds = defineSource({
       busyDirs(ctx.platform, ctx.signal),
     ]);
     const outputs: Output[] = [];
-    // T3 Code gives each thread a folder of its own, with no checkout behind it.
-    const scratch = join(ctx.home, ".t3", "scratch");
-    const threads = (await entriesOf(scratch)).filter((child) => child.isDirectory());
+    // Some hosts give each thread a folder of its own, with no checkout behind it.
+    const threads = (
+      await Promise.all(
+        hostSites(ctx.home).flatMap(({ paths }) =>
+          paths.scratch === undefined
+            ? []
+            : [
+                entriesOf(paths.scratch).then((children) =>
+                  children
+                    .filter((child) => child.isDirectory())
+                    .map((child) => join(paths.scratch!, child.name)),
+                ),
+              ],
+        ),
+      )
+    ).flat();
     await Promise.all([
       ...roots.map(async (root) => {
         if (!stop()) outputs.push(...(await outputsOf(root)));
       }),
-      ...threads.map(async (child) => {
+      ...threads.map(async (thread) => {
         if (stop()) return;
-        const thread = join(scratch, child.name);
         outputs.push(...(await nestedOutputs(thread, SCRATCH_DEPTH, undefined, true)));
       }),
     ]);

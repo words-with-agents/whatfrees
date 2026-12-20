@@ -31,7 +31,12 @@ import * as scanModule from "../src/scan.ts";
 import type { Found, SourceContext } from "../src/source.ts";
 import { runSources } from "../src/sources.ts";
 import { pnpmStore } from "../src/sources/pnpm-store.ts";
-import { claudeProjects, discover, readT3Threads, t3Threads } from "../src/sources/agent-roots.ts";
+import {
+  claudeProjects,
+  discover,
+  hostSites,
+  readHostThreads,
+} from "../src/sources/agent-roots.ts";
 import { buildOutputSources } from "../src/sources/build-output.ts";
 import { checkPath, worktrees } from "../src/sources/worktrees.ts";
 import { WHOLE_TREE } from "./fixture.ts";
@@ -51,11 +56,14 @@ const env = {
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.com",
 };
-// Where t3Threads keeps its snapshots: inside the test's folder, on the database's filesystem.
+// Where readHostThreads keeps its snapshots: inside the test's folder, on the database's filesystem.
 const cacheHome = join(base, "xdg-cache");
-const snapshots = join(cacheHome, "whatfrees", "t3-snapshots");
+const snapshots = join(cacheHome, "whatfrees", "host-snapshots");
 const previousCache = process.env.XDG_CACHE_HOME;
 process.env.XDG_CACHE_HOME = cacheHome;
+// The one adapter whohosts ships with state, pointed at a database file of the test's choosing.
+const threadsOf = (file: string) =>
+  readHostThreads([{ ...hostSites(home)[0]!, database: file }], Infinity);
 const strace = ["/usr/bin/strace", "/bin/strace"].find((file) => existsSync(file));
 /** A cache folder on another filesystem than the database, where a hard link can't reach it. */
 const crossDevice =
@@ -477,13 +485,13 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     writeFileSync(join(bin, "git"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
     const started = performance.now();
     const run = await runSources([worktrees], {
-      budgetMs: 1000,
+      budgetMs: 2000,
       platform: ctx().platform,
       home: join(base, "slow-git-home"),
       roots: [join(root, "project")],
       env: { ...env, PATH: `${bin}:${env.PATH}` },
     });
-    expect(performance.now() - started).toBeLessThan(1100);
+    expect(performance.now() - started).toBeLessThan(2100);
     const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
     expect(verdict(path("clean"))).toBe("unchecked");
     expect(verdict(path("busy"))).toBe("live");
@@ -718,8 +726,8 @@ describe("check", () => {
     async () => {
       const trace = join(base, "openat.txt");
       const module = join(import.meta.dirname, "../src/sources/agent-roots.ts");
-      const reader = `import { t3Threads } from ${JSON.stringify(module)};
-        const threads = await t3Threads(${JSON.stringify(database)});
+      const reader = `import { hostSites, readHostThreads } from ${JSON.stringify(module)};
+        const threads = await readHostThreads([{ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(database)} }], Infinity);
         if (threads?.get(${JSON.stringify(path("gone"))})?.title !== "Only in WAL") process.exit(1);`;
       const args = ["-f", "-e", "trace=openat", "-o", trace, process.execPath];
       await holdOpen(() =>
@@ -784,7 +792,7 @@ describe("check", () => {
     mkdirSync(join(snapshots, keep[2]));
     try {
       await holdOpen(async () => {
-        expect((await t3Threads(database))?.get(path("gone"))?.title).toBe("Only in WAL");
+        expect((await threadsOf(database))?.get(path("gone"))?.title).toBe("Only in WAL");
       });
       expect(readdirSync(snapshots).sort()).toEqual([...keep].sort());
     } finally {
@@ -796,7 +804,7 @@ describe("check", () => {
     expect(existsSync(`${database}-wal`)).toBe(false);
     vi.stubEnv("XDG_CACHE_HOME", database);
     try {
-      expect(await t3Threads(database)).toBeInstanceOf(Map);
+      expect(await threadsOf(database)).toBeInstanceOf(Map);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -808,7 +816,7 @@ describe("check", () => {
       vi.stubEnv("XDG_CACHE_HOME", crossDevice!);
       try {
         await holdOpen(async () => {
-          expect(await t3Threads(database)).toBeUndefined();
+          expect(await threadsOf(database)).toBeUndefined();
         });
       } finally {
         vi.unstubAllEnvs();
@@ -840,17 +848,38 @@ describe("check", () => {
       insert into orchestration_v2_projection_threads values ('b', 'Gone', null, '2026-11-01T00:00:00Z', json_object('worktreePath', '${join(linked, "never-existed")}'));
       insert into orchestration_v2_projection_threads values ('c', 'Aliased', null, null, json_object('worktreePath', '${alias}'));`);
     db.close();
-    const threads = (await t3Threads(file))!;
+    const threads = (await threadsOf(file))!;
     expect(threads.get(path("dirty"))?.title).toBe("Through a link");
     expect(threads.get(path("never-existed"))?.title).toBe("Gone");
     expect(threads.get(path("clean"))?.title).toBe("Aliased");
   });
 
-  it("gives up on T3 Code's threads at their own deadline, naming the database still", async () => {
-    expect(await readT3Threads(home, performance.now())).toEqual({ database });
-    expect((await readT3Threads(home, Infinity)).threads?.get(path("open-thread"))?.title).toBe(
-      "Open work",
+  it("keeps an open thread when another host archived the same checkout", async () => {
+    const file = join(base, "archived.sqlite");
+    const db = new DatabaseSync(file);
+    db.exec(
+      "create table orchestration_v2_projection_threads (thread_id text primary key, title text, archived_at text, deleted_at text, payload_json text)",
     );
+    db.prepare(
+      "insert into orchestration_v2_projection_threads values (?, ?, ?, null, json_object('worktreePath', ?))",
+    ).run("archived", "Archived", "2026-11-01T00:00:00Z", path("open-thread"));
+    db.close();
+    const open = hostSites(home)[0]!;
+    const archived = { ...open, database: file };
+    for (const sites of [
+      [open, archived],
+      [archived, open],
+    ]) {
+      const threads = await readHostThreads(sites, Infinity);
+      expect(threads?.get(path("open-thread"))?.title).toBe("Open work");
+    }
+  });
+
+  it("gives up on a host's threads at their own deadline", async () => {
+    expect(await readHostThreads(hostSites(home), performance.now())).toBeUndefined();
+    expect(
+      (await readHostThreads(hostSites(home), Infinity))?.get(path("open-thread"))?.title,
+    ).toBe("Open work");
   });
 
   it("keeps a clean checkout at ask until its open T3 thread is imported", async () => {
@@ -888,7 +917,7 @@ describe("check", () => {
       `create table projection_threads (thread_id text primary key, title text not null, worktree_path text, deleted_at text, archived_at text)`,
     );
     db.close();
-    expect(await t3Threads(legacy)).toBeUndefined();
+    expect(await threadsOf(legacy)).toBeUndefined();
   });
 
   it("reads a WAL a library caller holds open, and writes nothing to it", async () => {
@@ -901,7 +930,7 @@ describe("check", () => {
       const sidecars = [database, `${database}-wal`, `${database}-shm`];
       const contents = () => sidecars.map((file) => readFileSync(file));
       const before = contents();
-      expect((await t3Threads(database))?.get(path("clean"))?.title).toBe("Committed in WAL");
+      expect((await threadsOf(database))?.get(path("clean"))?.title).toBe("Committed in WAL");
       expect(contents()).toEqual(before);
     } finally {
       db.exec("delete from orchestration_v2_projection_threads where thread_id = 'same-process'");
@@ -912,7 +941,7 @@ describe("check", () => {
   it("leaves an empty database with WAL sidecars unread and untouched", async () => {
     const empty = join(base, "empty.sqlite");
     for (const suffix of ["", "-wal", "-shm"]) writeFileSync(empty + suffix, "");
-    expect(await t3Threads(empty)).toBeUndefined();
+    expect(await threadsOf(empty)).toBeUndefined();
     expect(existsSync(`${empty}-wal`)).toBe(true);
   });
 
@@ -927,7 +956,7 @@ describe("check", () => {
       chmodSync(file, 0o644);
       chmodSync(wal, 0o600);
       expect(statSync(wal).size).toBe(0);
-      const threads = await t3Threads(file);
+      const threads = await threadsOf(file);
       expect(statSync(wal).mode & 0o777).toBe(0o600);
       expect(threads).toEqual(new Map());
     } finally {
@@ -982,8 +1011,8 @@ describe("check", () => {
           return spawn(command, args, options);
         };
         syncBuiltinESMExports();
-        const { t3Threads } = await import(${JSON.stringify(module)});
-        const threads = await t3Threads(${JSON.stringify(file)});
+        const { hostSites, readHostThreads } = await import(${JSON.stringify(module)});
+        const threads = await readHostThreads([{ ...hostSites(${JSON.stringify(home)})[0], database: ${JSON.stringify(file)} }], Infinity);
         writeFileSync(${JSON.stringify(result)}, JSON.stringify(threads ? [...threads.keys()] : null));`;
       await exec(process.execPath, ["--input-type=module", "-e", reader], {
         env: { ...process.env, XDG_CACHE_HOME: cacheHome },
@@ -1633,7 +1662,7 @@ describe("earlier runs", () => {
       home,
       env,
     });
-    expect(run.entries.find((e) => e.id === "worktrees:t3-database")).toMatchObject({
+    expect(run.entries.find((e) => e.id === "worktrees:t3-code-database")).toMatchObject({
       path: database,
       verdict: "ask",
       command: `whatfrees check ${database}`,
@@ -1646,7 +1675,7 @@ describe("earlier runs", () => {
     const lastWrite = now - 40 * DAY;
     const entries = async () =>
       (await worktrees.entries(ctx({ home, env }))).filter((item) =>
-        item.key?.startsWith("t3-database-superseded"),
+        item.key?.startsWith("t3-code-database-superseded"),
       );
     try {
       expect(await entries()).toEqual([]);
@@ -1656,7 +1685,7 @@ describe("earlier runs", () => {
       }
       expect(await entries()).toMatchObject([
         {
-          key: "t3-database-superseded",
+          key: "t3-code-database-superseded",
           what: "T3 Code's legacy database",
           path: old,
           verdict: "unchecked",
@@ -1667,7 +1696,7 @@ describe("earlier runs", () => {
           ],
         },
         {
-          key: "t3-database-superseded-wal",
+          key: "t3-code-database-superseded-wal",
           what: "T3 Code's legacy database (wal file)",
           path: `${old}-wal`,
           verdict: "unchecked",

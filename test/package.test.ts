@@ -35,7 +35,9 @@ describe("the packed package", () => {
     });
     const [tarball] = readdirSync(unpacked).filter((name) => name.endsWith(".tgz"));
     execFileSync("tar", ["-xzf", join(unpacked, tarball!), "-C", unpacked]);
-    symlinkSync(join(root, "node_modules"), join(unpacked, "package/node_modules"));
+    const modules = join(unpacked, "package/node_modules");
+    mkdirSync(modules);
+    symlinkSync(join(root, "node_modules/readerly"), join(modules, "readerly"));
     // npm pack alone takes over 10 s on a loaded machine.
   }, 60_000);
   afterAll(() => rmSync(unpacked, { recursive: true, force: true }));
@@ -44,6 +46,27 @@ describe("the packed package", () => {
     // Not recursive from the root: that walks the linked node_modules.
     const files = readdirSync(join(unpacked, "package/dist")).map((name) => `dist/${name}`);
     expect(files).toEqual(expect.arrayContaining(["dist/index.mjs", "dist/index.d.mts"]));
+  });
+
+  it("reads SQLite threads with only runtime dependencies installed", () => {
+    const reader = `
+      import { DatabaseSync } from "node:sqlite";
+      import { hostSites, readHostThreads } from "./dist/sources/agent-roots.mjs";
+      const database = process.argv[1];
+      const db = new DatabaseSync(database);
+      db.exec("create table orchestration_v2_projection_threads (thread_id text, title text, archived_at text, deleted_at text, payload_json text)");
+      db.close();
+      const sites = [{ ...hostSites(process.cwd())[0], database }];
+      const threads = await readHostThreads(sites, Infinity);
+      if (threads?.size !== 0) throw new Error("Could not read the empty thread database");
+    `;
+    execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", reader, join(unpacked, "state.db")],
+      {
+        cwd: join(unpacked, "package"),
+      },
+    );
   });
 
   it.each(["fifo", "slow-open"])(

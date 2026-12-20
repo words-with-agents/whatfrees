@@ -1,10 +1,11 @@
 // Old installed versions of the tools coding agents run on. Each updater keeps the versions it
-// replaced in a folder of its own: T3 Code, Codex and Claude Code. Each folder names what is
-// active, and whatfrees keeps that and anything newer.
+// replaced in a folder of its own. Each folder names what is active, and whatfrees keeps
+// that and anything newer.
 import { basename, join } from "node:path";
+import { adapters } from "./host-adapters.ts";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, list, physicalPath, readText } from "./agent-roots.ts";
-import { removeTree, row } from "./places.ts";
+import { removeTree } from "./places.ts";
 import { busyDirs, runningFrom } from "./process.ts";
 
 interface Installed {
@@ -17,17 +18,6 @@ interface Installed {
   newerThan?: string;
   /** What the tool does for a version that is gone. */
   again: string;
-}
-
-const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-
-function json(path: string) {
-  try {
-    return row(JSON.parse(readText(path) ?? ""));
-  } catch {
-    // Not JSON: it names nothing to keep.
-    return {};
-  }
 }
 
 /** Compares `0.1.15-nightly.20261206.5825` and `2.1.337` field by field, numbers as numbers. */
@@ -48,21 +38,24 @@ function target(link: string): string[] {
 }
 
 function installs(ctx: SourceContext): Installed[] {
-  const t3 = join(ctx.home, ".t3/runtime");
-  const state = json(join(t3, "service-state.json"));
-  const update = row(state.update);
-  const active = text(state.activeVersion);
+  const hosts = adapters.flatMap((adapter): Installed[] => {
+    const { host, state } = adapter;
+    const { home, runtimeVersions } = adapter.paths(ctx.home);
+    if (state === undefined || runtimeVersions === undefined) return [];
+    const { active, keep } = state.versions((file) => readText(join(home, file)));
+    return [
+      {
+        dir: runtimeVersions,
+        tool: host.name,
+        keep: new Set(keep),
+        ...(active === undefined ? {} : { newerThan: active }),
+        again: `${host.name} downloads a version again when an update needs it.`,
+      },
+    ];
+  });
   const codex = join(ctx.home, ".codex/packages/standalone");
   return [
-    {
-      dir: join(t3, "versions"),
-      tool: "T3 Code",
-      keep: new Set(
-        [active, text(update.fromVersion), text(update.targetVersion)].flatMap((v) => v ?? []),
-      ),
-      ...(active === undefined ? {} : { newerThan: active }),
-      again: "T3 Code downloads a version again when an update needs it.",
-    },
+    ...hosts,
     {
       dir: join(codex, "releases"),
       tool: "Codex",
@@ -80,7 +73,8 @@ function installs(ctx: SourceContext): Installed[] {
 
 export const agentVersions = defineSource({
   id: "agent-versions",
-  description: "Old installed versions of T3 Code, Codex and Claude Code, next to the one in use.",
+  description:
+    "Old installed versions of the apps that start agents, Codex and Claude Code, next to the one in use.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => installs(ctx).some(({ dir }) => lstat(dir)?.isDirectory()),
   async entries(ctx) {
