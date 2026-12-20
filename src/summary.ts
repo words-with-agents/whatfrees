@@ -78,6 +78,7 @@ interface Root {
   verdict: Verdict;
   /** A place inside it that is its own root: it keeps its own bytes, so this one's lower bound can't include them. */
   holds: boolean;
+  removes?: boolean;
 }
 
 const gitDirectory = new RegExp(`^git -C ${pathWord}$`);
@@ -147,15 +148,17 @@ export function summarize(report: Report): Summary {
   const open: Root[] = [];
   for (const { entry, inspection } of placed) {
     while (open.length > 0 && !within(entry.path!, open.at(-1)!.entry.path!)) open.pop();
-    const holder = open.find((root) => removesTree(root.entry));
+    // A removal absorbs every descendant, so it can only be the last open root.
+    const parent = open.at(-1);
     const verdict = currentVerdict(entry);
-    if (holder !== undefined) {
+    if (parent && parent.removes === undefined) parent.removes = removesTree(parent.entry);
+    if (parent?.removes) {
       if (!inspection) nested++;
-      if (order.indexOf(verdict) > order.indexOf(holder.verdict)) holder.verdict = verdict;
+      if (order.indexOf(verdict) > order.indexOf(parent.verdict)) parent.verdict = verdict;
       continue;
     }
     if (inspection) continue;
-    for (const root of open) root.holds = true;
+    if (parent) parent.holds = true;
     const root = { entry, verdict, holds: false };
     roots.push(root);
     open.push(root);
