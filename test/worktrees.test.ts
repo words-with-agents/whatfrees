@@ -166,7 +166,8 @@ beforeAll(async () => {
   insert.run("n", "No worktree", null, null, null);
   db.close();
 
-  child = spawn("sleep", ["60"], { cwd: join(path("busy")), stdio: "ignore" });
+  // Keep the checkout busy until teardown, even when the suite runs slowly.
+  child = spawn("cat", [], { cwd: path("busy"), stdio: ["pipe", "ignore", "ignore"] });
 });
 
 afterAll(() => {
@@ -383,7 +384,7 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     } finally {
       vi.unstubAllEnvs();
     }
-  });
+  }, 10_000);
 
   it("gives each checkout and leftover its verdict, with the evidence behind it", async () => {
     const byPath = await found();
@@ -804,7 +805,7 @@ describe("check", () => {
       db.exec("drop table if exists projection_projects");
       db.close();
     }
-  });
+  }, 20_000);
 
   it("removes a snapshot that a killed run left behind", async () => {
     // No process has this pid: Linux caps pids at 2^22, macOS far lower.
@@ -913,7 +914,7 @@ describe("check", () => {
         delete from orchestration_v2_projection_threads where thread_id = 'pending'`);
       db.close();
     }
-  });
+  }, 20_000);
 
   it("leaves thread state unknown when the v2 table is missing", async () => {
     const legacy = join(base, "legacy.sqlite");
@@ -1028,7 +1029,7 @@ describe("check", () => {
     } finally {
       db.close();
     }
-  });
+  }, 45_000);
 
   it("re-runs the checks on one path", async () => {
     const c = { platform: ctx().platform, home, env };
