@@ -1,5 +1,5 @@
 // Local model stores. They are big and slow to download again, so every entry is `ask`.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { access, readdir, readFile, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
 import type { Bytes } from "../schema.ts";
@@ -13,6 +13,7 @@ import {
   row,
   type Place,
 } from "./places.ts";
+import { limiter } from "./process.ts";
 
 const OLLAMA_HOST = "registry.ollama.ai";
 
@@ -49,46 +50,64 @@ function modelName(parts: readonly string[]): string {
   return `${prefix}${owner}${model}:${tag}`;
 }
 
-/** The models under `root/manifests`, each with the blobs its manifest names. */
-function readModels(root: string): Model[] {
-  const dir = join(root, "manifests");
-  let files: string[];
+async function hasPath(path: string): Promise<boolean> {
   try {
-    files = readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => join(entry.parentPath, entry.name));
+    await access(path);
+    return true;
+  } catch {
+    // Absent or unreadable: no manifests under this root.
+    return false;
+  }
+}
+
+/** The models under `root/manifests`, each with the blobs its manifest names. */
+async function readModels(root: string): Promise<Model[]> {
+  const dir = join(root, "manifests");
+  let manifests: { manifest: string; parts: string[] }[];
+  try {
+    manifests = (await readdir(dir, { recursive: true, withFileTypes: true }))
+      .flatMap((entry) => {
+        if (!entry.isFile()) return [];
+        const manifest = join(entry.parentPath, entry.name);
+        const parts = manifest.slice(dir.length + 1).split(sep);
+        return parts.length === 4 ? [{ manifest, parts }] : [];
+      })
+      .sort((a, b) => (a.manifest < b.manifest ? -1 : a.manifest > b.manifest ? 1 : 0));
   } catch {
     // No manifests directory: no model was pulled into this root.
     return [];
   }
-  const models: Model[] = [];
-  for (const manifest of files) {
-    const parts = manifest.slice(dir.length + 1).split(sep);
-    if (parts.length !== 4) continue;
-    try {
-      const body = row(JSON.parse(readFileSync(manifest, "utf8")));
-      const layers = [body.config, ...(Array.isArray(body.layers) ? body.layers : [])].filter(
-        isLayer,
-      );
-      models.push({
-        name: modelName(parts),
-        manifest,
-        layers,
-        mtime: statSync(manifest).mtime,
-      });
-    } catch {
-      // A manifest that isn't JSON isn't a model Ollama can run; deleting it frees nothing we can name.
-      continue;
-    }
-  }
-  return models;
+  const gate = limiter(32);
+  const models = await Promise.all(
+    manifests.map(({ manifest, parts }) =>
+      gate(async (): Promise<Model | undefined> => {
+        try {
+          const [raw, info] = await Promise.all([readFile(manifest, "utf8"), stat(manifest)]);
+          const body = row(JSON.parse(raw));
+          const layers = [body.config, ...(Array.isArray(body.layers) ? body.layers : [])].filter(
+            isLayer,
+          );
+          return {
+            name: modelName(parts),
+            manifest,
+            layers,
+            mtime: info.mtime,
+          };
+        } catch {
+          // A manifest that isn't JSON isn't a model Ollama can run; deleting it frees nothing we can name.
+          return undefined;
+        }
+      }),
+    ),
+  );
+  return models.filter((model) => model !== undefined);
 }
 
 /** What `ollama rm` frees per model: blobs no other model's manifest names, read from the manifests, so no blob is walked. */
-function ollamaModels(ctx: SourceContext): Found[] {
+async function ollamaModels(ctx: SourceContext): Promise<Found[]> {
+  const roots = await Promise.all(ollamaRoots(ctx).map(readModels));
   const out: Found[] = [];
-  for (const root of ollamaRoots(ctx)) {
-    const models = readModels(root);
+  for (const models of roots) {
     const users = new Map<string, number>();
     for (const model of models)
       for (const digest of new Set(model.layers.map((layer) => layer.digest)))
@@ -126,7 +145,10 @@ export const ollama = defineSource({
   id: "ollama",
   description: "Models Ollama pulled, sized from their manifests.",
   platforms: ["linux", "darwin"],
-  detect: (ctx) => ollamaRoots(ctx).some((root) => existsSync(join(root, "manifests"))),
+  detect: async (ctx) =>
+    (await Promise.all(ollamaRoots(ctx).map((root) => hasPath(join(root, "manifests"))))).some(
+      Boolean,
+    ),
   entries: ollamaModels,
 });
 
