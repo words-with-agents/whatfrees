@@ -663,6 +663,149 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(await scanWorktree()).toMatchObject({ verdict: "ask" });
   });
 
+  it("skips git ls-files for clean checkouts whose index has no gitlinks", async () => {
+    const extra = join(base, "index-fast-path");
+    const v2 = join(extra, "v2");
+    const v4 = join(extra, "v4");
+    const cleanClone = join(extra, "clean-clone");
+    const sha256Origin = join(base, "sha256-origin.git");
+    const sha256Repo = join(base, "sha256-repo");
+    const sha256Worktree = join(extra, "sha256-wt");
+    const withSub = join(extra, "with-sub");
+    mkdirSync(extra, { recursive: true });
+
+    const tip = (await git(repo, "rev-parse", "origin/main")).trim();
+    await git(repo, "worktree", "add", "-q", "--detach", v2, "origin/main");
+    await git(repo, "worktree", "add", "-q", "--detach", v4, "origin/main");
+    await git(v4, "update-index", "--index-version", "4");
+    await git(repo, "worktree", "add", "-q", "-b", "fast-path-sub", withSub, "origin/main");
+    await git(withSub, "update-index", "--add", "--cacheinfo", `160000,${tip},mod`);
+    await git(withSub, "commit", "-q", "-m", "Add gitlink");
+    await git(withSub, "push", "-q", "origin", "fast-path-sub");
+    mkdirSync(join(withSub, "mod"), { recursive: true });
+    await git(base, "clone", "-q", origin, cleanClone);
+    await git(base, "init", "-q", "--bare", "--object-format=sha256", "-b", "main", sha256Origin);
+    await git(base, "init", "-q", "--object-format=sha256", "-b", "main", sha256Repo);
+    writeFileSync(join(sha256Repo, "file.txt"), "sha256\n");
+    await git(sha256Repo, "add", ".");
+    await git(sha256Repo, "commit", "-q", "-m", "one");
+    await git(sha256Repo, "remote", "add", "origin", sha256Origin);
+    await git(sha256Repo, "push", "-q", "origin", "main");
+    await git(sha256Repo, "worktree", "add", "-q", "--detach", sha256Worktree, "origin/main");
+
+    age(v2, 3, gitdir("v2"));
+    age(v4, 3, gitdir("v4"));
+    age(withSub, 3, gitdir("with-sub"));
+    age(cleanClone, 3, join(cleanClone, ".git"));
+    age(sha256Worktree, 3, join(sha256Repo, ".git", "worktrees", "sha256-wt"));
+
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "record-ls-files-bin");
+    const calls = join(bin, "ls-files-calls");
+    mkdirSync(bin);
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+if [ "$5" = ls-files ]; then printf '%s\\n' "$2" >> "$WHATFREES_LS_FILES_CALLS"; fi
+exec "${real}" "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    const report = await worktrees.entries(
+      ctx({
+        home: join(base, "index-fast-path-home"),
+        roots: [extra],
+        env: { ...env, PATH: `${bin}:${env.PATH}`, WHATFREES_LS_FILES_CALLS: calls },
+      }),
+    );
+    const verdict = (p: string) => report.find((item) => item.path === p)?.verdict;
+    const called = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+    expect(verdict(v2)).toBe("safe");
+    expect(verdict(v4)).toBe("safe");
+    expect(verdict(cleanClone)).toBe("safe");
+    expect(verdict(sha256Worktree)).toBe("safe");
+    expect(verdict(withSub)).toBe("safe");
+    expect(called).toEqual([withSub]);
+  }, 20_000);
+
+  it("still checks gitlinks without .gitmodules and in split or sparse indexes", async () => {
+    const extra = join(base, "edge-gitlinks");
+    const bare = join(extra, "bare-gitlink");
+    const split = join(extra, "split-index");
+    const sparse = join(extra, "sparse-index");
+    mkdirSync(extra, { recursive: true });
+
+    // Bare gitlink (mode 160000 with no .gitmodules).
+    const tip = (await git(repo, "rev-parse", "origin/main")).trim();
+    await git(repo, "worktree", "add", "-q", "-b", "bare-gitlink", bare, "origin/main");
+    await git(bare, "update-index", "--add", "--cacheinfo", `160000,${tip},bare-mod`);
+    await git(bare, "commit", "-q", "-m", "Add bare gitlink");
+    await git(bare, "push", "-q", "origin", "bare-gitlink");
+    mkdirSync(join(bare, "bare-mod"), { recursive: true });
+    writeFileSync(join(bare, "bare-mod", "notes.txt"), "local\n");
+    age(bare, 3, gitdir("bare-gitlink"));
+
+    // Split index: the gitlink lives in sharedindex.* while the main index carries a `link` extension.
+    await git(repo, "worktree", "add", "-q", "--detach", split, "origin/bare-gitlink");
+    await git(split, "update-index", "--split-index");
+    writeFileSync(join(split, "bare-mod", "notes.txt"), "local\n");
+    age(split, 3, gitdir("split-index"));
+
+    // Sparse index: the gitlink sits under a collapsed `040000` directory (`sdir` extension).
+    const sparseSetup = join(base, "sparse-setup");
+    await git(repo, "worktree", "add", "-q", "-b", "nested-gitlink", sparseSetup, "origin/main");
+    mkdirSync(join(sparseSetup, "keep"), { recursive: true });
+    writeFileSync(join(sparseSetup, "keep", "ok.txt"), "ok\n");
+    await git(sparseSetup, "add", "keep/ok.txt");
+    await git(sparseSetup, "update-index", "--add", "--cacheinfo", `160000,${tip},nested/mod`);
+    await git(sparseSetup, "commit", "-q", "-m", "Add nested gitlink");
+    await git(sparseSetup, "push", "-q", "origin", "nested-gitlink");
+    await git(repo, "worktree", "remove", "--force", sparseSetup);
+
+    await git(repo, "worktree", "add", "-q", "--detach", sparse, "origin/nested-gitlink");
+    await git(sparse, "sparse-checkout", "init", "--cone", "--sparse-index");
+    await git(sparse, "sparse-checkout", "set", "keep");
+    age(sparse, 3, gitdir("sparse-index"));
+
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = join(base, "edge-ls-files-bin");
+    const calls = join(bin, "ls-files-calls");
+    mkdirSync(bin);
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+if [ "$5" = ls-files ]; then printf '%s\\n' "$2" >> "$WHATFREES_LS_FILES_CALLS"; fi
+exec "${real}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const wrappedCtx = ctx({
+      env: { ...env, PATH: `${bin}:${env.PATH}`, WHATFREES_LS_FILES_CALLS: calls },
+    });
+
+    const bareResult = await checkPath(bare, wrappedCtx);
+    expect(bareResult.verdict).toBe("ask");
+    expect(bareResult.evidence.join(" ")).toMatch(/submodule folder bare-mod isn't empty/);
+
+    const splitResult = await checkPath(split, wrappedCtx);
+    expect(splitResult.verdict).toBe("ask");
+    expect(splitResult.evidence.join(" ")).toMatch(/submodule folder bare-mod isn't empty/);
+
+    const sparseClean = await checkPath(sparse, wrappedCtx);
+    expect(sparseClean.verdict).toBe("safe");
+    expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).toEqual([bare, split, sparse]);
+
+    mkdirSync(join(sparse, "nested", "mod"), { recursive: true });
+    writeFileSync(join(sparse, "nested", "mod", "notes.txt"), "local\n");
+    age(sparse, 3, gitdir("sparse-index"));
+    const sparseStray = await checkPath(sparse, wrappedCtx);
+    expect(sparseStray.verdict).toBe("ask");
+    expect(sparseStray.evidence.join(" ")).toMatch(/submodule folder nested\/mod isn't empty/);
+  }, 20_000);
+
   it("finds nothing on a machine with no agent folders", async () => {
     const bare = { ...ctx(), home: join(base, "nobody") };
     expect(await worktrees.detect(bare)).toBe(false);
