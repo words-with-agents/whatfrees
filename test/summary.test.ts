@@ -61,7 +61,7 @@ it("counts a folder once when entries nest, and sums siblings whose names share 
     report([
       entry("/w/app", 300 * MB, "safe"),
       entry("/w/app/node_modules", 200 * MB, "safe"),
-      entry("/w/app2", 50 * MB, "safe"),
+      entry("/w/app-cache", 50 * MB, "safe"),
     ]),
   );
   expect(summary.verdicts.safe).toEqual({

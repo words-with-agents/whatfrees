@@ -1,6 +1,6 @@
 // A report reduced to sizes and counts: how much could be freed, and how sure that is.
 import { quote } from "./command.ts";
-import { within } from "./mounts.ts";
+import { pathKey, within } from "./mounts.ts";
 import type { Entry, Report, Verdict } from "./schema.ts";
 
 /** What the entries of one verdict free, each folder counted once. */
@@ -58,9 +58,6 @@ const emptyVerdicts = (): Record<Verdict, Reclaimable> => ({
   unsaved: emptyGroup(),
   live: emptyGroup(),
 });
-
-/** `/` sorts below every other character, so a folder comes right before what it holds. */
-const key = (path: string) => path.replaceAll("/", "\0");
 
 /** One path printed by `quote`, even if the quoted path contains `&&`. */
 const pathWord = String.raw`(?:/[\w@%+=:,./-]*|'/(?:[^']|'\\'')*')`;
@@ -127,19 +124,20 @@ export function summarize(report: Report): Summary {
   if (hidden) reasons.push("hidden");
   if (report.unexplained.some(({ partial }) => partial)) reasons.push("mount");
 
-  const found = report.entries.map((entry) => ({ entry, inspection: inspectionOnly(entry) }));
-  const placed = found
-    .filter(({ entry }) => entry.path !== undefined)
-    .sort((left, right) => {
-      const leftKey = key(left.entry.path!);
-      const rightKey = key(right.entry.path!);
-      if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
-      return (
-        Number(left.inspection) - Number(right.inspection) ||
-        right.entry.bytes.frees - left.entry.bytes.frees
-      );
-    });
-  const unplaced = found.filter(({ entry, inspection }) => entry.path === undefined && !inspection);
+  const placed: { entry: Entry; inspection: boolean; key: string }[] = [];
+  const unplaced: Entry[] = [];
+  for (const entry of report.entries) {
+    const inspection = inspectionOnly(entry);
+    if (entry.path !== undefined) placed.push({ entry, inspection, key: pathKey(entry.path) });
+    else if (!inspection) unplaced.push(entry);
+  }
+  placed.sort((left, right) => {
+    if (left.key !== right.key) return left.key < right.key ? -1 : 1;
+    return (
+      Number(left.inspection) - Number(right.inspection) ||
+      right.entry.bytes.frees - left.entry.bytes.frees
+    );
+  });
   const currentVerdict = ({ verdict, checkedAt }: Entry): Verdict =>
     verdict === "safe" && checkedAt !== undefined ? "ask" : verdict;
 
@@ -179,7 +177,7 @@ export function summarize(report: Report): Summary {
       if (group.atMost !== null) group.atMost = noCeiling ? null : group.atMost + frees;
     }
   };
-  for (const { entry } of unplaced) add(entry, currentVerdict(entry), true);
+  for (const entry of unplaced) add(entry, currentVerdict(entry), true);
   for (const root of roots) {
     const verdict = hidden && root.verdict === "safe" ? "ask" : root.verdict;
     if (verdict !== currentVerdict(root.entry)) demoted++;
