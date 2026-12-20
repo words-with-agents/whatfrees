@@ -31,6 +31,8 @@ Options:
   --exact          walk every tree to the end, whatever the budget
   --all            also show entries in use or under --min
   --no-cache       don't read or write the cache
+  --offline        don't ask a checkout's remotes whether its unpushed HEAD is a pull
+                   request's head; such a checkout stays unsaved
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
   --json           print the whatfrees/report@1 document, or with map whatfrees/map@1
   --version        print the version

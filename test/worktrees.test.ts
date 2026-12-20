@@ -485,13 +485,13 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     writeFileSync(join(bin, "git"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
     const started = performance.now();
     const run = await runSources([worktrees], {
-      budgetMs: 1000,
+      budgetMs: 2000,
       platform: ctx().platform,
       home: join(base, "slow-git-home"),
       roots: [join(root, "project")],
       env: { ...env, PATH: `${bin}:${env.PATH}` },
     });
-    expect(performance.now() - started).toBeLessThan(1100);
+    expect(performance.now() - started).toBeLessThan(2100);
     const verdict = (p: string) => run.entries.find((e) => e.path === p)?.verdict;
     expect(verdict(path("clean"))).toBe("unchecked");
     expect(verdict(path("busy"))).toBe("live");
@@ -569,6 +569,44 @@ PATH="$WHATFREES_TEST_REAL_PATH" exec git "$@"
     expect(verdict(path("unpushed"))).toBe("unsaved");
     expect(checked).not.toContain(path("unpushed"));
     expect(checked).toContain(path("clean"));
+  });
+
+  it("trusts a HEAD a remote keeps as a pull request's head, and keeps that answer", async () => {
+    const name = "squashed";
+    await worktree(name);
+    writeFileSync(join(path(name), "file.txt"), "squashed\n");
+    await git(path(name), "commit", "-q", "-am", "squashed");
+    age(path(name), 3, gitdir(name));
+    const head = (await git(path(name), "rev-parse", "HEAD")).trim();
+    const facts = new Map<string, { stamp: string; value: unknown }>();
+    const kept = {
+      fact: (key: string, stamp: string) =>
+        facts.get(key)?.stamp === stamp ? facts.get(key)!.value : undefined,
+      setFact: (key: string, stamp: string, value: unknown) => facts.set(key, { stamp, value }),
+      lastFact: (key: string) => facts.get(key)?.value,
+    };
+    const scanned = async (extra: Partial<SourceContext> = {}) =>
+      (await worktrees.entries(ctx(extra))).find((e) => e.path === path(name))!;
+    try {
+      const unknown = await checkPath(path(name), ctx());
+      expect(unknown.verdict).toBe("unsaved");
+      expect(unknown.evidence.join(" ")).toMatch(/is no pull request's head on origin/);
+      await git(repo, "push", "-q", "origin", `${head}:refs/pull/7/head`);
+      const pulled = await checkPath(path(name), ctx());
+      expect(pulled.verdict).toBe("safe");
+      expect(pulled.evidence.join(" ")).toMatch(/origin keeps it as the head of pull request #7/);
+      const offline = await checkPath(path(name), ctx({ offline: true }));
+      expect(offline.verdict).toBe("unsaved");
+      expect(offline.evidence.join(" ")).toMatch(/--offline/);
+      expect((await scanned({ facts: kept })).verdict).toBe("safe");
+      // The remote forgets the ref; the kept answer still holds without asking.
+      await git(origin, "update-ref", "-d", "refs/pull/7/head");
+      expect((await scanned({ facts: kept })).verdict).toBe("safe");
+      expect((await scanned()).verdict).toBe("unsaved");
+    } finally {
+      await git(repo, "worktree", "remove", "--force", path(name));
+      await git(repo, "branch", "-D", name);
+    }
   });
 
   it("does not offer recursive removal of a clone with unchecked submodules", async () => {

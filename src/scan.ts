@@ -51,6 +51,8 @@ export interface ScanOptions {
   min?: number;
   /** Keep entries below `min` and those known to be in use now. */
   all?: boolean;
+  /** Don't ask a checkout's remotes whether its unpushed HEAD is a pull request's head. */
+  offline?: boolean;
   /** Sources to choose from instead of the built-in ones. */
   sources?: readonly Source[];
 }
@@ -156,6 +158,7 @@ export async function scanWith(
         roots,
         ...(cache ? { cache } : {}),
         ...(options.exact ? { refresh: true } : {}),
+        ...(options.offline ? { offline: true } : {}),
         start,
       },
       ollama,
@@ -268,13 +271,14 @@ export async function scanWith(
 }
 
 /** Whether `path` is safe to delete now: it re-runs the liveness and unsaved checks, so run it right before deleting. */
-export async function check(path: string): Promise<CheckResult> {
+export async function check(path: string, { offline = false } = {}): Promise<CheckResult> {
   const absolute = resolve(path);
   const exists = lstatSync(absolute, { throwIfNoEntry: false }) !== undefined;
   const { verdict, evidence } = await checkPath(absolute, {
     platform: platformOf(),
     home: homedir(),
     env: process.env,
+    offline,
   });
   return {
     schema: CHECK_SCHEMA,

@@ -1,11 +1,11 @@
 // Old installed versions of the tools coding agents run on. Each updater keeps the versions it
-// replaced: the apps that start agents, Codex and Claude Code in folders of their own, Corepack in its cache. Each
-// folder names what is active, and whatfrees keeps that and anything newer.
-import { basename, join, resolve } from "node:path";
+// replaced in a folder of its own. Each folder names what is active, and whatfrees keeps
+// that and anything newer.
+import { basename, join } from "node:path";
 import { adapters } from "whohosts/adapters";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, list, physicalPath, readText } from "./agent-roots.ts";
-import { removeTree, row } from "./places.ts";
+import { removeTree } from "./places.ts";
 import { busyDirs, runningFrom } from "./process.ts";
 
 interface Installed {
@@ -18,17 +18,6 @@ interface Installed {
   newerThan?: string;
   /** What the tool does for a version that is gone. */
   again: string;
-}
-
-const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-
-function json(path: string) {
-  try {
-    return row(JSON.parse(readText(path) ?? ""));
-  } catch {
-    // Not JSON: it names nothing to keep.
-    return {};
-  }
 }
 
 /** Compares `0.1.15-nightly.20261206.5825` and `2.1.337` field by field, numbers as numbers. */
@@ -48,11 +37,6 @@ function target(link: string): string[] {
   return path === undefined ? [] : [basename(path)];
 }
 
-function corepackVersion(reference: unknown): string[] {
-  const version = /^v?(\d+\.\d+\.\d+(?:-[\w.-]+)?)(?:\+[\w.-]+)?$/.exec(text(reference) ?? "")?.[1];
-  return version === undefined ? [] : [version];
-}
-
 function installs(ctx: SourceContext): Installed[] {
   const hosts = adapters.flatMap((adapter): Installed[] => {
     const { host, state } = adapter;
@@ -70,15 +54,6 @@ function installs(ctx: SourceContext): Installed[] {
     ];
   });
   const codex = join(ctx.home, ".codex/packages/standalone");
-  const corepackHome = resolve(
-    ctx.env.COREPACK_HOME ??
-      join(
-        ctx.env.XDG_CACHE_HOME ?? ctx.env.LOCALAPPDATA ?? join(ctx.home, ".cache"),
-        "node/corepack",
-      ),
-  );
-  const corepack = join(corepackHome, "v1");
-  const known = json(join(corepackHome, "lastKnownGood.json"));
   return [
     ...hosts,
     {
@@ -93,19 +68,13 @@ function installs(ctx: SourceContext): Installed[] {
       keep: new Set(target(join(ctx.home, ".local/bin/claude"))),
       again: "Claude Code downloads a version again when it updates.",
     },
-    ...list(corepack).map((manager) => ({
-      dir: join(corepack, manager),
-      tool: `Corepack ${manager}`,
-      keep: new Set(corepackVersion(known[manager])),
-      again: "Corepack downloads a version again when a project pins it.",
-    })),
   ];
 }
 
 export const agentVersions = defineSource({
   id: "agent-versions",
   description:
-    "Old installed versions of the apps that start agents, Codex, Claude Code and Corepack's package managers, next to the one in use.",
+    "Old installed versions of the apps that start agents, Codex and Claude Code, next to the one in use.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => installs(ctx).some(({ dir }) => lstat(dir)?.isDirectory()),
   async entries(ctx) {

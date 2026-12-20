@@ -56,6 +56,8 @@ export interface RunOptions {
   cache?: Cache;
   /** Reuse nothing from `cache`, but keep what this run measures in it, as `--exact` does. */
   refresh?: boolean;
+  /** Don't ask remotes over the network. */
+  offline?: boolean;
   /** Walker threads, shared by every source in the run. */
   workers?: number;
   /** `performance.now()` when the budget started; now by default. */

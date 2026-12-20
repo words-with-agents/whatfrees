@@ -54,6 +54,26 @@ function yarn(ctx: SourceContext): Place[] {
   return [...classic, ...berry];
 }
 
+function corepack(ctx: SourceContext): Place[] {
+  const [home] = envPaths(ctx, "COREPACK_HOME");
+  const [cache] = envPaths(ctx, "XDG_CACHE_HOME", "LOCALAPPDATA");
+  const path = join(home ?? join(cache ?? join(ctx.home, ".cache"), "node", "corepack"), "v1");
+  const offline = ctx.env.COREPACK_ENABLE_NETWORK === "0";
+  return [
+    {
+      path,
+      what: "Corepack cache",
+      verdict: offline ? "ask" : "safe",
+      command: removeTree(path),
+      evidence: [
+        offline
+          ? "COREPACK_ENABLE_NETWORK=0 keeps Corepack from downloading a package manager again."
+          : "Corepack downloads the package manager a project pins again the next time it runs.",
+      ],
+    },
+  ];
+}
+
 function bun(ctx: SourceContext): Place[] {
   const [install] = envPaths(ctx, "BUN_INSTALL");
   const [xdg] = envPaths(ctx, "XDG_CACHE_HOME");
@@ -248,6 +268,11 @@ export function packageManagerSources(): Source[] {
       id: "yarn",
       description: "Yarn's cache of downloaded packages, classic and berry.",
       places: yarn,
+    }),
+    placeSource({
+      id: "corepack",
+      description: "The package managers Corepack downloaded.",
+      places: corepack,
     }),
     placeSource({ id: "bun", description: "bun's install cache.", places: bun }),
     placeSource({ id: "pip", description: "pip's cache of downloads and wheels.", places: pip }),

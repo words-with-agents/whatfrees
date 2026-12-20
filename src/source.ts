@@ -44,6 +44,8 @@ export interface SourceContext {
   reportTimeout?: () => void;
   /** Overrides the replay scope when pruning absent records after a complete run. */
   setPruningScope?: (scope: (entry: Entry) => boolean) => void;
+  /** Don't ask remotes over the network, from `--offline`. */
+  offline?: boolean;
   /** Undefined with the cache off: `--no-cache` and `--exact` ask everything again. */
   facts?: Facts;
   /** Undefined with the cache off, as `facts` is. */

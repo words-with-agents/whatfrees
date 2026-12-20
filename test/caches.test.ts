@@ -89,6 +89,33 @@ describe("one source per cache, on a fixture home", () => {
       expected: () => [],
     },
     {
+      id: "corepack",
+      platform: "linux",
+      files: [
+        ".cache/node/corepack/v1/pnpm/10.15.1/bin/pnpm.cjs",
+        ".cache/node/corepack/lastKnownGood.json",
+      ],
+      expected: (h) => [
+        [`${h}/.cache/node/corepack/v1`, "safe", `rm -rf -- ${h}/.cache/node/corepack/v1`],
+      ],
+    },
+    {
+      id: "corepack",
+      platform: "darwin",
+      files: ["corepack/v1/yarn/4.9.1/yarn.js"],
+      env: (m) => ({ COREPACK_HOME: `${m.home}/corepack`, XDG_CACHE_HOME: `${m.home}/unused` }),
+      expected: (h) => [[`${h}/corepack/v1`, "safe", `rm -rf -- ${h}/corepack/v1`]],
+    },
+    {
+      id: "corepack",
+      platform: "linux",
+      files: [".cache/node/corepack/v1/pnpm/10.15.1/bin/pnpm.cjs"],
+      env: () => ({ COREPACK_ENABLE_NETWORK: "0" }),
+      expected: (h) => [
+        [`${h}/.cache/node/corepack/v1`, "ask", `rm -rf -- ${h}/.cache/node/corepack/v1`],
+      ],
+    },
+    {
       id: "yarn",
       platform: "linux",
       files: [".cache/yarn/v6/a", ".yarn/berry/cache/b.zip"],
@@ -285,6 +312,18 @@ describe("one source per cache, on a fixture home", () => {
       platform: "darwin",
       files: [".cache/puppeteer/chrome/a"],
       expected: (h) => [[`${h}/.cache/puppeteer`, "safe", `rm -rf -- ${h}/.cache/puppeteer`]],
+    },
+    {
+      id: "github-cli",
+      platform: "linux",
+      files: [".cache/gh/run-log-1-2.zip"],
+      expected: (h) => [[`${h}/.cache/gh`, "safe", `rm -rf -- ${h}/.cache/gh`]],
+    },
+    {
+      id: "github-cli",
+      platform: "darwin",
+      files: [".cache/gh/0a/b"],
+      expected: (h) => [[`${h}/.cache/gh`, "safe", `rm -rf -- ${h}/.cache/gh`]],
     },
     {
       id: "xcode-derived-data",
@@ -523,6 +562,7 @@ describe("a machine without the tool", () => {
   const mine = [
     "npm",
     "yarn",
+    "corepack",
     "bun",
     "pip",
     "uv",
@@ -533,6 +573,7 @@ describe("a machine without the tool", () => {
     "homebrew",
     "playwright",
     "puppeteer",
+    "github-cli",
     "xcode-derived-data",
     "xcode-simulators",
     "android-sdk",

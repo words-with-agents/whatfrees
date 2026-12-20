@@ -63,31 +63,15 @@ function installAll() {
   for (const v of ["2.1.335", "2.1.336"]) write(join(claude, v));
   mkdirSync(join(home, ".local/bin"), { recursive: true });
   symlinkSync(join(claude, "2.1.336"), join(home, ".local/bin/claude"));
-  const corepack = join(home, ".cache/node/corepack");
-  for (const v of ["10.15.1", "12.26.0"]) write(join(corepack, "v1/pnpm", v, "bin/pnpm.cjs"));
-  write(
-    join(corepack, "lastKnownGood.json"),
-    JSON.stringify({ pnpm: `12.26.0+sha512.${"a".repeat(128)}` }),
-  );
 }
 
 describe("agent-versions", () => {
   it("finds the versions an agent's updater left behind, one by one", async () => {
     installAll();
     expect(await scan()).toEqual([
-      [".cache/node/corepack/v1/pnpm/10.15.1", "safe"],
       [".codex/packages/standalone/releases/0.172.0", "safe"],
       [".local/share/claude/versions/2.1.335", "safe"],
       [".t3/runtime/versions/0.1.12-nightly.1.1", "safe"],
-    ]);
-  });
-
-  it("uses Corepack's home override before XDG and the macOS default", async () => {
-    const corepack = join(home, "corepack");
-    write(join(corepack, "v1/pnpm/10.15.1/bin/pnpm.cjs"));
-    write(join(corepack, "lastKnownGood.json"), JSON.stringify({ pnpm: "12.26.0" }));
-    expect(await scan({ COREPACK_HOME: corepack, XDG_CACHE_HOME: join(home, "unused") })).toEqual([
-      ["corepack/v1/pnpm/10.15.1", "safe"],
     ]);
   });
 
@@ -104,7 +88,6 @@ describe("agent-versions", () => {
         await once(child, "spawn");
         expect(readlinkSync(`/proc/${child.pid}/exe`)).toBe(old);
         expect(await scan()).toEqual([
-          [".cache/node/corepack/v1/pnpm/10.15.1", "safe"],
           [".codex/packages/standalone/releases/0.172.0", "safe"],
           [".local/share/claude/versions/2.1.335", "safe"],
           [".t3/runtime/versions/0.1.12-nightly.1.1", "live"],
