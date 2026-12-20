@@ -16,7 +16,7 @@ import {
   hostSites,
 } from "./agent-roots.ts";
 import { envPaths, placeSource, removeCache, removeTree, userCache, type Place } from "./places.ts";
-import { busyDirs } from "./process.ts";
+import { busyDirs, limiter } from "./process.ts";
 
 /** Folders people keep code in, looked into three levels deep. */
 const CODE_FOLDERS = [
@@ -133,22 +133,27 @@ async function agentRepositories(ctx: SourceContext, root: string): Promise<stri
   const stamp = `${own.ino}:${own.mtimeMs}`;
   const known = ctx.facts?.fact(key, stamp);
   if (Array.isArray(known) && known.every((path) => typeof path === "string")) return known;
-  const repos = new Set<string>();
-  const look = async (dir: string, depth: number): Promise<void> => {
-    for (const child of await entriesOf(dir)) {
-      if (!child.isDirectory()) continue;
-      const path = join(dir, child.name);
-      const dotgit = await stat(join(path, ".git"));
-      if (dotgit?.isFile()) {
-        const repo = await repositoryOf(path);
-        if (repo !== undefined) repos.add(repo);
-      } else if (dotgit?.isDirectory()) repos.add(path);
-      // Codex keeps `<bucket>/<repo>`, Conductor `<repo>/<workspace>`.
-      else if (depth === 0) await look(path, 1);
+  const gate = limiter(32);
+  const inspect = async (path: string, depth: number): Promise<string[]> => {
+    const dotgit = await gate(() => stat(join(path, ".git")));
+    if (dotgit?.isFile()) {
+      const repo = await gate(() => repositoryOf(path));
+      return repo === undefined ? [] : [repo];
     }
+    if (dotgit?.isDirectory()) return [path];
+    // Codex keeps `<bucket>/<repo>`, Conductor `<repo>/<workspace>`.
+    return depth === 0 ? look(path, 1) : [];
   };
-  await look(root, 0);
-  const found = [...repos];
+  const look = async (dir: string, depth: number): Promise<string[]> => {
+    const children = await gate(() => entriesOf(dir));
+    const nested = await Promise.all(
+      children.flatMap((child) =>
+        child.isDirectory() ? [inspect(join(dir, child.name), depth)] : [],
+      ),
+    );
+    return nested.flat();
+  };
+  const found = [...new Set(await look(root, 0))].sort();
   ctx.facts?.setFact(key, stamp, found);
   return found;
 }
@@ -373,11 +378,18 @@ async function outputsOf(root: string): Promise<Output[]> {
   const gradle = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"];
   if (gradle.some((name) => names.has(name))) {
     if (dirs.has(".gradle")) add(join(root, ".gradle"), "gradle", "Gradle project cache");
-    for (const module of await gradleModules(root, children)) {
-      for (const name of ["build", ".cxx", ".externalNativeBuild"]) {
-        const path = join(module, name);
-        if ((await stat(path))?.isDirectory()) add(path, "gradle", `Gradle ${name} output`);
-      }
+    const modules = (await gradleModules(root, children)).sort();
+    const checks = modules.flatMap((module) =>
+      ["build", ".cxx", ".externalNativeBuild"].map((name) => ({
+        name,
+        path: join(module, name),
+      })),
+    );
+    const stats = await Promise.all(checks.map(({ path }) => stat(path)));
+    for (const [index, st] of stats.entries()) {
+      if (!st?.isDirectory()) continue;
+      const { name, path } = checks[index]!;
+      add(path, "gradle", `Gradle ${name} output`);
     }
   }
   const claimed = new Set(out.map((o) => o.path));

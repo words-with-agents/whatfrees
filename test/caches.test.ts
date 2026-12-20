@@ -752,4 +752,38 @@ describe("ollama", () => {
       command: `ls -l -- ${file}`,
     });
   });
+
+  it("reads manifests asynchronously in deterministic order and skips malformed ones", async () => {
+    const m = machine();
+    manifest(m, "registry.ollama.ai/library/zebra/latest", [["sha256:z", 200]]);
+    manifest(m, "registry.ollama.ai/library/alpha/latest", [["sha256:a", 100]]);
+    const broken = join(m.home, ".ollama/models/manifests/registry.ollama.ai/library/bad/latest");
+    mkdirSync(dirname(broken), { recursive: true });
+    writeFileSync(broken, "{not json");
+    const stray = join(m.home, ".ollama/models/manifests/stray-file");
+    writeFileSync(stray, "{}");
+
+    const source = sources.find(({ id }) => id === "ollama")!;
+    const ctx = {
+      platform: "darwin" as const,
+      home: m.home,
+      env: {},
+      roots: [],
+      signal: new AbortController().signal,
+    };
+    expect(await source.detect(ctx)).toBe(true);
+
+    let yielded = false;
+    setImmediate(() => {
+      yielded = true;
+    });
+    const pending = source.entries(ctx);
+    expect(pending).toBeInstanceOf(Promise);
+    const entries = await pending;
+    expect(yielded).toBe(true);
+    expect(entries.map((entry) => entry.what)).toEqual([
+      "Ollama model alpha:latest",
+      "Ollama model zebra:latest",
+    ]);
+  });
 });

@@ -376,6 +376,104 @@ describe("build-output", () => {
       /isn't a git checkout/,
     );
   });
+
+  async function expectConcurrentLstat(
+    paths: readonly string[],
+    run: () => Promise<Entry[]>,
+  ): Promise<Entry[]> {
+    const targets = new Set(paths);
+    const barrier = Promise.withResolvers<void>();
+    let inFlight = 0;
+    let concurrent = false;
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(lstat).mockImplementation(async (...args) => {
+      if (typeof args[0] === "string" && targets.has(args[0])) {
+        inFlight++;
+        if (inFlight === targets.size) {
+          concurrent = true;
+          barrier.resolve();
+        }
+        try {
+          await Promise.race([
+            barrier.promise,
+            new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+          ]);
+        } finally {
+          inFlight--;
+        }
+      }
+      return actual.lstat(...args);
+    });
+    try {
+      const entries = await run();
+      expect(concurrent).toBe(true);
+      return entries;
+    } finally {
+      barrier.resolve();
+      vi.mocked(lstat).mockReset();
+    }
+  }
+
+  it("discovers agent worktree repositories in parallel", async () => {
+    const repoA = join(base, "elsewhere/repo-a");
+    const repoB = join(base, "elsewhere/repo-b");
+    const wtA = join(home, ".codex/worktrees/b1/repo-a");
+    const wtB = join(home, ".codex/worktrees/b2/repo-b");
+    for (const [repo, wt] of [
+      [repoA, wtA],
+      [repoB, wtB],
+    ] as const) {
+      const meta = join(repo, ".git/worktrees/wt");
+      write(join(meta, "commondir"), "../..\n");
+      write(join(wt, ".git"), `gitdir: ${meta}\n`);
+      write(join(repo, "Cargo.toml"), "[package]\n");
+      put(join(repo, "target/debug/bin"));
+      age(repo);
+    }
+
+    const entries = await expectConcurrentLstat([join(wtA, ".git"), join(wtB, ".git")], () =>
+      scan(["build-output"]),
+    );
+    expect(entries.map((e) => e.path ?? "").sort((a, b) => a.localeCompare(b))).toEqual([
+      join(repoA, "target"),
+      join(repoB, "target"),
+    ]);
+  });
+
+  it("checks Gradle module output directories in parallel", async () => {
+    const app = join(home, "AndroidStudioProjects/ParallelGradle");
+    mkdirSync(join(app, ".git"), { recursive: true });
+    write(join(app, "settings.gradle.kts"), 'include(":app", ":lib")\n');
+    write(join(app, "app/build.gradle.kts"), "plugins {}\n");
+    write(join(app, "lib/build.gradle.kts"), "plugins {}\n");
+    put(join(app, "app/build/a.bin"));
+    put(join(app, "app/.cxx/b.bin"));
+    put(join(app, "lib/build/c.bin"));
+    age(app);
+
+    // Absent output folders are only stated by Gradle discovery, never by activity walks.
+    const entries = await expectConcurrentLstat(
+      [join(app, "app/.externalNativeBuild"), join(app, "lib/.externalNativeBuild")],
+      () => scan(["build-output"]),
+    );
+    expect(summary(entries)).toEqual([
+      [
+        "AndroidStudioProjects/ParallelGradle/app/.cxx",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/ParallelGradle/app/.cxx",
+      ],
+      [
+        "AndroidStudioProjects/ParallelGradle/app/build",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/ParallelGradle/app/build",
+      ],
+      [
+        "AndroidStudioProjects/ParallelGradle/lib/build",
+        "safe",
+        "rm -rf -- ~/AndroidStudioProjects/ParallelGradle/lib/build",
+      ],
+    ]);
+  });
 });
 
 describe("node_modules and Nuxt output", () => {
