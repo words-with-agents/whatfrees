@@ -3,6 +3,9 @@ import { dirname, join } from "node:path";
 
 const DATA = "/System/Volumes/Data";
 
+/** `/` sorts below every other character, so a folder comes right before what it holds. */
+export const pathKey = (path: string) => path.replaceAll("/", "\0");
+
 export function within(path: string, root: string): boolean {
   return path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 }

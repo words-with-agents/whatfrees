@@ -4,7 +4,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Cache } from "./cache.ts";
 import { by } from "./deadline.ts";
-import { within, type MountView, type mounts } from "./mounts.ts";
+import { pathKey, within, type MountView, type mounts } from "./mounts.ts";
 import { MAP_SCHEMA, type Entry, type MapReport } from "./schema.ts";
 
 /** How long a map stands in a scan's report. */
@@ -42,7 +42,8 @@ export async function ownedByDisk(
                 try {
                   const real = join(await realpath(dirname(path)), basename(path));
                   const { dev } = await lstat(real);
-                  return { ...place(real, dev), dev, bytes: bytes.apparent };
+                  const location = place(real, dev);
+                  return { ...location, key: pathKey(location.path), dev, bytes: bytes.apparent };
                 } catch {
                   // Gone since its source found it: it takes no space.
                   return undefined;
@@ -54,11 +55,9 @@ export async function ownedByDisk(
           ],
     ),
   );
-  // Sorted with `/` below every other character, so a folder comes right before what it holds.
-  const key = (path: string) => path.replaceAll("/", "\0");
   const sorted = placed
     .filter((p) => p !== undefined)
-    .sort((a, b) => (key(a.path) < key(b.path) ? -1 : 1));
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const out = new Map<string, Owned[]>();
   const last = new Map<number, string>();
   for (const { path, dev, volume, bytes } of sorted) {
