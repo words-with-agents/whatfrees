@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { defineConfig, type UserConfig } from "vite-plus";
 
 // The records cache is keyed by it, so another build's records start empty.
@@ -49,17 +50,16 @@ const config: UserConfig = defineConfig({
     retry: process.env.CI ? 2 : 0,
     projects: [
       { extends: true, test: { name: "unit", include: ["test/**/*.test.ts"], exclude: truth } },
-      // Truth tests compare frees with the statfs delta. On Linux they share /dev/shm, so they run
-      // one file at a time, after the rest, with no other writer moving the delta.
-      {
-        extends: true,
+      // VITEST_MAX_WORKERS can override fileParallelism. Give each statfs test file its own
+      // turn after the unit tests so other writes to /dev/shm don't change its free space delta.
+      ...truth.map((file, index) => ({
+        extends: true as const,
         test: {
-          name: "truth",
-          include: truth,
-          fileParallelism: false,
-          sequence: { groupOrder: 1 },
+          name: `truth:${basename(file, ".test.ts")}`,
+          include: [file],
+          sequence: { groupOrder: index + 1 },
         },
-      },
+      })),
     ],
   },
   staged: {
