@@ -426,9 +426,11 @@ const ACTIVITY_CONCURRENCY = 16;
 async function folderChange(dir: string, stop: () => boolean) {
   let latest = -Infinity;
   let complete = true;
+  if (stop()) return { latest, complete: false };
   const own = await stat(dir);
   if (own === undefined) return { latest, complete };
   latest = own.mtimeMs;
+  if (stop()) return { latest, complete: false };
   const children = await entriesOf(dir);
   let index = 0;
   const workers = Math.min(ACTIVITY_CONCURRENCY, children.length);
@@ -456,13 +458,15 @@ async function activity(path: string, stop: () => boolean, recent: number) {
   const pending = [path];
   let active = 0;
   await new Promise<void>((resolve) => {
+    const stopped = () => {
+      if (!done && stop()) {
+        complete = false;
+        done = true;
+      }
+      return done;
+    };
     const pump = () => {
-      while (!done && active < ACTIVITY_CONCURRENCY && pending.length > 0) {
-        if (stop()) {
-          complete = false;
-          done = true;
-          break;
-        }
+      while (active < ACTIVITY_CONCURRENCY && pending.length > 0 && !stopped()) {
         const next = pending.pop()!;
         active++;
         void visit(next);
@@ -475,13 +479,14 @@ async function activity(path: string, stop: () => boolean, recent: number) {
         if (st.mtimeMs > latest) latest = st.mtimeMs;
         if (latest > recent) {
           done = true;
-        } else if (!done && st.isDirectory()) {
+        } else if (st.isDirectory() && !stopped()) {
           const names = await readdir(next);
           if (!done) {
             for (let i = 0; i < names.length; i++) pending.push(join(next, names[i]!));
           }
         }
       } catch {
+        // An unreadable path rules out proving idleness, but another can still show activity.
         complete = false;
       } finally {
         active--;
