@@ -48,6 +48,7 @@ const options = {
   offline: { type: "boolean" },
   require: { type: "string" },
   help: { type: "boolean", short: "h" },
+  version: { type: "boolean" },
 } as const;
 
 const units: Record<string, number> = {
@@ -246,8 +247,20 @@ type Values = ReturnType<
   typeof parseArgs<{ options: typeof options; allowPositionals: true }>
 >["values"];
 
+const SCAN_ONLY_FLAGS = ["only", "root", "budget", "min", "exact", "all", "no-cache"] as const;
+
+function rejectFlags(command: string, values: Values, flags: readonly (keyof Values)[]): void {
+  const bad = flags.find((flag) => values[flag] !== undefined);
+  if (bad !== undefined) throw usageError(`--${bad} is not supported by whatfrees ${command}.`);
+}
+
 function scanOptions(values: Values): ScanOptions {
-  const only = values.only?.flatMap((ids) => ids.split(",")).filter(Boolean);
+  const only = values.only
+    ?.flatMap((ids) => ids.split(","))
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (only !== undefined && only.length === 0)
+    throw usageError("--only needs at least one source id.", "Run whatfrees sources for the ids.");
   const unknown = only?.filter((id) => !sources.some((source) => source.id === id)) ?? [];
   if (unknown.length > 0)
     throw usageError(
@@ -290,6 +303,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(usage);
     return 0;
   }
+  if (parsed?.values.version) {
+    process.stdout.write(`${version()}\n`);
+    return 0;
+  }
 
   const out = createOut<object>({
     tool: "whatfrees",
@@ -328,6 +345,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       });
     }
     if (command === "sources") {
+      rejectFlags("sources", parsed.values, [...SCAN_ONLY_FLAGS, "offline"]);
       if (args.length > 0) throw usageError(`whatfrees sources takes no arguments.`);
       out.set({
         schema: SOURCES_SCHEMA,
@@ -346,6 +364,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       return out.end();
     }
     if (command === "check") {
+      rejectFlags("check", parsed.values, SCAN_ONLY_FLAGS);
       if (args.length !== 1)
         throw usageError(
           "whatfrees check takes one path.",
