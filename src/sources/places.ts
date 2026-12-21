@@ -32,6 +32,10 @@ export function removeTree(path: string): Argv {
   return ["rm", "-rf", "--", path];
 }
 
+export function cacheTree(path: string, what: string, verdict: Verdict, evidence: string): Place {
+  return { path, what, verdict, command: removeTree(path), evidence: [evidence] };
+}
+
 /**
  * `rm -rf -- <path>` for a tool's cache directory: `safe` on the tool's own default, `ask` when
  * `variable` or a config setting points there, since that directory may hold other files.
