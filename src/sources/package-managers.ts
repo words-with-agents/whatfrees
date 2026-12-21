@@ -5,11 +5,11 @@ import { readFileSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Source, SourceContext } from "../source.ts";
 import {
+  cacheTree,
   envPaths,
   onPath,
   placeSource,
   removeCache,
-  removeTree,
   userCache,
   type Place,
 } from "./places.ts";
@@ -44,13 +44,14 @@ function yarn(ctx: SourceContext): Place[] {
   const berry = [
     ...envPaths(ctx, "YARN_GLOBAL_FOLDER").map((dir) => join(dir, "cache")),
     join(ctx.home, ".yarn", "berry", "cache"),
-  ].map<Place>((path) => ({
-    path,
-    what: "yarn berry cache",
-    verdict: "safe",
-    command: removeTree(path),
-    evidence: ["Yarn downloads a package again when an install needs it."],
-  }));
+  ].map((path) =>
+    cacheTree(
+      path,
+      "yarn berry cache",
+      "safe",
+      "Yarn downloads a package again when an install needs it.",
+    ),
+  );
   return [...classic, ...berry];
 }
 
@@ -60,17 +61,14 @@ function corepack(ctx: SourceContext): Place[] {
   const path = join(home ?? join(cache ?? join(ctx.home, ".cache"), "node", "corepack"), "v1");
   const offline = ctx.env.COREPACK_ENABLE_NETWORK === "0";
   return [
-    {
+    cacheTree(
       path,
-      what: "Corepack cache",
-      verdict: offline ? "ask" : "safe",
-      command: removeTree(path),
-      evidence: [
-        offline
-          ? "COREPACK_ENABLE_NETWORK=0 keeps Corepack from downloading a package manager again."
-          : "Corepack downloads the package manager a project pins again the next time it runs.",
-      ],
-    },
+      "Corepack cache",
+      offline ? "ask" : "safe",
+      offline
+        ? "COREPACK_ENABLE_NETWORK=0 keeps Corepack from downloading a package manager again."
+        : "Corepack downloads the package manager a project pins again the next time it runs.",
+    ),
   ];
 }
 
@@ -98,16 +96,14 @@ function pip(ctx: SourceContext): Place[] {
   const overrides = envPaths(ctx, "PIP_CACHE_DIR");
   const fallback = userCache(ctx, "pip", "pip");
   return [...new Set([...overrides, fallback])].flatMap((root) =>
-    (overrides.includes(root) ? ["http", "http-v2", "wheels"] : [""]).map((child) => {
-      const path = join(root, child);
-      return {
-        path,
-        what: "pip cache",
-        command: removeTree(path),
-        verdict: child ? "ask" : "safe",
-        evidence: ["pip downloads or builds a wheel again when an install needs it."],
-      };
-    }),
+    (overrides.includes(root) ? ["http", "http-v2", "wheels"] : [""]).map((child) =>
+      cacheTree(
+        join(root, child),
+        "pip cache",
+        child ? "ask" : "safe",
+        "pip downloads or builds a wheel again when an install needs it.",
+      ),
+    ),
   );
 }
 
@@ -132,82 +128,67 @@ function cargo(ctx: SourceContext): Place[] {
   const home = cargoHome ?? join(ctx.home, ".cargo");
   if (onPath(ctx, "cargo-cache")) {
     return [
-      {
-        path: join(home, "registry", "src"),
-        what: "cargo extracted crate sources",
-        verdict: "safe",
-        command: removeTree(join(home, "registry", "src")),
-        evidence: ["cargo extracts them again from the downloaded crates."],
-      },
-      {
-        path: join(home, "git", "checkouts"),
-        what: "cargo git checkouts",
-        verdict: "safe",
-        command: removeTree(join(home, "git", "checkouts")),
-        evidence: ["cargo checks them out again from its git database."],
-      },
+      cacheTree(
+        join(home, "registry", "src"),
+        "cargo extracted crate sources",
+        "safe",
+        "cargo extracts them again from the downloaded crates.",
+      ),
+      cacheTree(
+        join(home, "git", "checkouts"),
+        "cargo git checkouts",
+        "safe",
+        "cargo checks them out again from its git database.",
+      ),
     ];
   }
   return [
-    {
-      path: join(home, "registry"),
-      what: "cargo registry",
-      verdict: "ask",
-      command: removeTree(join(home, "registry")),
-      evidence: [
-        "cargo downloads crates again, so an offline build fails until it can reach the registry.",
-      ],
-    },
-    {
-      path: join(home, "git"),
-      what: "cargo git dependencies",
-      verdict: "ask",
-      command: removeTree(join(home, "git")),
-      evidence: [
-        "cargo clones them again, which fails for a repository that has moved or gone private.",
-      ],
-    },
+    cacheTree(
+      join(home, "registry"),
+      "cargo registry",
+      "ask",
+      "cargo downloads crates again, so an offline build fails until it can reach the registry.",
+    ),
+    cacheTree(
+      join(home, "git"),
+      "cargo git dependencies",
+      "ask",
+      "cargo clones them again, which fails for a repository that has moved or gone private.",
+    ),
   ];
 }
 
 function gradle(ctx: SourceContext): Place[] {
   const [userHome] = envPaths(ctx, "GRADLE_USER_HOME");
-  const path = join(userHome ?? join(ctx.home, ".gradle"), "caches");
   return [
-    {
-      path,
-      what: "gradle caches",
-      verdict: "safe",
-      command: removeTree(path),
-      evidence: ["Gradle downloads dependencies and rebuilds its caches on the next build."],
-    },
+    cacheTree(
+      join(userHome ?? join(ctx.home, ".gradle"), "caches"),
+      "gradle caches",
+      "safe",
+      "Gradle downloads dependencies and rebuilds its caches on the next build.",
+    ),
   ];
 }
 
 function maven(ctx: SourceContext): Place[] {
-  const path = join(ctx.home, ".m2", "repository");
   return [
-    {
-      path,
-      what: "maven local repository",
-      verdict: "ask",
-      command: removeTree(path),
-      evidence: [
-        "It also holds what `mvn install` put there from your own projects, which no remote has.",
-      ],
-    },
+    cacheTree(
+      join(ctx.home, ".m2", "repository"),
+      "maven local repository",
+      "ask",
+      "It also holds what `mvn install` put there from your own projects, which no remote has.",
+    ),
   ];
 }
 
 function homebrew(ctx: SourceContext): Place[] {
-  return [...envPaths(ctx, "HOMEBREW_CACHE"), userCache(ctx, "Homebrew", "Homebrew")].map(
-    (root) => ({
-      path: join(root, "downloads"),
-      what: "Homebrew downloads",
-      verdict: "safe",
-      command: removeTree(join(root, "downloads")),
-      evidence: ["brew downloads a bottle again when it installs or upgrades one."],
-    }),
+  return [...envPaths(ctx, "HOMEBREW_CACHE"), userCache(ctx, "Homebrew", "Homebrew")].map((root) =>
+    cacheTree(
+      join(root, "downloads"),
+      "Homebrew downloads",
+      "safe",
+      "brew downloads a bottle again when it installs or upgrades one.",
+    ),
   );
 }
 

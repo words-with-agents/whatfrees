@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAllowed, type Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
 import {
+  cacheTree,
   childDirs,
   envPaths,
   isRow,
@@ -58,26 +59,23 @@ function githubCli(ctx: SourceContext): Place[] {
   const [xdg] = envPaths(ctx, "XDG_CACHE_HOME");
   const path = join(xdg ?? join(ctx.home, ".cache"), "gh");
   return [
-    {
+    cacheTree(
       path,
-      what: "GitHub CLI cache",
-      verdict: "safe",
-      command: removeTree(path),
-      evidence: ["gh downloads run logs and cached API answers again when a command needs them."],
-    },
+      "GitHub CLI cache",
+      "safe",
+      "gh downloads run logs and cached API answers again when a command needs them.",
+    ),
   ];
 }
 
 function derivedData(ctx: SourceContext): Place[] {
-  const path = join(ctx.home, "Library", "Developer", "Xcode", "DerivedData");
   return [
-    {
-      path,
-      what: "Xcode DerivedData",
-      verdict: "safe",
-      command: removeTree(path),
-      evidence: ["Xcode rebuilds it, so the next build of each project is a full one."],
-    },
+    cacheTree(
+      join(ctx.home, "Library", "Developer", "Xcode", "DerivedData"),
+      "Xcode DerivedData",
+      "safe",
+      "Xcode rebuilds it, so the next build of each project is a full one.",
+    ),
   ];
 }
 
