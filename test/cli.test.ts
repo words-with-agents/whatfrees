@@ -35,6 +35,7 @@ describe("exit codes", () => {
     ["a comma-only source list", ["--only", ","]],
     ["a scan flag on sources", ["sources", "--only", "npm"]],
     ["a scan flag on check", ["check", home, "--min", "10MB"]],
+    ["--version on check", ["check", "--require=safe", home, "--version"]],
     ["an unknown command", ["clean"]],
     ["check without a path", ["check"]],
     ["a bad reader flag", ["--max-chars", "lots"]],

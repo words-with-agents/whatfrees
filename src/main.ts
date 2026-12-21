@@ -303,7 +303,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(usage);
     return 0;
   }
-  if (parsed?.values.version) {
+  if (parsed?.values.version && command !== "check") {
     process.stdout.write(`${version()}\n`);
     return 0;
   }
@@ -364,7 +364,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       return out.end();
     }
     if (command === "check") {
-      rejectFlags("check", parsed.values, SCAN_ONLY_FLAGS);
+      rejectFlags("check", parsed.values, [...SCAN_ONLY_FLAGS, "version"]);
       if (args.length !== 1)
         throw usageError(
           "whatfrees check takes one path.",
