@@ -250,7 +250,8 @@ describe("build-output", () => {
     const target = join(repo, "target");
     mkdirSync(join(repo, ".git"), { recursive: true });
     write(join(repo, "Cargo.toml"), "[package]\n");
-    put(join(target, "debug/tool"));
+    const debug = join(target, "debug");
+    mkdirSync(debug, { recursive: true });
     age(repo);
 
     const source = sources.find((source) => source.id === "build-output")!;
@@ -258,7 +259,7 @@ describe("build-output", () => {
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     vi.mocked(lstat).mockImplementation((...args) => {
-      if (args[0] === target) clock.mockReturnValue(80);
+      if (args[0] === debug) clock.mockReturnValue(80);
       return actual.lstat(...args);
     });
     try {
@@ -271,6 +272,7 @@ describe("build-output", () => {
         signal: new AbortController().signal,
         reportTimeout,
       });
+      expect(readdir).not.toHaveBeenCalledWith(debug);
       expect(entries).toMatchObject([{ path: target, verdict: "ask" }]);
       expect(reportTimeout).toHaveBeenCalledOnce();
     } finally {
