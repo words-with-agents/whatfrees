@@ -94,6 +94,14 @@ describe("tmp", () => {
     expect(await offered()).toHaveLength(1);
   });
 
+  it("skips scanning children of folders whose own mtime is already recent", async () => {
+    const dir = folder("fresh-dir", 1);
+    writeFileSync(join(dir, "old-child"), "x");
+    age(10, join(dir, "old-child"));
+    age(1, dir);
+    expect(await offered()).toEqual([]);
+  });
+
   it("leaves a folder alone when a process works in it", async () => {
     const busy = folder("busy", 8);
     folder("idle", 8);

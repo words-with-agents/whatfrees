@@ -28,14 +28,15 @@ async function tempFolders(ctx: SourceContext): Promise<string[]> {
   return [...new Set(physical.filter((path) => path !== undefined))];
 }
 
-/** The newest change among a folder and its direct children; a folder it can't finish reading has none. */
+/** The newest change among a folder and its direct children; stops early once newer than `cutoff`. */
 async function newestChange(
   path: string,
   own: Stats,
+  cutoff: number,
   stop: () => boolean,
 ): Promise<number | undefined> {
   let newest = own.mtimeMs;
-  if (!own.isDirectory()) return newest;
+  if (!own.isDirectory() || newest > cutoff) return newest;
   let names: string[];
   try {
     names = await readdir(path);
@@ -45,7 +46,10 @@ async function newestChange(
   for (const name of names) {
     if (stop()) return undefined;
     const child = lstat(join(path, name));
-    if (child !== undefined) newest = Math.max(newest, child.mtimeMs);
+    if (child !== undefined && child.mtimeMs > newest) {
+      newest = child.mtimeMs;
+      if (newest > cutoff) return newest;
+    }
   }
   return newest;
 }
@@ -146,6 +150,7 @@ export async function ageRule(options: {
   uid: number | undefined;
   stop: () => boolean;
   now?: number;
+  otherFiles?: readonly { name: string; stat: Stats }[];
 }): Promise<Found | undefined> {
   const rules = tmpRules(options.dirs);
   if (!rules) return undefined;
@@ -154,22 +159,11 @@ export async function ageRule(options: {
   if (makesTmp && makesTmp.name < "00-whatfrees-tmp.conf") return undefined;
   if (age !== undefined && age <= IDLE_DAYS * DAY_MS) return undefined;
   const exclusions = rules.filter(({ type }) => /^[xX]/.test(type));
-  let names: string[];
-  try {
-    names = await readdir(options.folder);
-  } catch {
-    // A temp folder we can't list holds nothing we can report.
-    return undefined;
-  }
   const cutoff = (options.now ?? Date.now()) - IDLE_DAYS * DAY_MS;
   const device = lstat(options.folder)?.dev;
   let bytes = 0;
   let files = 0;
-  for (const name of names) {
-    if (options.stop()) return undefined;
-    if (LIVE_NAMES.test(name) || exclusions.some(({ path }) => couldExclude(path, `/tmp/${name}`)))
-      continue;
-    const stat = lstat(join(options.folder, name));
+  const count = (name: string, stat: Stats | undefined) => {
     if (
       !stat?.isFile() ||
       stat.uid === options.uid ||
@@ -177,9 +171,33 @@ export async function ageRule(options: {
       stat.nlink !== 1 ||
       Math.max(stat.atimeMs, stat.mtimeMs, stat.ctimeMs, stat.birthtimeMs) >= cutoff
     )
-      continue;
+      return;
     bytes += stat.blocks * 512;
     files++;
+  };
+  if (options.otherFiles !== undefined) {
+    for (const { name, stat } of options.otherFiles) {
+      if (options.stop()) return undefined;
+      if (exclusions.some(({ path }) => couldExclude(path, `/tmp/${name}`))) continue;
+      count(name, stat);
+    }
+  } else {
+    let names: string[];
+    try {
+      names = await readdir(options.folder);
+    } catch {
+      // A temp folder we can't list holds nothing we can report.
+      return undefined;
+    }
+    for (const name of names) {
+      if (options.stop()) return undefined;
+      if (
+        LIVE_NAMES.test(name) ||
+        exclusions.some(({ path }) => couldExclude(path, `/tmp/${name}`))
+      )
+        continue;
+      count(name, lstat(join(options.folder, name)));
+    }
   }
   if (bytes === 0) return undefined;
   return {
@@ -226,8 +244,24 @@ export const tmp = defineSource({
     ]);
     const uid = process.getuid?.();
     const now = Date.now();
+    const cutoff = now - IDLE_DAYS * DAY_MS;
+    let tmpOtherFiles: { name: string; stat: Stats }[] | undefined;
+    const entryOf = (path: string, isDirectory: boolean, newest: number): Found => {
+      const days = Math.floor((now - newest) / DAY_MS);
+      return {
+        what: isDirectory ? "Old temp folder" : "Old temp file",
+        path,
+        verdict: "ask",
+        evidence: [
+          `Untouched for ${days} days; no process works in it.`,
+          "Some tools keep state in the temp folder, so look at it before you delete it.",
+        ],
+        command: removeTree(path),
+        lastUsed: new Date(newest),
+      };
+    };
     const found = await Promise.all(
-      folders.map(async (folder) => {
+      folders.map(async (folder): Promise<Found[]> => {
         let names: string[];
         try {
           names = await readdir(folder);
@@ -235,37 +269,52 @@ export const tmp = defineSource({
           // A temp folder we can't list holds nothing we can report.
           return [];
         }
-        return Promise.all(
-          names
-            .filter((name) => !LIVE_NAMES.test(name))
-            .map(async (name): Promise<Found | undefined> => {
-              const path = join(folder, name);
-              const own = lstat(path);
-              // Sockets and links belong to a program or point elsewhere; deleting them frees nothing.
-              if (own === undefined || own.uid !== uid || !(own.isDirectory() || own.isFile()))
-                return undefined;
-              if (own.isDirectory() && busy.has(path)) return undefined;
-              const newest = await newestChange(path, own, stop);
-              if (newest === undefined || now - newest < IDLE_DAYS * DAY_MS) return undefined;
-              const days = Math.floor((now - newest) / DAY_MS);
-              return {
-                what: own.isDirectory() ? "Old temp folder" : "Old temp file",
-                path,
-                verdict: "ask",
-                evidence: [
-                  `Untouched for ${days} days; no process works in it.`,
-                  "Some tools keep state in the temp folder, so look at it before you delete it.",
-                ],
-                command: removeTree(path),
-                lastUsed: new Date(newest),
-              };
-            }),
+        const collectOther = ctx.platform === "linux" && folder === "/tmp";
+        const otherFiles: { name: string; stat: Stats }[] = [];
+        const entries: Found[] = [];
+        const dirs: { path: string; own: Stats }[] = [];
+        for (const name of names) {
+          if (stop()) return entries;
+          if (LIVE_NAMES.test(name)) continue;
+          const path = join(folder, name);
+          const own = lstat(path);
+          if (own === undefined) continue;
+          if (own.uid !== uid) {
+            if (collectOther && own.isFile()) otherFiles.push({ name, stat: own });
+            continue;
+          }
+          // Sockets and links belong to a program or point elsewhere; deleting them frees nothing.
+          if (!(own.isDirectory() || own.isFile())) continue;
+          if (own.mtimeMs > cutoff) continue;
+          if (own.isDirectory()) {
+            if (!busy.has(path)) dirs.push({ path, own });
+          } else {
+            entries.push(entryOf(path, false, own.mtimeMs));
+          }
+        }
+        if (collectOther) tmpOtherFiles = otherFiles;
+        const checkedDirs = await Promise.all(
+          dirs.map(async ({ path, own }) => {
+            const newest = await newestChange(path, own, cutoff, stop);
+            return newest === undefined || newest > cutoff
+              ? undefined
+              : entryOf(path, true, newest);
+          }),
         );
+        for (const entry of checkedDirs) if (entry !== undefined) entries.push(entry);
+        return entries;
       }),
     );
     const rule =
       ctx.platform === "linux"
-        ? await ageRule({ dirs: TMPFILES_DIRS, folder: "/tmp", uid, stop })
+        ? await ageRule({
+            dirs: TMPFILES_DIRS,
+            folder: "/tmp",
+            uid,
+            stop,
+            now,
+            ...(tmpOtherFiles === undefined ? {} : { otherFiles: tmpOtherFiles }),
+          })
         : undefined;
     return [...found.flat(), rule].filter((entry) => entry !== undefined);
   },
