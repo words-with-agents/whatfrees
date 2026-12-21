@@ -31,6 +31,11 @@ describe("exit codes", () => {
     ["a negative budget", ["--budget", "-1"]],
     ["a size that isn't one", ["--min", "lots"]],
     ["an unknown source", ["--only", "nope"]],
+    ["an empty source list", ["--only", ""]],
+    ["a comma-only source list", ["--only", ","]],
+    ["a scan flag on sources", ["sources", "--only", "npm"]],
+    ["a scan flag on check", ["check", home, "--min", "10MB"]],
+    ["--version on check", ["check", "--require=safe", home, "--version"]],
     ["an unknown command", ["clean"]],
     ["check without a path", ["check"]],
     ["a bad reader flag", ["--max-chars", "lots"]],
@@ -38,6 +43,18 @@ describe("exit codes", () => {
     const { status, stdout } = run(...args, "--format", "agent");
     expect(status, stdout).toBe(2);
     expect(stdout).toMatch(/failed/);
+  });
+
+  it("trims whitespace around commas in --only", () => {
+    const { status, stdout } = run("--only", "npm, docker", "--budget", "0", "--json");
+    expect(status, stdout).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ schema: "whatfrees/report@1" });
+  });
+
+  it("prints the version when --version is passed alongside reader flags", () => {
+    const { status, stdout } = run("--version", "--format", "agent");
+    expect(status, stdout).toBe(0);
+    expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it("is 1 from check on a path that changed in the last day", () => {
