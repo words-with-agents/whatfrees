@@ -420,6 +420,8 @@ async function outputsOf(root: string): Promise<Output[]> {
   return out;
 }
 
+const ACTIVITY_CONCURRENCY = 16;
+
 /** The newest change to a folder and to what sits directly in it. */
 async function folderChange(dir: string, stop: () => boolean) {
   let latest = -Infinity;
@@ -427,14 +429,22 @@ async function folderChange(dir: string, stop: () => boolean) {
   const own = await stat(dir);
   if (own === undefined) return { latest, complete };
   latest = own.mtimeMs;
-  for (const child of await entriesOf(dir)) {
-    if (stop()) {
-      complete = false;
-      break;
-    }
-    const st = await stat(join(dir, child.name));
-    if (st !== undefined) latest = Math.max(latest, st.mtimeMs);
-  }
+  const children = await entriesOf(dir);
+  let index = 0;
+  const workers = Math.min(ACTIVITY_CONCURRENCY, children.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (index < children.length) {
+        if (stop()) {
+          complete = false;
+          return;
+        }
+        const child = children[index++]!;
+        const st = await stat(join(dir, child.name));
+        if (st !== undefined && st.mtimeMs > latest) latest = st.mtimeMs;
+      }
+    }),
+  );
   return { latest, complete };
 }
 
@@ -442,24 +452,44 @@ async function folderChange(dir: string, stop: () => boolean) {
 async function activity(path: string, stop: () => boolean, recent: number) {
   let latest = -Infinity;
   let complete = true;
+  let done = false;
   const pending = [path];
-  while (pending.length > 0) {
-    if (stop()) {
-      complete = false;
-      break;
-    }
-    const next = pending.pop()!;
-    try {
-      const st = await lstat(next);
-      latest = Math.max(latest, st.mtimeMs);
-      if (latest > recent) break;
-      if (st.isDirectory()) {
-        for (const name of await readdir(next)) pending.push(join(next, name));
+  let active = 0;
+  await new Promise<void>((resolve) => {
+    const pump = () => {
+      while (!done && active < ACTIVITY_CONCURRENCY && pending.length > 0) {
+        if (stop()) {
+          complete = false;
+          done = true;
+          break;
+        }
+        const next = pending.pop()!;
+        active++;
+        void visit(next);
       }
-    } catch {
-      complete = false;
-    }
-  }
+      if (active === 0) resolve();
+    };
+    const visit = async (next: string) => {
+      try {
+        const st = await lstat(next);
+        if (st.mtimeMs > latest) latest = st.mtimeMs;
+        if (latest > recent) {
+          done = true;
+        } else if (!done && st.isDirectory()) {
+          const names = await readdir(next);
+          if (!done) {
+            for (let i = 0; i < names.length; i++) pending.push(join(next, names[i]!));
+          }
+        }
+      } catch {
+        complete = false;
+      } finally {
+        active--;
+        pump();
+      }
+    };
+    pump();
+  });
   return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
 }
 
