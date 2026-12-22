@@ -7,36 +7,7 @@ icon: i-lucide-terminal
 
 `whatfrees` runs on Linux and macOS and stops with an error on any other platform. Pass `--` before a path starting with `-`.
 
-```sh
-whatfrees --help
-```
-
-<!-- prettier-ignore -->
-```text [Output]
-whatfrees: what deleting each thing on this disk frees, whether it's safe, and the command to run. It deletes nothing.
-
-Usage:
-  whatfrees [options]       report what can go, biggest first
-  whatfrees sources         list the sources
-  whatfrees check <path>    re-check one path right before deleting it
-  whatfrees map [<path>]    list the largest folders no entry holds, on the file system of
-                            <path> (default /); walks under it, with no budget
-
-Options:
-  --only <ids>     run only these sources, comma-separated
-  --root <dir>     also look in this directory; repeatable
-  --budget <s>     seconds for the whole scan (default 5, or 2 once a run left
-                   records); 0 asks owners and walks nothing
-  --min <size>     hide entries, and map rows, that take less, such as 200MB (default 50MB)
-  --exact          walk every tree to the end, whatever the budget
-  --all            also show entries in use or under --min
-  --no-cache       don't read or write the cache
-  --offline        don't ask a checkout's remotes whether its unpushed HEAD is a pull
-                   request's head; such a checkout stays unsaved
-  --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
-  --json           print the whatfrees/report@1 document, or with map whatfrees/map@1
-  --version        print the version
-```
+It deletes nothing. Run `whatfrees --help` for a summary or jump to [Options](#options).
 
 ## Commands
 
@@ -124,8 +95,9 @@ Largest outside every entry:
 | `--exact` | off | No deadline; ignore cache and records, re-check all, then write cache |
 | `--all` | off | Include entries in use or below `--min` |
 | `--no-cache` | off | Neither read nor write the cache |
-| `--require=<verdict>` | none | With `check` only: exit `0` only for `safe` or `orphan` |
-| `--json` | off | Print the JSON document ([JSON report](/reference/report)) |
+| `--offline` | off | Skip remote pull request checks. An unpushed HEAD stays unsaved. |
+| `--require=<verdict>` | none | Make `check` exit `0` only for the specified verdict (`safe` or `orphan`) |
+| `--json` | off | Print the [JSON document for this command](/reference/report) |
 | `--help`, `-h` | off | Print usage and exit `0` |
 | `--version` | off | Print version |
 

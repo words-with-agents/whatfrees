@@ -10,17 +10,17 @@ import type { Bytes, Entry, MapReport, Report, Verdict } from "./schema.ts";
 import { ago } from "./source.ts";
 import { sources } from "./sources.ts";
 
-const usage = `whatfrees: what deleting each thing on this disk frees, whether it's safe, and the command to run. It deletes nothing.
+const usage = `whatfrees: show reclaimable disk space, risks and commands. Nothing is deleted.
 
 Usage:
   whatfrees [options]       report what can go, biggest first
-  whatfrees sources         list the sources
+  whatfrees sources         list source IDs, platforms and descriptions
   whatfrees check <path>    re-check one path right before deleting it
   whatfrees map [<path>]    list the largest folders no entry holds, on the file system of
                             <path> (default /); walks under it, with no budget
 
 Options:
-  --only <ids>     run only these sources, comma-separated
+  --only <ids>     scan these source IDs, comma-separated or repeated
   --root <dir>     also look in this directory; repeatable
   --budget <s>     seconds for the whole scan (default ${DEFAULT_BUDGET}, or ${WARM_BUDGET} once a run left
                    records); 0 asks owners and walks nothing
@@ -31,7 +31,7 @@ Options:
   --offline        don't ask a checkout's remotes whether its unpushed HEAD is a pull
                    request's head; such a checkout stays unsaved
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
-  --json           print the whatfrees/report@1 document, or with map whatfrees/map@1
+  --json           print whatfrees/report@1, sources@1, check@1 or map@1
   --version        print the version
 `;
 
