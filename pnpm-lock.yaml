@@ -177,8 +177,8 @@ catalogs:
       specifier: ^0.3.25
       version: 0.3.25
     readerly:
-      specifier: ^0.1.1
-      version: 0.1.1
+      specifier: ^0.3.0
+      version: 0.3.0
     tsrs:
       specifier: 0.20.1-ts7.1.0-beta
       version: 0.20.1-ts7.1.0-beta
@@ -198,7 +198,7 @@ importers:
     dependencies:
       readerly:
         specifier: 'catalog:'
-        version: 0.1.1
+        version: 0.3.0
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -8016,6 +8016,10 @@ packages:
 
   readerly@0.1.1:
     resolution: {integrity: sha512-QHEZif3d193n9W7LVl0WZZGJFKF2YtEFiddo7e3VPd4qtENUFce53cA7gZMuEF6Bs4r8VRtycfhibd+68MBWfA==}
+    engines: {node: '>=22.12.0'}
+
+  readerly@0.3.0:
+    resolution: {integrity: sha512-rGpa5Q1hJ2e8u3yow+5dsn6mS/m4ATq56tLv3qajDD6YMDZoIL+8PPGmWcbihgPRi+xvU0RkIQJ6LchgyMHNyg==}
     engines: {node: '>=22.12.0'}
 
   redis-errors@1.2.0:
@@ -18025,6 +18029,8 @@ snapshots:
   readdirp@5.1.1: {}
 
   readerly@0.1.1: {}
+
+  readerly@0.3.0: {}
 
   redis-errors@1.2.0: {}
 

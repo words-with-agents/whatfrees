@@ -9,7 +9,7 @@ catalog:
   glosslint: ^0.2.3
   knip: ^6.50.0
   publint: ^0.3.25
-  readerly: ^0.1.1
+  readerly: ^0.3.0
   tsrs: 0.20.1-ts7.1.0-beta
   typescript: ^7.0.2
   vite-doctor: ^0.3.3
@@ -24,7 +24,7 @@ minimumReleaseAgeExclude:
   # words-with-agents publishes these.
   # glosslint checks the words of README.md and docs/content (lint:words).
   - glosslint@0.2.3
-  - readerly@0.1.1
+  - readerly@0.3.0
   # words-with-agents publishes whohosts.
   - whohosts@0.1.2
 
