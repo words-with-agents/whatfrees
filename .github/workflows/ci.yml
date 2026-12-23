@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         # The release calls this workflow from its dispatch and verifies on Ubuntu only: a macOS job
-        # that gets no runner is cancelled at the timeout, which fails the run and skips the publish.
+        # that gets no runner is cancelled after 15 minutes, which fails the run and skips the publish.
         # The push to main of the tagged commit runs macOS, and the publish does not wait for it.
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     timeout-minutes: 15
