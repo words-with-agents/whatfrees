@@ -23,6 +23,7 @@ describe("createSweeper", () => {
   it("finds the newest change under the paths it is given, without following links", async () => {
     mkdirSync(join(dir, "a/b"), { recursive: true });
     const written = new Date(Date.now() - 3 * day);
+    written.setMilliseconds(0);
     writeFileSync(join(dir, "a/b/file"), "x");
     // A link to somewhere newer counts with its own time, not its target's.
     symlinkSync(tmpdir(), join(dir, "a/link"));

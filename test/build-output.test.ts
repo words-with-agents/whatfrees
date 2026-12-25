@@ -33,6 +33,8 @@ vi.mock("node:fs/promises", { spy: true });
 const volume = makeScratch();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
 const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+// Fractional seconds can round down in utimes and lose a millisecond when converted back to Date.
+old.setMilliseconds(0);
 let base: string;
 let home: string;
 beforeEach(() => {
