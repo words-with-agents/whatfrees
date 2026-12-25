@@ -49,10 +49,13 @@ const GIT_TIMEOUT_MS = 5000;
 const REV_LIST_TIMEOUT_MS = 30_000;
 /** How long a remote gets to list its pull request heads; past it the HEAD stays unsaved. */
 const PULL_TIMEOUT_MS = 1500;
-/** The share of the budget discovery may take; on a warm disk it needs a small part of it. */
-const DISCOVERY_SHARE = 0.4;
-/** Share a listing still going may take, so a slow disk still lists every place, read or not. */
-const LISTING_SHARE = 0.7;
+/**
+ * The share of the budget discovery may take once its threads are up: a warm run reads every
+ * place in it, and a slow disk stops it there, leaving the rest to git.
+ */
+const DISCOVERY_SHARE = 0.55;
+/** Share a listing still going may take, and the most that starting the threads moves the deadline. */
+const LISTING_SHARE = 0.8;
 /**
  * The share of the budget a host's threads may take: they're read from the start, beside
  * discovery, and are needed only once git has answered, at about this share.
