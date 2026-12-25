@@ -38,6 +38,7 @@ import {
   type Thread,
 } from "./agent-roots.ts";
 import { busyDirs, limiter, ProcessTimeout, run } from "./process.ts";
+import { remoteTips } from "./remote-tips.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 /** A checkout changed more recently than this is `live`: an agent may come back to it. */
@@ -341,22 +342,32 @@ async function markUnpushed(
       group.filter((s) => s.seen.place.kind === "worktree").map((s) => ids.get(s.seen.git!.head)),
     ),
   ].filter((id) => id !== undefined);
-  const tips = new Set<string>();
+  let tips = new Set<string>();
   let enumerated = false;
   if (worktreeIds.length > 0) {
-    try {
-      const out = await git(
-        main,
-        ["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
-        ctx,
-        gate,
-        until,
-        { first: true },
-      );
-      for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
+    // Without facts, as in `whatfrees check`, git lists the tips: a deletion rests on that answer.
+    // The read gets the time a git call gets, so a stalled disk costs the same.
+    const read =
+      facts &&
+      (await remoteTips(common, ctx.env, Math.min(until, performance.now() + GIT_TIMEOUT_MS)));
+    if (read) {
+      tips = read;
       enumerated = true;
-    } catch {
-      // If Git couldn't enumerate the tips, try the walk without the shortcut.
+    } else {
+      try {
+        const out = await git(
+          main,
+          ["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
+          ctx,
+          gate,
+          until,
+          { first: true },
+        );
+        for (const id of out.split("\n")) if (sha.test(id)) tips.add(id);
+        enumerated = true;
+      } catch {
+        // If Git couldn't enumerate the tips, try the walk without the shortcut.
+      }
     }
   }
   const stamp = enumerated && facts !== undefined ? reachStamp(common, tips) : undefined;

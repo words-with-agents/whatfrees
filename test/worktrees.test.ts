@@ -1630,6 +1630,45 @@ describe("earlier runs", () => {
     }
   });
 
+  it("reads the remote tips from the ref files, and asks git only for a layout it doesn't know", async () => {
+    const real = join((await git(base, "--exec-path")).trim(), "git");
+    const bin = mkdtempSync(join(base, "count-for-each-ref-"));
+    const calls = join(bin, "calls");
+    writeFileSync(calls, "");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nfor a; do [ "$a" = for-each-ref ] && echo "$2" >> "${calls}"; done\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const callEnv = { ...env, PATH: `${bin}:${env.PATH}` };
+    const asked = () => readFileSync(calls, "utf8").split("\n").filter(Boolean);
+    const scanned = async () => {
+      const run = await runSources([worktrees], {
+        budgetMs: Infinity,
+        platform: ctx().platform,
+        home,
+        env: callEnv,
+        cache: (cache = await openCache(cacheHome)),
+      });
+      await cache.save();
+      return run.entries.find((e) => e.path === sized)!;
+    };
+    expect((await scanned()).verdict).toBe("safe");
+    expect(asked()).toEqual([]);
+    // `check` rests a deletion on git's own list.
+    await checkPath(sized, ctx({ env: callEnv }));
+    expect(asked()).toEqual([repo]);
+    const odd = join(repo, ".git", "refs", "remotes", "origin", "odd");
+    writeFileSync(odd, "not a ref\n");
+    try {
+      expect((await scanned()).verdict).toBe("safe");
+      expect(asked()).toEqual([repo, repo]);
+    } finally {
+      rmSync(odd);
+      rmSync(bin, { recursive: true });
+    }
+  });
+
   it("never reuses liveness: a process or a recent change makes a cached place live", async () => {
     await entry();
     expect((await entry()).verdict).toBe("safe");
