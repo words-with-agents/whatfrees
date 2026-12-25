@@ -607,6 +607,99 @@ describe("a machine without the tool", () => {
   });
 });
 
+describe("a cache the environment moves", () => {
+  it("cleans the npm cache that NPM_CONFIG_CACHE names, beside the default one", async () => {
+    const m = machine();
+    put(join(m.home, "shared/npm/_cacache/a"));
+    put(join(m.home, ".npm/_cacache/b"));
+    const report = await run("npm", "linux", m, { NPM_CONFIG_CACHE: `${m.home}/shared/npm` });
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/.npm/_cacache`, "safe", `npm cache clean --force --cache ${m.home}/.npm`],
+      [
+        `${m.home}/shared/npm/_cacache`,
+        "safe",
+        `npm cache clean --force --cache ${m.home}/shared/npm`,
+      ],
+    ]);
+  });
+
+  it("finds the berry cache under YARN_GLOBAL_FOLDER", async () => {
+    const m = machine();
+    put(join(m.home, "yg/cache/a.zip"));
+    const report = await run("yarn", "linux", m, { YARN_GLOBAL_FOLDER: `${m.home}/yg` });
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/yg/cache`, "safe", `rm -rf -- ${m.home}/yg/cache`],
+    ]);
+  });
+
+  it("finds bun's cache under BUN_INSTALL and under XDG_CACHE_HOME", async () => {
+    const m = machine();
+    put(join(m.home, "bun/install/cache/a"));
+    put(join(m.home, "xdg/.bun/install/cache/b"));
+    const report = await run("bun", "linux", m, {
+      BUN_INSTALL: `${m.home}/bun`,
+      XDG_CACHE_HOME: `${m.home}/xdg`,
+    });
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/bun/install/cache`, "safe", `rm -rf -- ${m.home}/bun/install/cache`],
+      [`${m.home}/xdg/.bun/install/cache`, "safe", `rm -rf -- ${m.home}/xdg/.bun/install/cache`],
+    ]);
+  });
+
+  it("finds Homebrew downloads under HOMEBREW_CACHE", async () => {
+    const m = machine();
+    put(join(m.home, "brew/downloads/a.tar.gz"));
+    const report = await run("homebrew", "darwin", m, { HOMEBREW_CACHE: `${m.home}/brew` });
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/brew/downloads`, "safe", `rm -rf -- ${m.home}/brew/downloads`],
+    ]);
+  });
+
+  it("finds cargo's registry and git folders under CARGO_HOME", async () => {
+    const m = machine();
+    put(join(m.home, "ch/registry/cache/a.crate"));
+    put(join(m.home, "ch/git/db/b"));
+    put(join(m.home, ".cargo/registry/cache/c.crate"));
+    const report = await run("cargo", "linux", m, { CARGO_HOME: `${m.home}/ch` });
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/ch/git`, "ask", `rm -rf -- ${m.home}/ch/git`],
+      [`${m.home}/ch/registry`, "ask", `rm -rf -- ${m.home}/ch/registry`],
+    ]);
+  });
+
+  it("warns that a directory named by a variable may hold other files", async () => {
+    const m = machine();
+    put(join(m.home, "shared/a"));
+    put(join(m.home, ".bun/install/cache/b"));
+    const report = await run("bun", "linux", m, { BUN_INSTALL_CACHE_DIR: `${m.home}/shared` });
+    const evidence = Object.fromEntries(report.entries.map((e) => [e.path, e.evidence]));
+    expect(evidence[`${m.home}/shared`]).toContain(
+      "BUN_INSTALL_CACHE_DIR names this directory; rm -rf removes everything in it.",
+    );
+    expect(evidence[`${m.home}/.bun/install/cache`]!.join(" ")).not.toContain("names this");
+    const verdict = Object.fromEntries(report.entries.map((e) => [e.path, e.verdict]));
+    expect(verdict).toEqual({
+      [`${m.home}/shared`]: "ask",
+      [`${m.home}/.bun/install/cache`]: "safe",
+    });
+  });
+
+  it("looks for uv's cache in ~/.cache on macOS as well as in Library/Caches", async () => {
+    const m = machine();
+    put(join(m.home, ".cache/uv/a"));
+    put(join(m.home, "Library/Caches/uv/b"));
+    const report = await run("uv", "darwin", m);
+    expect(summary(report.entries)).toEqual([
+      [`${m.home}/.cache/uv`, "safe", `uv cache clean --cache-dir ${m.home}/.cache/uv`],
+      [
+        `${m.home}/Library/Caches/uv`,
+        "safe",
+        `uv cache clean --cache-dir ${m.home}/Library/Caches/uv`,
+      ],
+    ]);
+  });
+});
+
 describe("lastUsed", () => {
   it("is the cache directory's mtime", async () => {
     const m = machine();
