@@ -3,6 +3,7 @@
 // when it holds work no remote has, `orphan` when its repository forgot it, and `safe` otherwise.
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import { by } from "../deadline.ts";
@@ -516,7 +517,7 @@ interface KeptStatus {
   at: number;
 }
 
-const statusKey = (path: string) => `worktrees:status:${path}`;
+const statusKey = (path: string) => `worktrees:git-status:${path}`;
 
 /** A `git status` the budget stopped, kept under the checkout's stamp. */
 interface SlowStatus {
@@ -567,9 +568,14 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
       );
     }
     if (result.verdict === undefined && seen.place.kind === "clone") {
-      operation = "git ls-files";
-      const index = await git(path, ["ls-files", "--stage", "-z"], ctx, gate, until);
-      if (/(?:^|\0)160000 /.test(index)) {
+      let hasGitlinks =
+        seen.git === undefined ? undefined : await indexHasGitlinks(seen.git, ctx.env);
+      if (hasGitlinks === undefined) {
+        operation = "git ls-files";
+        const index = await git(path, ["ls-files", "--stage", "-z"], ctx, gate, until);
+        hasGitlinks = /(?:^|\0)160000 /.test(index);
+      }
+      if (hasGitlinks) {
         result.verdict = "ask";
         result.evidence.push(
           "Its submodules may contain local files that git status didn't inspect.",
@@ -577,16 +583,148 @@ async function status(seen: Seen, ctx: Context, gate: Gate, until: number): Prom
       }
     }
   } catch (error) {
-    result.verdict = "unchecked";
-    result.outOfTime = ranOut(error);
-    if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
-    result.evidence.push(
-      error instanceof GitBudgetSpent
-        ? `The budget ran out before ${operation} answered.`
-        : `${operation} failed (${(error as Error).message}).`,
-    );
+    statusError(result, operation, error);
   }
   return result;
+}
+
+function statusError(result: Status, operation: string, error: unknown): void {
+  result.verdict = "unchecked";
+  result.outOfTime = ranOut(error);
+  if (error instanceof GitBudgetSpent && error.ranMs > 0) result.ranMs = error.ranMs;
+  result.evidence.push(
+    error instanceof GitBudgetSpent
+      ? `The budget ran out before ${operation} answered.`
+      : `${operation} failed (${error instanceof Error ? error.message : String(error)}).`,
+  );
+}
+
+/**
+ * Checks `<gitdir>/index` for any gitlink (`160000`) entry without spawning `git ls-files`.
+ * Returns `false` only after validating every entry and optional extension up to the trailing
+ * checksum; returns `undefined` for split (`link`), sparse (`sdir`), overridden, unrecognized,
+ * or unreadable indexes so callers fall back to `git ls-files`.
+ */
+async function indexHasGitlinks(
+  gitInfo: Git,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean | undefined> {
+  if (env.GIT_INDEX_FILE || env.GIT_DIR) return undefined;
+  const hashLen =
+    gitInfo.headId?.length === 64 ? 32 : gitInfo.headId?.length === 40 ? 20 : undefined;
+  if (hashLen === undefined) return undefined;
+  let buf: Buffer;
+  try {
+    buf = await readFile(join(gitInfo.gitdir, "index"));
+  } catch {
+    // Missing or unreadable index: let git ls-files decide or report the failure.
+    return undefined;
+  }
+  const end = buf.length - hashLen;
+  if (end < 12) return undefined;
+  // "DIRC" signature (0x44495243).
+  if (buf.readUInt32BE(0) !== 0x44495243) return undefined;
+  const version = buf.readUInt32BE(4);
+  if (version !== 2 && version !== 3 && version !== 4) return undefined;
+  const count = buf.readUInt32BE(8);
+  const fixedLen = 40 + hashLen + 2;
+  let off = 12;
+  let hasGitlink = false;
+  for (let i = 0; i < count; i++) {
+    const start = off;
+    if (start + fixedLen > end) return undefined;
+    const type = buf.readUInt32BE(start + 24) & 0o170000;
+    if (type === 0o160000) hasGitlink = true;
+    else if (type !== 0o100000 && type !== 0o120000) return undefined;
+    const flags = buf.readUInt16BE(start + 40 + hashLen);
+    const extended = (flags & 0x4000) !== 0;
+    if (extended && version === 2) return undefined;
+    off = start + fixedLen + (extended ? 2 : 0);
+    if (off >= end) return undefined;
+    if (version === 4) {
+      // Prefix-compressed path: big-endian continuation varint followed by a NUL-terminated suffix.
+      while ((buf[off++]! & 0x80) !== 0) if (off >= end) return undefined;
+      const nul = buf.indexOf(0, off);
+      if (nul === -1 || nul >= end) return undefined;
+      off = nul + 1;
+    } else {
+      const nameLen = flags & 0x0fff;
+      const nul = nameLen < 0x0fff ? off + nameLen : buf.indexOf(0, off);
+      if (nul <= off || nul >= end || buf[nul] !== 0) return undefined;
+      if (nameLen === 0x0fff && nul - off < 0x0fff) return undefined;
+      // v2/v3 entries are padded with 1-8 NUL bytes to an 8-byte boundary from entry start.
+      off = start + ((nul - start + 8) & ~7);
+      if (off > end) return undefined;
+    }
+  }
+  while (off < end) {
+    if (off + 8 > end) return undefined;
+    // Per gitformat-index(5), A-Z signatures are optional and cannot hide entries; lowercase
+    // mandatory extensions (`link` split-index, `sdir` sparse-index) require git to interpret.
+    const first = buf[off]!;
+    if (first < 0x41 || first > 0x5a) return undefined;
+    for (let j = 1; j < 4; j++) {
+      const byte = buf[off + j]!;
+      if (byte < 0x20 || byte > 0x7e) return undefined;
+    }
+    const size = buf.readUInt32BE(off + 4);
+    off += 8 + size;
+    if (off > end) return undefined;
+  }
+  return hasGitlink;
+}
+
+/**
+ * `git worktree remove` refuses a gitdir with `modules` unless forced (`validate_no_submodules` in
+ * git's `builtin/worktree.c`), and `git status` doesn't list every file in a gitlink's folder.
+ */
+async function submoduleData(
+  seen: Seen,
+  gitInfo: Git,
+  ctx: Context,
+  gate: Gate,
+  until: number,
+  facts: Facts | undefined,
+): Promise<string | undefined> {
+  if (statSync(join(gitInfo.gitdir, "modules"), { throwIfNoEntry: false })?.isDirectory())
+    return "Its gitdir keeps submodule repositories, so git worktree remove refuses it without --force.";
+  const {
+    place: { path },
+    sizeStamp,
+  } = seen;
+  const key = `worktrees:gitlinks:${path}`;
+  // SAFETY: this function is the only writer of facts under this key.
+  let gitlinks = facts?.fact(key, sizeStamp) as string[] | undefined;
+  if (gitlinks === undefined) {
+    if ((await indexHasGitlinks(gitInfo, ctx.env)) === false) {
+      gitlinks = [];
+    } else {
+      const index = await git(path, ["ls-files", "--stage", "-t", "-z"], ctx, gate, until);
+      gitlinks = index.split("\0").filter((record) => record.startsWith("160000 ", 2));
+    }
+    facts?.setFact(key, sizeStamp, gitlinks);
+  }
+  for (const record of gitlinks) {
+    const name = record.slice(record.indexOf("\t") + 1);
+    // git's output is decoded as UTF-8, so a name with other bytes points somewhere else.
+    if (name.includes("�"))
+      return `Its submodule path ${name} isn't valid UTF-8, so what it holds is unknown.`;
+    const folder = join(path, name);
+    const st = lstat(folder);
+    // `S`: a sparse checkout left it out.
+    if (st === undefined && record.startsWith("S ")) continue;
+    if (st === undefined || !st.isDirectory())
+      return `Its submodule path ${name} isn't a folder, so what it holds is unknown.`;
+    let unlisted = false;
+    const names = list(folder, () => {
+      unlisted = true;
+    });
+    if (unlisted)
+      return `Its submodule folder ${name} can't be listed, so what it holds is unknown.`;
+    if (names.length > 0)
+      return `Its submodule folder ${name} isn't empty, and git status doesn't list every file in it.`;
+  }
+  return undefined;
 }
 
 function describe(seen: Seen): string {
@@ -713,12 +851,25 @@ async function assess(
   const startStatus = (state: State) => {
     if (statuses.has(state)) return;
     const { seen: s } = state;
+    const inspectSubmodules = async (answer: Status): Promise<Status> => {
+      if (answer.verdict !== undefined || s.place.kind !== "worktree" || s.git === undefined)
+        return answer;
+      try {
+        const blocker = await submoduleData(s, s.git, ctx, gate, deadline, facts);
+        if (blocker !== undefined) {
+          return { verdict: "ask", evidence: [...answer.evidence, blocker] };
+        }
+      } catch (error) {
+        statusError(answer, "The submodule check", error);
+      }
+      return answer;
+    };
     // SAFETY: this function is the only writer of facts under this key.
     const hit = facts?.fact(statusKey(s.place.path), s.sizeStamp) as KeptStatus | undefined;
     if (hit !== undefined) {
       statuses.set(
         state,
-        Promise.resolve({
+        inspectSubmodules({
           ...(hit.verdict === undefined ? { cleanAt: hit.at } : { verdict: hit.verdict }),
           evidence: [
             ...hit.evidence,
@@ -757,7 +908,7 @@ async function assess(
         } satisfies SlowStatus);
       return answer;
     });
-    statuses.set(state, asked);
+    statuses.set(state, asked.then(inspectSubmodules));
   };
   await Promise.all(
     [...Map.groupBy(pending, (s) => s.seen.git!.common).values()].map(async (group) => {
