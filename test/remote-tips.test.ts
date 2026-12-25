@@ -222,6 +222,33 @@ describe("remoteTips", () => {
     }
   });
 
+  it("rejects a repeated packed-refs header", async () => {
+    const common = mkdtempSync(join(base, "header-"));
+    writeFileSync(join(common, "config"), "");
+    const header = "# pack-refs with: sorted \n";
+    writeFileSync(
+      join(common, "packed-refs"),
+      `${header}${header}${"a".repeat(40)} refs/remotes/a\n`,
+    );
+    expect(await tips(common)).toBeUndefined();
+  });
+
+  it("stops starting reads after fallback", async () => {
+    const r = { common: mkdtempSync(join(base, "queue-")) };
+    const next = { common: mkdtempSync(join(base, "next-")) };
+    const id = "a".repeat(40);
+    for (const repo of [r, next]) writeFileSync(join(repo.common, "config"), "");
+    for (let i = 0; i < 128; i++) loose(r, `refs/remotes/origin/r${i}`, id);
+    loose(r, "refs/remotes/origin/odd name", id);
+    loose(next, "refs/remotes/origin/main", id);
+    const started = () => read.filter((path) => path.startsWith(r.common + "/")).length;
+    expect(await tips(r.common)).toBeUndefined();
+    const before = started();
+    // A second repository's loose ref goes through the same queue.
+    expect(await tips(next.common)).toEqual(new Set([id]));
+    expect(started()).toBe(before);
+  });
+
   it("ignores namespaced refs, which are not under refs/remotes/", async () => {
     const r = repository();
     git(r.dir, "update-ref", "refs/remotes/origin/a", r.commits[0]!);

@@ -36,6 +36,7 @@ export async function remoteTips(
 ): Promise<Set<string> | undefined> {
   if (env.GIT_DIR !== undefined || env.GIT_COMMON_DIR !== undefined || performance.now() >= until)
     return undefined;
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<undefined>((resolve) => {
     // A timer past 2^31 ms fires at once; no budget is that long.
@@ -44,7 +45,7 @@ export async function remoteTips(
   });
   try {
     return await Promise.race([
-      read(common).catch(() => {
+      read(common, controller.signal).catch(() => {
         // Unreadable, malformed or unknown: git says what it makes of it.
         return undefined;
       }),
@@ -52,10 +53,11 @@ export async function remoteTips(
     ]);
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
-async function read(common: string): Promise<Set<string>> {
+async function read(common: string, signal: AbortSignal): Promise<Set<string>> {
   const config = await readFile(join(common, "config"), "utf8");
   if ((setting(config, "refstorage") ?? "files") !== "files") throw new Unknown();
   const format = setting(config, "objectformat") ?? "sha1";
@@ -69,11 +71,13 @@ async function read(common: string): Promise<Set<string>> {
   const loose = new Map<string, string | null>();
   const remotes = join(common, "refs", "remotes");
   // A symlink is git's to follow.
+  signal.throwIfAborted();
   const top = await lstat(remotes).catch(missing);
   if (top !== undefined) {
     if (!top.isDirectory()) throw new Unknown();
-    await walk(remotes, "refs/remotes", loose, new RegExp(`^${hex}$`));
+    await walk(remotes, "refs/remotes", loose, new RegExp(`^${hex}$`), signal);
   }
+  signal.throwIfAborted();
   const packed = await readFile(join(common, "packed-refs"), "utf8").catch(missing);
 
   const refs = new Map<string, string>();
@@ -98,7 +102,9 @@ async function walk(
   name: string,
   out: Map<string, string | null>,
   id: RegExp,
+  signal: AbortSignal,
 ): Promise<void> {
+  signal.throwIfAborted();
   const entries = await readdir(dir, { withFileTypes: true });
   await Promise.all(
     entries.map(async (entry) => {
@@ -106,10 +112,12 @@ async function walk(
       if (entry.name.startsWith(".") || entry.name.endsWith(".lock")) return;
       const path = join(dir, entry.name);
       const ref = `${name}/${entry.name}`;
-      if (entry.isDirectory()) return walk(path, ref, out, id);
+      if (entry.isDirectory()) return walk(path, ref, out, id, signal);
       if (!entry.isFile() || !plain(ref)) throw new Unknown();
       // Gone since the listing: deleted, or packed and pruned, and `packed-refs` is read after.
-      const text = await reads(() => readFile(path, "utf8")).catch(missing);
+      const text = await reads(async () =>
+        signal.aborted ? undefined : readFile(path, "utf8"),
+      ).catch(missing);
       if (text === undefined) return;
       const target = /^ref: (\S+)\n?$/.exec(text)?.[1];
       if (target !== undefined) {
@@ -132,7 +140,7 @@ async function parsePacked(text: string, hex: string): Promise<[string, string][
   const peeled = new RegExp(`^\\^${hex}$`);
   const ref = new RegExp(`^(?!0+ )(${hex}) (refs/\\S+)$`);
   const header = /^# pack-refs with: ([a-z -]*)$/.exec(lines[0] ?? "");
-  if (header === null && lines.some((line) => line.startsWith("#"))) throw new Unknown();
+  if (header) lines.shift();
   const sorted = header?.[1]?.split(" ").includes("sorted") === true;
   const found: [string, string][] = [];
   let previous = "";
@@ -140,7 +148,6 @@ async function parsePacked(text: string, hex: string): Promise<[string, string][
   let n = 0;
   for (const line of lines) {
     if (++n % CHUNK === 0) await new Promise((resolve) => setImmediate(resolve));
-    if (line.startsWith("#")) continue;
     if (peeled.test(line)) {
       // A peeled tag belongs to the entry above it.
       if (!peelable) throw new Unknown();
