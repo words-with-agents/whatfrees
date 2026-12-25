@@ -847,15 +847,17 @@ const CHUNK = 8;
 
 /**
  * Reads the agents' roots in worker threads until `deadline` (a `performance.now()` time). What
- * they haven't read by then is left out of `seen`, and `complete` is false. A listing still going
- * at `deadline` may go on until `listDeadline`, so every place is at least listed. Places are read
+ * they haven't read by then is left out of `seen`, and `complete` is false. Starting the threads
+ * takes the same time whatever the budget, 0.2 to 0.7 s on a busy machine, so the time until the
+ * listing thread is up moves `deadline` back, never past `listDeadline`. A listing still going at
+ * `deadline` may go on until `listDeadline`, so every place is at least listed. Places are read
  * in the order of `rank`, lowest first, among those listed so far.
  */
 export function discover(
   input: DiscoveryInput,
-  deadline: number,
+  firstDeadline: number,
   rank: (path: string) => number = () => 0,
-  listDeadline = deadline,
+  listDeadline = firstDeadline,
 ): Promise<Discovery> {
   const result: Discovery = {
     places: [],
@@ -868,7 +870,8 @@ export function discover(
     probes: {},
     listing: {},
   };
-  if (performance.now() >= deadline) return Promise.resolve(result);
+  if (performance.now() >= firstDeadline) return Promise.resolve(result);
+  let deadline = firstDeadline;
   return new Promise((done, fail) => {
     const listed = new Map<string, Place>();
     const checkoutRoots = new Map<string, Set<string>>();
@@ -891,6 +894,7 @@ export function discover(
       () => spawn({ role: "read" }),
     );
     const workers = [lister, ...readers];
+    const spawnedAt = performance.now();
     let running = workers.length;
     let listing = true;
     let overtime = false;
@@ -926,18 +930,24 @@ export function discover(
       if (error === undefined) done(result);
       else fail(error);
     };
-    let timer = Number.isFinite(deadline)
-      ? setTimeout(
-          () => {
-            if (!listing || listDeadline <= deadline) return finish();
-            overtime = true;
-            timer = Number.isFinite(listDeadline)
-              ? setTimeout(finish, Math.max(0, listDeadline - performance.now()))
-              : undefined;
-          },
-          Math.max(0, deadline - performance.now()),
-        )
-      : undefined;
+    const finishBy = (at: number) =>
+      Number.isFinite(at) ? setTimeout(finish, Math.max(0, at - performance.now())) : undefined;
+    // The deadline moves once the listing thread is up, so until then only its last possible time ends it.
+    let timer = finishBy(listDeadline);
+    lister.once("online", () => {
+      deadline = Math.min(deadline + (performance.now() - spawnedAt), listDeadline);
+      clearTimeout(timer);
+      timer = Number.isFinite(deadline)
+        ? setTimeout(
+            () => {
+              if (!listing || listDeadline <= deadline) return finish();
+              overtime = true;
+              timer = finishBy(listDeadline);
+            },
+            Math.max(0, deadline - performance.now()),
+          )
+        : undefined;
+    });
     for (const worker of workers) {
       let finished = false;
       worker.on("error", finish);
