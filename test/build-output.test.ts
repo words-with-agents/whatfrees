@@ -3,6 +3,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lutimesSync,
@@ -32,6 +33,8 @@ vi.mock("node:fs/promises", { spy: true });
 const volume = makeScratch();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
 const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+// Fractional seconds can round down in utimes and lose a millisecond when converted back to Date.
+old.setMilliseconds(0);
 let base: string;
 let home: string;
 beforeEach(() => {
@@ -279,6 +282,61 @@ describe("build-output", () => {
       vi.mocked(lstat).mockReset();
       clock.mockRestore();
     }
+  });
+
+  describe("a big build folder", () => {
+    const FILES = 4000;
+    /** A crate whose Cargo target holds `FILES` files in 40 folders, idle for three days. */
+    function bigTarget() {
+      const repo = join(home, "code/big");
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      write(join(repo, "Cargo.toml"), "[package]\n");
+      for (let dir = 0; dir < 40; dir++)
+        for (let file = 0; file < FILES / 40; file++)
+          write(join(repo, `target/debug/deps/d${dir}/f${file}`), "x");
+      age(repo);
+      return { repo, target: join(repo, "target") };
+    }
+
+    it("proves idle with most of its entries read outside the event loop", async () => {
+      const { target } = bigTarget();
+      vi.mocked(lstat).mockClear();
+      const entries = await scan(["build-output"]);
+      const read = vi.mocked(lstat).mock.calls.filter(([path]) => String(path).startsWith(target));
+      expect(read.length).toBeLessThan(FILES / 2);
+      expect(entries.find((e) => e.path === target)).toMatchObject({
+        verdict: "safe",
+        lastUsed: old.toISOString(),
+      });
+    });
+
+    it("calls it live when one file deep inside was written today", async () => {
+      const { target } = bigTarget();
+      const recent = join(target, "debug/deps/d39/f99");
+      utimesSync(recent, new Date(), new Date());
+      const entries = await scan(["build-output"]);
+      expect(entries.find((e) => e.path === target)?.verdict).toBe("live");
+    });
+
+    it.skipIf(process.getuid?.() === 0)("asks when a folder in it can't be read", async () => {
+      const { target } = bigTarget();
+      const sealed = join(target, "debug/deps/sealed");
+      mkdirSync(sealed);
+      utimesSync(sealed, old, old);
+      utimesSync(dirname(sealed), old, old);
+      chmodSync(sealed, 0o000);
+      try {
+        const entries = await scan(["build-output"]);
+        expect(entries.find((e) => e.path === target)).toMatchObject({
+          verdict: "ask",
+          evidence: expect.arrayContaining([
+            "whatfrees couldn't check the whole folder for recent writes.",
+          ]),
+        });
+      } finally {
+        chmodSync(sealed, 0o755);
+      }
+    });
   });
 
   it("only offers CMake directories with a confirmed source tree outside them", async () => {
