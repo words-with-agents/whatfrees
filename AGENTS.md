@@ -18,6 +18,8 @@ The default budget is 5 s, or 2 s (`WARM_BUDGET`) once the cache holds records; 
 
 The walker threads run in a child process (`createWalkHost` in `src/measure/index.ts` starts `src/measure/walk-host.ts`, which the package ships as its own entry). Node joins every worker thread before it exits, and a thread inside a read on a slow disk held exits 1–4 s past the report; `close` kills the child instead. The child also writes the cache (temp file, then rename), and the report waits for that write at most 0.5 s (`SAVE_MS`) past the deadline; the child finishes it after the scan exits. With no time to walk (`--budget 0`), there is no child and the cache isn't written: in process, a 1.2 MB write took 4 s at 73 % IO pressure. Git calls that answer for a whole repository (`cat-file`, `for-each-ref`, `rev-list`) go ahead of per-checkout `git status` in the git gate.
 
+The `build-output` source reads a big folder's mtimes for recent writes in a worker thread of its own (`src/sources/newest-write.ts`), not in the walk child: past 1000 entries read and 1000 more waiting, the calling thread hands the rest over, since a blocking read costs 7 µs a file against 35–70 µs for an async one and the thread costs 35–40 ms to start. It gives up on the thread at the source's activity cutoff and ends it unawaited, so a stalled read is left to the `execve` exit above.
+
 ## Rules
 
 - **No backwards compatibility.** When a format, flag, name or behaviour changes, delete the old one in the same change: no alias, fallback, migration, redirect or deprecation period, and no comment, test or doc about what it used to be. Code that reads the user's installed framework version or another tool's current format is not compatibility code.
