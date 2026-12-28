@@ -33,6 +33,7 @@ vi.mock("node:fs/promises", { spy: true });
 const volume = makeScratch();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
 const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
 let base: string;
 let home: string;
 beforeEach(() => {
@@ -588,7 +589,6 @@ describe("build-output", () => {
 });
 
 describe("node_modules and Nuxt output", () => {
-  const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
   const discover = () =>
     sources
       .find((source) => source.id === "build-output")!
