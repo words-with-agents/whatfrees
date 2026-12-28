@@ -151,7 +151,7 @@ next: whatfrees map / --only docker   (no entry explains 793 GB used on /; map l
 
 ## Build output and compiler caches
 
-The `build-output` source never walks `~`. Projects come from T3 Code's projects table (or worktrees), `~/.claude.json`, other agents' worktrees, and direct git/`.repo` checkouts in `~`. It also looks 3 levels into `--root` and common code folders, stopping at checkouts and skipping `node_modules`, `build`, `out`, `target`, `dist` and `vendor`. Busy or 24-hour-recent outputs are `live`; non-git projects and cut-off checks are `ask`. JS `dist`/`.next` are skipped.
+The `build-output` source never walks `~`. Projects come from T3 Code's projects table (or worktrees), `~/.claude.json`, other agents' worktrees, and direct git/`.repo` checkouts in `~`. It also looks 3 levels into `--root` and common code folders, stopping at checkouts and skipping `node_modules`, `build`, `out`, `target`, `dist` and `vendor`. Busy or 24-hour-recent outputs are `live`; non-git projects and cut-off checks are `ask`. An idle build or scratch folder containing a Git checkout is `ask`. JS `dist`/`.next` are skipped.
 
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |

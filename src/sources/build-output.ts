@@ -454,6 +454,7 @@ async function folderChange(dir: string, stop: () => boolean) {
 async function activity(path: string, stop: () => boolean, recent: number) {
   let latest = -Infinity;
   let complete = true;
+  let hasCheckout = false;
   let done = false;
   const pending = [path];
   let active = 0;
@@ -482,6 +483,7 @@ async function activity(path: string, stop: () => boolean, recent: number) {
         } else if (st.isDirectory() && !stopped()) {
           const names = await readdir(next);
           if (!done) {
+            if (names.includes(".git")) hasCheckout = true;
             for (let i = 0; i < names.length; i++) pending.push(join(next, names[i]!));
           }
         }
@@ -495,7 +497,7 @@ async function activity(path: string, stop: () => boolean, recent: number) {
     };
     pump();
   });
-  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
+  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete, hasCheckout };
 }
 
 /** Whether each kind can go without asking, and why: some take hours to build again. */
@@ -524,7 +526,7 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
     verdict: "ask",
     why: "Its name alone doesn't say whether a tool makes it again.",
   },
-  cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
+  cmake: { verdict: "safe", why: "CMake regenerates the build files." },
   cachedir: {
     verdict: "safe",
     why: "It carries a CACHEDIR.TAG: the tool that made it can make it again.",
@@ -537,7 +539,7 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
 
 function judge(
   output: Output,
-  { lastUsed, complete }: Awaited<ReturnType<typeof activity>>,
+  { lastUsed, complete, hasCheckout }: Awaited<ReturnType<typeof activity>>,
   busy: boolean,
   recent: number,
 ): Found {
@@ -553,6 +555,9 @@ function judge(
         ? "A build wrote to it in the last 24 hours."
         : "Its project changed in the last 7 days.",
     );
+  } else if (hasCheckout && output.kind !== "kernel-in-tree") {
+    verdict = "ask";
+    evidence.push("It contains a Git checkout.");
   } else if (output.checkout === undefined && output.watch === undefined) {
     verdict = "ask";
     evidence.push(
@@ -561,7 +566,7 @@ function judge(
   } else verdict = rebuild[output.kind].verdict;
   if (!complete && verdict !== "live") {
     verdict = "ask";
-    evidence.push("whatfrees couldn't check the whole folder for recent writes.");
+    evidence.push("whatfrees couldn't check the whole folder.");
   }
   evidence.push(rebuild[output.kind].why);
   const inTree = output.kind === "kernel-in-tree";
@@ -658,10 +663,21 @@ const projectBuilds = defineSource({
         const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
         const inUse = (output.watch ?? [output.path]).some((dir) => busy.has(dir));
         const changed = inUse
-          ? { lastUsed: null, complete: false }
+          ? { lastUsed: null, complete: false, hasCheckout: false }
           : output.watch === undefined
             ? await activity(output.path, stopActivity, recent)
-            : await lastChange(output.watch);
+            : { ...(await lastChange(output.watch)), hasCheckout: false };
+        if (
+          output.watch !== undefined &&
+          rebuild[output.kind].verdict === "safe" &&
+          changed.complete &&
+          (changed.lastUsed?.getTime() ?? -Infinity) <= recent
+        ) {
+          // A scratch project's timestamp doesn't tell us what its output contains.
+          const checked = await activity(output.path, stopActivity, Infinity);
+          changed.complete = checked.complete;
+          changed.hasCheckout = checked.hasCheckout;
+        }
         return judge(output, changed, inUse, recent);
       }),
     );

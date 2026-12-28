@@ -222,6 +222,20 @@ describe("build-output", () => {
     ]);
   });
 
+  it("asks before removing project output containing a Git checkout", async () => {
+    const { app, crate, wasm } = projects();
+    const outputs = [join(app, "app/build"), join(crate, "target"), join(wasm, "build-wasm")];
+    for (const output of outputs.slice(0, 2)) {
+      execFileSync("git", ["init", "-q", join(output, "samples/checkout")]);
+    }
+    execFileSync("git", ["init", "-q", "--separate-git-dir", join(base, "cmake-git"), outputs[2]!]);
+    for (const root of [app, crate, wasm]) age(root);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(outputs.map((path) => entries.get(path)?.verdict)).toEqual(["ask", "ask", "ask"]);
+    expect(entries.get(outputs[0]!)?.evidence).toContain("It contains a Git checkout.");
+  });
+
   it("calls output live when a build wrote to it today or a process works inside it", async () => {
     const p = projects();
     const artifact = join(p.crate, "target/debug/deps/a.rlib");
@@ -677,6 +691,20 @@ describe("node_modules and Nuxt output", () => {
       [".t3/scratch/thread-2/target", "live", "rm -rf -- ~/.t3/scratch/thread-2/target"],
       [".t3/scratch/thread-2/unitcache", "live", "rm -rf -- ~/.t3/scratch/thread-2/unitcache"],
     ]);
+  });
+
+  it("asks before removing scratch output containing a Git checkout", async () => {
+    const thread = join(home, ".t3/scratch/thread");
+    const outputs = [join(thread, "target"), join(thread, ".cache")];
+    write(join(thread, "Cargo.toml"), "[package]\n");
+    write(join(thread, ".cache/CACHEDIR.TAG"), tag);
+    for (const output of outputs) {
+      execFileSync("git", ["init", "-q", join(output, "samples/checkout")]);
+    }
+    age(thread, tenDays);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(outputs.map((path) => entries.get(path)?.verdict)).toEqual(["ask", "ask"]);
   });
 });
 
