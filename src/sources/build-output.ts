@@ -7,7 +7,7 @@ import type { Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
-import { createSweeper } from "./newest-write.ts";
+import { createSweeper, directoryProblem } from "./newest-write.ts";
 import {
   agentRoots,
   claudeProjects,
@@ -16,6 +16,7 @@ import {
   hostProjectRoots,
   hostSites,
 } from "./agent-roots.ts";
+import { git } from "./git-process.ts";
 import { envPaths, placeSource, removeCache, removeTree, userCache, type Place } from "./places.ts";
 import { busyDirs, limiter } from "./process.ts";
 
@@ -257,23 +258,24 @@ async function separateCMakeBuild(path: string, cache: string): Promise<boolean>
 }
 
 /** Gradle modules: the root and folders up to two levels down that hold a build script. */
-async function gradleModules(root: string, children: Dirent[]): Promise<string[]> {
+async function gradleModules(root: string, children: Dirent[], checkout: string | undefined) {
   const scripts = ["build.gradle", "build.gradle.kts"];
-  const modules = [root];
-  const look = async (dir: string, depth: number) => {
+  const modules = [{ dir: root, checkout }];
+  const look = async (dir: string, depth: number, parent: string | undefined) => {
     const inside = await entriesOf(dir);
-    if (inside.some((c) => scripts.includes(c.name))) modules.push(dir);
+    const owner = inside.some((c) => c.name === ".git") ? dir : parent;
+    if (inside.some((c) => scripts.includes(c.name))) modules.push({ dir, checkout: owner });
     else if (depth === 1)
       await Promise.all(
         inside
           .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-          .map((c) => look(join(dir, c.name), 2)),
+          .map((c) => look(join(dir, c.name), 2, owner)),
       );
   };
   await Promise.all(
     children.flatMap((c) =>
       c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name)
-        ? [look(join(root, c.name), 1)]
+        ? [look(join(root, c.name), 1, checkout)]
         : [],
     ),
   );
@@ -308,16 +310,17 @@ async function classifyScratchOutput(output: Output): Promise<Output> {
 async function nestedOutputs(
   root: string,
   depth: number,
-  checkout: string | undefined,
+  rootCheckout: string | undefined,
   scratch: boolean,
 ): Promise<Output[]> {
   // Package output gets the first share of the measurement budget.
   const packages: (Output | Promise<Output | undefined>)[] = [];
   const extras: Promise<Output>[] = [];
-  const look = async (dir: string, level: number): Promise<void> => {
+  const look = async (dir: string, level: number, parent: string | undefined): Promise<void> => {
     const children = await entriesOf(dir);
     const names = new Set(children.map((child) => child.name));
     const dirs = new Set(children.filter((c) => c.isDirectory()).map((c) => c.name));
+    const checkout = names.has(".git") ? dir : parent;
     const watch = [...new Set([root, dir])];
     if (names.has("package.json"))
       for (const { name, kind, what } of NODE_OUTPUTS) {
@@ -343,10 +346,10 @@ async function nestedOutputs(
     await Promise.all(
       children
         .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-        .map((c) => look(join(dir, c.name), level + 1)),
+        .map((c) => look(join(dir, c.name), level + 1, checkout)),
     );
   };
-  await look(root, 0);
+  await look(root, 0, rootCheckout);
   return (await Promise.all([...packages, ...extras])).filter((output) => output !== undefined);
 }
 
@@ -379,18 +382,21 @@ async function outputsOf(root: string): Promise<Output[]> {
   const gradle = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"];
   if (gradle.some((name) => names.has(name))) {
     if (dirs.has(".gradle")) add(join(root, ".gradle"), "gradle", "Gradle project cache");
-    const modules = (await gradleModules(root, children)).sort();
-    const checks = modules.flatMap((module) =>
+    const modules = (await gradleModules(root, children, checkout)).sort((a, b) =>
+      a.dir.localeCompare(b.dir),
+    );
+    const checks = modules.flatMap(({ dir, checkout }) =>
       ["build", ".cxx", ".externalNativeBuild"].map((name) => ({
         name,
-        path: join(module, name),
+        path: join(dir, name),
+        checkout,
       })),
     );
     const stats = await Promise.all(checks.map(({ path }) => stat(path)));
     for (const [index, st] of stats.entries()) {
       if (!st?.isDirectory()) continue;
-      const { name, path } = checks[index]!;
-      add(path, "gradle", `Gradle ${name} output`);
+      const { name, path, checkout } = checks[index]!;
+      add(path, "gradle", `Gradle ${name} output`, checkout);
     }
   }
   const claimed = new Set(out.map((o) => o.path));
@@ -463,6 +469,9 @@ async function folderChange(dir: string, stop: () => boolean) {
 async function activity(path: string, stop: () => boolean, recent: number, sweeper: Sweeper) {
   let latest = -Infinity;
   let complete = true;
+  let hasCheckout = false;
+  let directoryIssue: string | undefined;
+  const uid = process.geteuid?.();
   let done = false;
   let visited = 0;
   const pending = [path];
@@ -496,8 +505,10 @@ async function activity(path: string, stop: () => boolean, recent: number, sweep
         if (latest > recent) {
           done = true;
         } else if (st.isDirectory() && !stopped()) {
+          directoryIssue ??= directoryProblem(st, uid);
           const names = await readdir(next);
           if (!done) {
+            if (names.includes(".git")) hasCheckout = true;
             for (let i = 0; i < names.length; i++) pending.push(join(next, names[i]!));
           }
         }
@@ -514,13 +525,20 @@ async function activity(path: string, stop: () => boolean, recent: number, sweep
   if (!done && pending.length > 0) {
     const rest = await sweeper.sweep(pending, latest, recent);
     latest = rest.latest;
+    hasCheckout ||= rest.hasCheckout;
+    directoryIssue ??= rest.directoryIssue;
     if (!rest.complete) {
       complete = false;
       // The worker ran out of time on its own clock: this one records the cut for the report.
       stop();
     }
   }
-  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
+  return {
+    lastUsed: Number.isFinite(latest) ? new Date(latest) : null,
+    complete,
+    hasCheckout,
+    directoryIssue,
+  };
 }
 
 /** Whether each kind can go without asking, and why: some take hours to build again. */
@@ -549,7 +567,7 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
     verdict: "ask",
     why: "Its name alone doesn't say whether a tool makes it again.",
   },
-  cmake: { verdict: "safe", why: "CMake and the build make it again; it holds no sources." },
+  cmake: { verdict: "safe", why: "CMake regenerates the build files." },
   cachedir: {
     verdict: "safe",
     why: "It carries a CACHEDIR.TAG: the tool that made it can make it again.",
@@ -562,10 +580,10 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
 
 function judge(
   output: Output,
-  { lastUsed, complete }: Awaited<ReturnType<typeof activity>>,
+  { lastUsed, complete, hasCheckout, directoryIssue }: Awaited<ReturnType<typeof activity>>,
   busy: boolean,
   recent: number,
-): Found {
+): Found & { evidence: string[] } {
   const evidence: string[] = [];
   let verdict: Found["verdict"];
   if (busy) {
@@ -578,15 +596,22 @@ function judge(
         ? "A build wrote to it in the last 24 hours."
         : "Its project changed in the last 7 days.",
     );
+  } else if (hasCheckout && output.kind !== "kernel-in-tree") {
+    verdict = "ask";
+    evidence.push("It contains a Git checkout.");
   } else if (output.checkout === undefined && output.watch === undefined) {
     verdict = "ask";
     evidence.push(
       "Its project isn't a git checkout, so whatfrees can't tell its sources are still there.",
     );
   } else verdict = rebuild[output.kind].verdict;
+  if (directoryIssue !== undefined && verdict === "safe") {
+    verdict = "ask";
+    evidence.push(directoryIssue);
+  }
   if (!complete && verdict !== "live") {
     verdict = "ask";
-    evidence.push("whatfrees couldn't check the whole folder for recent writes.");
+    evidence.push("whatfrees couldn't check the whole folder.");
   }
   evidence.push(rebuild[output.kind].why);
   const inTree = output.kind === "kernel-in-tree";
@@ -679,22 +704,77 @@ const projectBuilds = defineSource({
     };
     const now = Date.now();
     const sweeper = createSweeper(activityCutoff, ctx.signal);
-    try {
-      return await Promise.all(
-        unique.map(async (output) => {
-          const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
-          const inUse = (output.watch ?? [output.path]).some((dir) => busy.has(dir));
-          const changed = inUse
-            ? { lastUsed: null, complete: false }
-            : output.watch === undefined
-              ? await activity(output.path, stopActivity, recent, sweeper)
-              : await lastChange(output.watch);
-          return judge(output, changed, inUse, recent);
-        }),
-      );
-    } finally {
-      sweeper.close();
+    const entries = await Promise.all(
+      unique.map(async (output) => {
+        const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
+        const inUse = (output.watch ?? [output.path]).some((dir) => busy.has(dir));
+        const changed = inUse
+          ? { lastUsed: null, complete: false, hasCheckout: false, directoryIssue: undefined }
+          : output.watch === undefined
+            ? await activity(output.path, stopActivity, recent, sweeper)
+            : {
+                ...(await lastChange(output.watch)),
+                hasCheckout: false,
+                directoryIssue: undefined,
+              };
+        if (
+          output.watch !== undefined &&
+          rebuild[output.kind].verdict === "safe" &&
+          changed.complete &&
+          (changed.lastUsed?.getTime() ?? -Infinity) <= recent
+        ) {
+          // A scratch project's timestamp doesn't tell us what its output contains.
+          const checked = await activity(output.path, stopActivity, Infinity, sweeper);
+          changed.complete = checked.complete;
+          changed.hasCheckout = checked.hasCheckout;
+          changed.directoryIssue = checked.directoryIssue;
+        }
+        return judge(output, changed, inUse, recent);
+      }),
+    ).finally(sweeper.close);
+
+    const byCheckout = new Map<string, { path: string; entry: (typeof entries)[number] }[]>();
+    for (const [i, { checkout, path }] of unique.entries()) {
+      const entry = entries[i]!;
+      if (checkout === undefined || entry.verdict !== "safe") continue;
+      const outputs = byCheckout.get(checkout) ?? [];
+      outputs.push({ path: relative(checkout, path), entry });
+      byCheckout.set(checkout, outputs);
     }
+    const gate = limiter();
+    await Promise.all(
+      [...byCheckout].map(async ([checkout, candidates]) => {
+        // A case-only rename on a default macOS volume can leave the old spelling in the index.
+        const mac = ctx.platform === "darwin";
+        const key = (path: string) => (mac ? path.normalize().toLowerCase() : path);
+        const paths = candidates.map(({ path }) =>
+          mac ? `:(icase,literal)${path}` : `:(literal)${path}`,
+        );
+        const listed = await git(
+          checkout,
+          ["--no-literal-pathspecs", "ls-files", "-z", "--", ...paths],
+          ctx,
+          gate,
+          end,
+        ).catch(() => undefined);
+        const tracked = listed?.split("\0").map(key);
+        for (const { path: candidate, entry } of candidates) {
+          const path = key(candidate);
+          if (
+            tracked !== undefined &&
+            !tracked.some((file) => file === path || file.startsWith(path + sep))
+          )
+            continue;
+          entry.verdict = "ask";
+          entry.evidence.unshift(
+            tracked === undefined
+              ? "Git couldn't check which files it tracks inside it."
+              : "Git tracks files inside it.",
+          );
+        }
+      }),
+    );
+    return entries;
   },
 });
 

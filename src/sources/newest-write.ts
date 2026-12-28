@@ -19,15 +19,27 @@ export interface Newest {
   latest: number;
   /** False when the walk was stopped or a path could not be read: nothing is proven idle. */
   complete: boolean;
+  hasCheckout: boolean;
+  directoryIssue?: string;
+}
+
+export function directoryProblem(st: { uid: number; mode: number }, uid: number | undefined) {
+  if (uid !== undefined && st.uid !== uid) return "It contains a directory owned by another user.";
+  if ((st.mode & 0o300) !== 0o300)
+    return "It contains a directory without owner write or search permission.";
+  return undefined;
 }
 
 /**
  * Walks `order.paths` and what's under them without following symlinks. This runs in a worker as
  * source text, so it uses nothing from imports.
  */
-function sweep({ paths, latest, recent, until }: Order): Newest {
+function sweep({ paths, latest, recent, until }: Order, problem: typeof directoryProblem): Newest {
   const { lstatSync, readdirSync } = process.getBuiltinModule("node:fs");
   let complete = true;
+  let hasCheckout = false;
+  let directoryIssue: string | undefined;
+  const uid = process.geteuid?.();
   for (let seen = 1; paths.length > 0; seen++) {
     if ((seen & 255) === 0 && performance.timeOrigin + performance.now() >= until) {
       complete = false;
@@ -38,18 +50,25 @@ function sweep({ paths, latest, recent, until }: Order): Newest {
       const st = lstatSync(path);
       if (st.mtimeMs > latest) latest = st.mtimeMs;
       if (latest > recent) break;
-      if (st.isDirectory()) for (const name of readdirSync(path)) paths.push(`${path}/${name}`);
+      if (st.isDirectory()) {
+        directoryIssue ??= problem(st, uid);
+        for (const name of readdirSync(path)) {
+          if (name === ".git") hasCheckout = true;
+          paths.push(`${path}/${name}`);
+        }
+      }
     } catch {
       // An unreadable path rules out proving idleness, but another can still show activity.
       complete = false;
     }
   }
-  return { latest, complete };
+  return { latest, complete, hasCheckout, directoryIssue };
 }
 
 const workerSource = `const { parentPort } = process.getBuiltinModule("node:worker_threads");
+const problem = ${directoryProblem.toString()};
 const sweep = ${sweep.toString()};
-parentPort.on("message", (order) => parentPort.postMessage({ id: order.id, ...sweep(order) }));`;
+parentPort.on("message", (order) => parentPort.postMessage({ id: order.id, ...sweep(order, problem) }));`;
 
 /**
  * A worker for sweeps, started with the first one and ended by `close`. A sweep that isn't
@@ -70,7 +89,7 @@ export function createSweeper(until: number, signal: AbortSignal) {
   return {
     sweep(paths: string[], latest: number, recent: number): Promise<Newest> {
       const id = next++;
-      const incomplete = { latest, complete: false };
+      const incomplete = { latest, complete: false, hasCheckout: false };
       if (performance.now() >= until || signal.aborted) return Promise.resolve(incomplete);
       return new Promise((resolve) => {
         const settle = (result: Newest) => {

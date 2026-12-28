@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
@@ -39,6 +40,24 @@ describe("createSweeper", () => {
     }
   });
 
+  it("detects Git checkouts and read-only directories during the worker walk", async () => {
+    const nested = join(dir, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, ".git"), "gitdir: elsewhere");
+    const sweeper = createSweeper(performance.now() + 10_000, new AbortController().signal);
+    chmodSync(nested, 0o555);
+    try {
+      expect(await sweeper.sweep([dir], -Infinity, Infinity)).toMatchObject({
+        complete: true,
+        hasCheckout: true,
+        directoryIssue: "It contains a directory without owner write or search permission.",
+      });
+    } finally {
+      chmodSync(nested, 0o755);
+      sweeper.close();
+    }
+  });
+
   it("stops at the first change newer than `recent`", async () => {
     mkdirSync(join(dir, "a"));
     writeFileSync(join(dir, "a/file"), "x");
@@ -53,7 +72,11 @@ describe("createSweeper", () => {
 
   it("reports a walk it had no time for as incomplete, and starts no thread", async () => {
     const sweeper = createSweeper(performance.now() - 1, new AbortController().signal);
-    expect(await sweeper.sweep([dir], 5, Infinity)).toEqual({ latest: 5, complete: false });
+    expect(await sweeper.sweep([dir], 5, Infinity)).toEqual({
+      latest: 5,
+      complete: false,
+      hasCheckout: false,
+    });
   });
 
   it("reports an unreadable path as incomplete", async () => {
