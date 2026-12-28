@@ -37,7 +37,8 @@ import {
   type HostSite,
   type Thread,
 } from "./agent-roots.ts";
-import { busyDirs, limiter, ProcessTimeout, run } from "./process.ts";
+import { git, GitBudgetSpent, GIT_TIMEOUT_MS, type Gate } from "./git-process.ts";
+import { busyDirs, limiter, run } from "./process.ts";
 import { remoteTips } from "./remote-tips.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -45,7 +46,6 @@ const DAY = 24 * 60 * 60 * 1000;
 const LIVE_MS = DAY;
 /** Only regular files in recognized agent roots can be orphaned by age. */
 const STALE_MS = 30 * DAY;
-const GIT_TIMEOUT_MS = 5000;
 /** The one `rev-list` that answers for every checkout of a repository may take longer. */
 const REV_LIST_TIMEOUT_MS = 30_000;
 /** How long a remote gets to list its pull request heads; past it the HEAD stays unsaved. */
@@ -125,56 +125,6 @@ function stashes(common: string): Map<string, number> {
     if (branch !== undefined) counts.set(branch, (counts.get(branch) ?? 0) + 1);
   }
   return counts;
-}
-
-type Gate = ReturnType<typeof limiter>;
-
-class GitBudgetSpent extends Error {
-  /** How long git ran before the budget stopped it; 0 when it never started. */
-  ranMs = 0;
-}
-
-/**
- * Runs git under the gate, killed at `until` (a `performance.now()` time) or after `timeoutMs`.
- * `first` calls go ahead of the queue: one answers for every checkout of a repository.
- */
-function git(
-  cwd: string,
-  args: readonly string[],
-  ctx: Context,
-  gate: Gate,
-  until: number,
-  {
-    input,
-    timeoutMs = GIT_TIMEOUT_MS,
-    first = false,
-  }: { input?: string; timeoutMs?: number; first?: boolean } = {},
-): Promise<string> {
-  return gate(async () => {
-    const remaining = until - performance.now();
-    const budgetLimited = remaining <= timeoutMs;
-    const left = Math.floor(Math.min(timeoutMs, remaining));
-    const began = performance.now();
-    try {
-      if (left <= 0) throw new GitBudgetSpent();
-      return await run("git", ["-C", cwd, "-c", "core.fsmonitor=false", ...args], {
-        timeoutMs: left,
-        // No optional locks: `git status` would otherwise refresh and rewrite the checkout's index.
-        // No lazy fetch: in a partial clone, a walk that meets a missing object would download it.
-        env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-        ...(input === undefined ? {} : { input }),
-      });
-    } catch (error) {
-      if (error instanceof GitBudgetSpent || (budgetLimited && error instanceof ProcessTimeout)) {
-        ctx.reportTimeout?.();
-        const spent = new GitBudgetSpent("the budget ran out");
-        if (error instanceof ProcessTimeout) spent.ranMs = performance.now() - began;
-        throw spent;
-      }
-      throw error;
-    }
-  }, first);
 }
 
 const ranOut = (error: unknown) => error instanceof GitBudgetSpent;

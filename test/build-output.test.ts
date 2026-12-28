@@ -3,6 +3,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lutimesSync,
@@ -93,7 +94,7 @@ function projects() {
   write(join(inTree, "Makefile"), "clean:\n\trm -f vmlinux init.o\n");
 
   const app = join(home, "AndroidStudioProjects/Emulator");
-  mkdirSync(join(app, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", app]);
   write(join(app, "settings.gradle.kts"), 'include(":app", ":core:data")\n');
   write(join(app, "app/build.gradle.kts"), "plugins {}\n");
   write(join(app, "core/data/build.gradle.kts"), "plugins {}\n");
@@ -110,13 +111,13 @@ function projects() {
   );
 
   const crate = join(home, "code/tool");
-  mkdirSync(join(crate, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", crate]);
   write(join(crate, "Cargo.toml"), "[package]\n");
   write(join(crate, "target/CACHEDIR.TAG"), tag);
   put(join(crate, "target/debug/tool"));
 
   const wasm = join(home, "code/wasm-emu");
-  mkdirSync(join(wasm, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", wasm]);
   write(join(wasm, "CMakeLists.txt"), "project(emu)\n");
   write(
     join(wasm, "build-wasm/CMakeCache.txt"),
@@ -236,6 +237,58 @@ describe("build-output", () => {
     expect(entries.get(outputs[0]!)?.evidence).toContain("It contains a Git checkout.");
   });
 
+  it("asks before removing tracked build files and distinguishes neighboring outputs", async () => {
+    const { app } = projects();
+    const tracked = "app/build/kept\nfile.txt";
+    write(join(app, tracked), "project data");
+    const neighbor = "core/data/build-source/keep.txt";
+    write(join(app, neighbor), "neighboring project data");
+    execFileSync("git", ["-C", app, "add", "-f", "--", tracked, neighbor]);
+    age(app);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(entries.get(join(app, "app/build"))).toMatchObject({
+      verdict: "ask",
+      evidence: expect.arrayContaining(["Git tracks files inside it."]),
+    });
+    expect(entries.get(join(app, "app/.cxx"))?.verdict).toBe("safe");
+    expect(entries.get(join(app, "core/data/build"))?.verdict).toBe("safe");
+  });
+
+  it("asks when Git cannot read a project's index", async () => {
+    const { crate } = projects();
+    write(join(crate, ".git/index"), "corrupt index");
+    age(crate);
+
+    const entry = (await scan(["build-output"])).find(
+      (entry) => entry.path === join(crate, "target"),
+    );
+    expect(entry).toMatchObject({
+      verdict: "ask",
+      evidence: expect.arrayContaining(["Git couldn't check which files it tracks inside it."]),
+    });
+  });
+
+  it("asks before removing output with a read-only subdirectory", async () => {
+    const { crate } = projects();
+    const debug = join(crate, "target/debug");
+    age(crate);
+    chmodSync(debug, 0o555);
+    try {
+      const entry = (await scan(["build-output"])).find(
+        (entry) => entry.path === join(crate, "target"),
+      );
+      expect(entry).toMatchObject({
+        verdict: "ask",
+        evidence: expect.arrayContaining([
+          "It contains a directory without owner write or search permission.",
+        ]),
+      });
+    } finally {
+      chmodSync(debug, 0o755);
+    }
+  });
+
   it("calls output live when a build wrote to it today or a process works inside it", async () => {
     const p = projects();
     const artifact = join(p.crate, "target/debug/deps/a.rlib");
@@ -297,7 +350,7 @@ describe("build-output", () => {
 
   it("only offers CMake directories with a confirmed source tree outside them", async () => {
     const repo = join(home, "code/cmake");
-    mkdirSync(join(repo, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
     const native = join(repo, "native");
     const nested = join(repo, "contains-source/src");
     const alias = join(base, "native-alias");
@@ -311,10 +364,21 @@ describe("build-output", () => {
     );
     write(join(repo, "build/CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
     write(join(repo, "unverified/CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Debug\n");
+    const fetched = join(repo, "build-fetch");
+    write(join(fetched, "CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
+    execFileSync("git", ["clone", "-q", "--local", repo, join(fetched, "_deps/library-src")], {
+      stdio: "ignore",
+    });
     age(repo);
-    expect(await scan(["build-output"])).toMatchObject([
-      { path: join(repo, "build"), verdict: "safe" },
+
+    const entries = await scan(["build-output"]);
+    expect(summary(entries)).toEqual([
+      ["code/cmake/build", "safe", "rm -rf -- ~/code/cmake/build"],
+      ["code/cmake/build-fetch", "ask", "rm -rf -- ~/code/cmake/build-fetch"],
     ]);
+    expect(entries.find((entry) => entry.path === fetched)?.evidence).toContain(
+      "It contains a Git checkout.",
+    );
   });
 
   it("matches a running process and deduplicates output reached through a symlinked root", async () => {
@@ -348,7 +412,8 @@ describe("build-output", () => {
       put(join(crate, "target/debug/bin"));
       age(crate);
     }
-    mkdirSync(join(t3, ".git"));
+    execFileSync("git", ["init", "-q", t3]);
+    age(t3);
     mkdirSync(join(deleted, ".git"));
     execFileSync("git", ["init", "-q", repo]);
     execFileSync("git", ["-C", repo, "commit", "-q", "--allow-empty", "-m", "init"], {
@@ -458,7 +523,7 @@ describe("build-output", () => {
 
   it("checks Gradle module output directories in parallel", async () => {
     const app = join(home, "AndroidStudioProjects/ParallelGradle");
-    mkdirSync(join(app, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", app]);
     write(join(app, "settings.gradle.kts"), 'include(":app", ":lib")\n');
     write(join(app, "app/build.gradle.kts"), "plugins {}\n");
     write(join(app, "lib/build.gradle.kts"), "plugins {}\n");

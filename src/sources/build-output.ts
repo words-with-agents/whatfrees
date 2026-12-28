@@ -15,6 +15,7 @@ import {
   hostProjectRoots,
   hostSites,
 } from "./agent-roots.ts";
+import { git } from "./git-process.ts";
 import { envPaths, placeSource, removeCache, removeTree, userCache, type Place } from "./places.ts";
 import { busyDirs, limiter } from "./process.ts";
 
@@ -455,6 +456,8 @@ async function activity(path: string, stop: () => boolean, recent: number) {
   let latest = -Infinity;
   let complete = true;
   let hasCheckout = false;
+  let directoryIssue: string | undefined;
+  const uid = process.geteuid?.();
   let done = false;
   const pending = [path];
   let active = 0;
@@ -481,6 +484,12 @@ async function activity(path: string, stop: () => boolean, recent: number) {
         if (latest > recent) {
           done = true;
         } else if (st.isDirectory() && !stopped()) {
+          if (directoryIssue === undefined) {
+            if (uid !== undefined && st.uid !== uid)
+              directoryIssue = "It contains a directory owned by another user.";
+            else if ((st.mode & 0o300) !== 0o300)
+              directoryIssue = "It contains a directory without owner write or search permission.";
+          }
           const names = await readdir(next);
           if (!done) {
             if (names.includes(".git")) hasCheckout = true;
@@ -497,7 +506,12 @@ async function activity(path: string, stop: () => boolean, recent: number) {
     };
     pump();
   });
-  return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete, hasCheckout };
+  return {
+    lastUsed: Number.isFinite(latest) ? new Date(latest) : null,
+    complete,
+    hasCheckout,
+    directoryIssue,
+  };
 }
 
 /** Whether each kind can go without asking, and why: some take hours to build again. */
@@ -539,10 +553,10 @@ const rebuild: Record<Kind, { verdict: "safe" | "ask"; why: string }> = {
 
 function judge(
   output: Output,
-  { lastUsed, complete, hasCheckout }: Awaited<ReturnType<typeof activity>>,
+  { lastUsed, complete, hasCheckout, directoryIssue }: Awaited<ReturnType<typeof activity>>,
   busy: boolean,
   recent: number,
-): Found {
+): Found & { evidence: string[] } {
   const evidence: string[] = [];
   let verdict: Found["verdict"];
   if (busy) {
@@ -564,6 +578,10 @@ function judge(
       "Its project isn't a git checkout, so whatfrees can't tell its sources are still there.",
     );
   } else verdict = rebuild[output.kind].verdict;
+  if (directoryIssue !== undefined && verdict === "safe") {
+    verdict = "ask";
+    evidence.push(directoryIssue);
+  }
   if (!complete && verdict !== "live") {
     verdict = "ask";
     evidence.push("whatfrees couldn't check the whole folder.");
@@ -658,15 +676,19 @@ const projectBuilds = defineSource({
       return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
     };
     const now = Date.now();
-    return Promise.all(
+    const entries = await Promise.all(
       unique.map(async (output) => {
         const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
         const inUse = (output.watch ?? [output.path]).some((dir) => busy.has(dir));
         const changed = inUse
-          ? { lastUsed: null, complete: false, hasCheckout: false }
+          ? { lastUsed: null, complete: false, hasCheckout: false, directoryIssue: undefined }
           : output.watch === undefined
             ? await activity(output.path, stopActivity, recent)
-            : { ...(await lastChange(output.watch)), hasCheckout: false };
+            : {
+                ...(await lastChange(output.watch)),
+                hasCheckout: false,
+                directoryIssue: undefined,
+              };
         if (
           output.watch !== undefined &&
           rebuild[output.kind].verdict === "safe" &&
@@ -677,10 +699,47 @@ const projectBuilds = defineSource({
           const checked = await activity(output.path, stopActivity, Infinity);
           changed.complete = checked.complete;
           changed.hasCheckout = checked.hasCheckout;
+          changed.directoryIssue = checked.directoryIssue;
         }
         return judge(output, changed, inUse, recent);
       }),
     );
+
+    const byCheckout = new Map<string, { path: string; entry: (typeof entries)[number] }[]>();
+    for (const [i, { checkout, path }] of unique.entries()) {
+      const entry = entries[i]!;
+      if (checkout === undefined || entry.verdict !== "safe") continue;
+      const outputs = byCheckout.get(checkout) ?? [];
+      outputs.push({ path: relative(checkout, path), entry });
+      byCheckout.set(checkout, outputs);
+    }
+    const gate = limiter();
+    await Promise.all(
+      [...byCheckout].map(async ([checkout, candidates]) => {
+        const listed = await git(
+          checkout,
+          ["--literal-pathspecs", "ls-files", "-z", "--", ...candidates.map(({ path }) => path)],
+          ctx,
+          gate,
+          end,
+        ).catch(() => undefined);
+        const tracked = listed?.split("\0");
+        for (const { path, entry } of candidates) {
+          if (
+            tracked !== undefined &&
+            !tracked.some((file) => file === path || file.startsWith(path + sep))
+          )
+            continue;
+          entry.verdict = "ask";
+          entry.evidence.unshift(
+            tracked === undefined
+              ? "Git couldn't check which files it tracks inside it."
+              : "Git tracks files inside it.",
+          );
+        }
+      }),
+    );
+    return entries;
   },
 });
 
