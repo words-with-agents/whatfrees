@@ -721,15 +721,22 @@ const projectBuilds = defineSource({
     const gate = limiter();
     await Promise.all(
       [...byCheckout].map(async ([checkout, candidates]) => {
+        // A case-only rename on a default macOS volume can leave the old spelling in the index.
+        const mac = ctx.platform === "darwin";
+        const key = (path: string) => (mac ? path.normalize().toLowerCase() : path);
+        const paths = candidates.map(({ path }) =>
+          mac ? `:(icase,literal)${path}` : `:(literal)${path}`,
+        );
         const listed = await git(
           checkout,
-          ["--literal-pathspecs", "ls-files", "-z", "--", ...candidates.map(({ path }) => path)],
+          ["--no-literal-pathspecs", "ls-files", "-z", "--", ...paths],
           ctx,
           gate,
           end,
         ).catch(() => undefined);
-        const tracked = listed?.split("\0");
-        for (const { path, entry } of candidates) {
+        const tracked = listed?.split("\0").map(key);
+        for (const { path: candidate, entry } of candidates) {
+          const path = key(candidate);
           if (
             tracked !== undefined &&
             !tracked.some((file) => file === path || file.startsWith(path + sep))

@@ -277,6 +277,29 @@ describe("build-output", () => {
       expect(entries.get(path)?.verdict).toBe("ask");
   });
 
+  it.runIf(platform === "darwin")(
+    "asks when the index spells the output with different casing",
+    async () => {
+      const { crate } = projects();
+      put(join(crate, "target/keep"));
+      const blob = execFileSync("git", ["-C", crate, "hash-object", "-w", "target/keep"], {
+        encoding: "utf8",
+      }).trim();
+      execFileSync("git", [
+        "-C",
+        crate,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `100644,${blob},Target/keep`,
+      ]);
+      age(crate);
+
+      const entries = await scan(["build-output"]);
+      expect(entries.find((entry) => entry.path === join(crate, "target"))?.verdict).toBe("ask");
+    },
+  );
+
   it("checks the checkout index even with an inherited index override", async () => {
     const { crate } = projects();
     put(join(crate, "target/keep"));
