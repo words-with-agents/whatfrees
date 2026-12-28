@@ -257,23 +257,24 @@ async function separateCMakeBuild(path: string, cache: string): Promise<boolean>
 }
 
 /** Gradle modules: the root and folders up to two levels down that hold a build script. */
-async function gradleModules(root: string, children: Dirent[]): Promise<string[]> {
+async function gradleModules(root: string, children: Dirent[], checkout: string | undefined) {
   const scripts = ["build.gradle", "build.gradle.kts"];
-  const modules = [root];
-  const look = async (dir: string, depth: number) => {
+  const modules = [{ dir: root, checkout }];
+  const look = async (dir: string, depth: number, parent: string | undefined) => {
     const inside = await entriesOf(dir);
-    if (inside.some((c) => scripts.includes(c.name))) modules.push(dir);
+    const owner = inside.some((c) => c.name === ".git") ? dir : parent;
+    if (inside.some((c) => scripts.includes(c.name))) modules.push({ dir, checkout: owner });
     else if (depth === 1)
       await Promise.all(
         inside
           .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-          .map((c) => look(join(dir, c.name), 2)),
+          .map((c) => look(join(dir, c.name), 2, owner)),
       );
   };
   await Promise.all(
     children.flatMap((c) =>
       c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name)
-        ? [look(join(root, c.name), 1)]
+        ? [look(join(root, c.name), 1, checkout)]
         : [],
     ),
   );
@@ -308,16 +309,17 @@ async function classifyScratchOutput(output: Output): Promise<Output> {
 async function nestedOutputs(
   root: string,
   depth: number,
-  checkout: string | undefined,
+  rootCheckout: string | undefined,
   scratch: boolean,
 ): Promise<Output[]> {
   // Package output gets the first share of the measurement budget.
   const packages: (Output | Promise<Output | undefined>)[] = [];
   const extras: Promise<Output>[] = [];
-  const look = async (dir: string, level: number): Promise<void> => {
+  const look = async (dir: string, level: number, parent: string | undefined): Promise<void> => {
     const children = await entriesOf(dir);
     const names = new Set(children.map((child) => child.name));
     const dirs = new Set(children.filter((c) => c.isDirectory()).map((c) => c.name));
+    const checkout = names.has(".git") ? dir : parent;
     const watch = [...new Set([root, dir])];
     if (names.has("package.json"))
       for (const { name, kind, what } of NODE_OUTPUTS) {
@@ -343,10 +345,10 @@ async function nestedOutputs(
     await Promise.all(
       children
         .filter((c) => c.isDirectory() && !c.name.startsWith(".") && !SKIP.has(c.name))
-        .map((c) => look(join(dir, c.name), level + 1)),
+        .map((c) => look(join(dir, c.name), level + 1, checkout)),
     );
   };
-  await look(root, 0);
+  await look(root, 0, rootCheckout);
   return (await Promise.all([...packages, ...extras])).filter((output) => output !== undefined);
 }
 
@@ -379,18 +381,21 @@ async function outputsOf(root: string): Promise<Output[]> {
   const gradle = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"];
   if (gradle.some((name) => names.has(name))) {
     if (dirs.has(".gradle")) add(join(root, ".gradle"), "gradle", "Gradle project cache");
-    const modules = (await gradleModules(root, children)).sort();
-    const checks = modules.flatMap((module) =>
+    const modules = (await gradleModules(root, children, checkout)).sort((a, b) =>
+      a.dir.localeCompare(b.dir),
+    );
+    const checks = modules.flatMap(({ dir, checkout }) =>
       ["build", ".cxx", ".externalNativeBuild"].map((name) => ({
         name,
-        path: join(module, name),
+        path: join(dir, name),
+        checkout,
       })),
     );
     const stats = await Promise.all(checks.map(({ path }) => stat(path)));
     for (const [index, st] of stats.entries()) {
       if (!st?.isDirectory()) continue;
-      const { name, path } = checks[index]!;
-      add(path, "gradle", `Gradle ${name} output`);
+      const { name, path, checkout } = checks[index]!;
+      add(path, "gradle", `Gradle ${name} output`, checkout);
     }
   }
   const claimed = new Set(out.map((o) => o.path));

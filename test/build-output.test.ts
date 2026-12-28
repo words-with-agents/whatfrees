@@ -255,6 +255,36 @@ describe("build-output", () => {
     expect(entries.get(join(app, "core/data/build"))?.verdict).toBe("safe");
   });
 
+  it("checks tracked files in nested scratch and Gradle checkouts", async () => {
+    const { app } = projects();
+    const thread = join(home, ".t3/scratch/thread");
+    const crate = join(thread, "crate");
+    write(join(crate, "Cargo.toml"), "[package]\n");
+    const module = join(app, "core");
+    for (const [root, file] of [
+      [crate, "target/keep"],
+      [module, "data/build/keep"],
+    ] as const) {
+      put(join(root, file));
+      execFileSync("git", ["init", "-q", root]);
+      execFileSync("git", ["-C", root, "add", "-f", "--", file]);
+    }
+    age(thread, tenDays);
+    age(app);
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    for (const path of [join(crate, "target"), join(module, "data/build")])
+      expect(entries.get(path)?.verdict).toBe("ask");
+  });
+
+  it("checks the checkout index even with an inherited index override", async () => {
+    const { crate } = projects();
+    put(join(crate, "target/keep"));
+    execFileSync("git", ["-C", crate, "add", "-f", "--", "target/keep"]);
+    age(crate);
+    const entries = await scan(["build-output"], { GIT_INDEX_FILE: join(base, "other-index") });
+    expect(entries.find((entry) => entry.path === join(crate, "target"))?.verdict).toBe("ask");
+  });
+
   it("asks when Git cannot read a project's index", async () => {
     const { crate } = projects();
     write(join(crate, ".git/index"), "corrupt index");

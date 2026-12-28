@@ -39,7 +39,17 @@ export function git(
         timeoutMs: left,
         // No optional locks: `git status` would otherwise refresh and rewrite the checkout's index.
         // No lazy fetch: in a partial clone, a walk that meets a missing object would download it.
-        env: { ...ctx.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" },
+        env: {
+          ...ctx.env,
+          // A hook can export its own checkout and index, overriding git -C.
+          GIT_DIR: undefined,
+          GIT_COMMON_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+          GIT_INDEX_FILE: undefined,
+          GIT_OPTIONAL_LOCKS: "0",
+          GIT_NO_LAZY_FETCH: "1",
+          LC_ALL: "C",
+        },
         ...(ctx.signal ? { signal: ctx.signal } : {}),
         ...(input === undefined ? {} : { input }),
       });
