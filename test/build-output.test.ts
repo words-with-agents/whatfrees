@@ -3,6 +3,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   lutimesSync,
@@ -32,6 +33,7 @@ vi.mock("node:fs/promises", { spy: true });
 const volume = makeScratch();
 const platform = process.platform === "darwin" ? "darwin" : "linux";
 const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
 let base: string;
 let home: string;
 beforeEach(() => {
@@ -93,7 +95,7 @@ function projects() {
   write(join(inTree, "Makefile"), "clean:\n\trm -f vmlinux init.o\n");
 
   const app = join(home, "AndroidStudioProjects/Emulator");
-  mkdirSync(join(app, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", app]);
   write(join(app, "settings.gradle.kts"), 'include(":app", ":core:data")\n');
   write(join(app, "app/build.gradle.kts"), "plugins {}\n");
   write(join(app, "core/data/build.gradle.kts"), "plugins {}\n");
@@ -110,13 +112,13 @@ function projects() {
   );
 
   const crate = join(home, "code/tool");
-  mkdirSync(join(crate, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", crate]);
   write(join(crate, "Cargo.toml"), "[package]\n");
   write(join(crate, "target/CACHEDIR.TAG"), tag);
   put(join(crate, "target/debug/tool"));
 
   const wasm = join(home, "code/wasm-emu");
-  mkdirSync(join(wasm, ".git"), { recursive: true });
+  execFileSync("git", ["init", "-q", wasm]);
   write(join(wasm, "CMakeLists.txt"), "project(emu)\n");
   write(
     join(wasm, "build-wasm/CMakeCache.txt"),
@@ -222,6 +224,125 @@ describe("build-output", () => {
     ]);
   });
 
+  it("asks before removing project output containing a Git checkout", async () => {
+    const { app, crate, wasm } = projects();
+    const outputs = [join(app, "app/build"), join(crate, "target"), join(wasm, "build-wasm")];
+    for (const output of outputs.slice(0, 2)) {
+      execFileSync("git", ["init", "-q", join(output, "samples/checkout")]);
+    }
+    execFileSync("git", ["init", "-q", "--separate-git-dir", join(base, "cmake-git"), outputs[2]!]);
+    for (const root of [app, crate, wasm]) age(root);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(outputs.map((path) => entries.get(path)?.verdict)).toEqual(["ask", "ask", "ask"]);
+    expect(entries.get(outputs[0]!)?.evidence).toContain("It contains a Git checkout.");
+  });
+
+  it("asks before removing tracked build files and distinguishes neighboring outputs", async () => {
+    const { app } = projects();
+    const tracked = "app/build/kept\nfile.txt";
+    write(join(app, tracked), "project data");
+    const neighbor = "core/data/build-source/keep.txt";
+    write(join(app, neighbor), "neighboring project data");
+    execFileSync("git", ["-C", app, "add", "-f", "--", tracked, neighbor]);
+    age(app);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(entries.get(join(app, "app/build"))).toMatchObject({
+      verdict: "ask",
+      evidence: expect.arrayContaining(["Git tracks files inside it."]),
+    });
+    expect(entries.get(join(app, "app/.cxx"))?.verdict).toBe("safe");
+    expect(entries.get(join(app, "core/data/build"))?.verdict).toBe("safe");
+  });
+
+  it("checks tracked files in nested scratch and Gradle checkouts", async () => {
+    const { app } = projects();
+    const thread = join(home, ".t3/scratch/thread");
+    const crate = join(thread, "crate");
+    write(join(crate, "Cargo.toml"), "[package]\n");
+    const module = join(app, "core");
+    for (const [root, file] of [
+      [crate, "target/keep"],
+      [module, "data/build/keep"],
+    ] as const) {
+      put(join(root, file));
+      execFileSync("git", ["init", "-q", root]);
+      execFileSync("git", ["-C", root, "add", "-f", "--", file]);
+    }
+    age(thread, tenDays);
+    age(app);
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    for (const path of [join(crate, "target"), join(module, "data/build")])
+      expect(entries.get(path)?.verdict).toBe("ask");
+  });
+
+  it.runIf(platform === "darwin")(
+    "asks when the index spells the output with different casing",
+    async () => {
+      const { crate } = projects();
+      put(join(crate, "target/keep"));
+      const blob = execFileSync("git", ["-C", crate, "hash-object", "-w", "target/keep"], {
+        encoding: "utf8",
+      }).trim();
+      execFileSync("git", [
+        "-C",
+        crate,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `100644,${blob},Target/keep`,
+      ]);
+      age(crate);
+
+      const entries = await scan(["build-output"]);
+      expect(entries.find((entry) => entry.path === join(crate, "target"))?.verdict).toBe("ask");
+    },
+  );
+
+  it("checks the checkout index even with an inherited index override", async () => {
+    const { crate } = projects();
+    put(join(crate, "target/keep"));
+    execFileSync("git", ["-C", crate, "add", "-f", "--", "target/keep"]);
+    age(crate);
+    const entries = await scan(["build-output"], { GIT_INDEX_FILE: join(base, "other-index") });
+    expect(entries.find((entry) => entry.path === join(crate, "target"))?.verdict).toBe("ask");
+  });
+
+  it("asks when Git cannot read a project's index", async () => {
+    const { crate } = projects();
+    write(join(crate, ".git/index"), "corrupt index");
+    age(crate);
+
+    const entry = (await scan(["build-output"])).find(
+      (entry) => entry.path === join(crate, "target"),
+    );
+    expect(entry).toMatchObject({
+      verdict: "ask",
+      evidence: expect.arrayContaining(["Git couldn't check which files it tracks inside it."]),
+    });
+  });
+
+  it("asks before removing output with a read-only subdirectory", async () => {
+    const { crate } = projects();
+    const debug = join(crate, "target/debug");
+    age(crate);
+    chmodSync(debug, 0o555);
+    try {
+      const entry = (await scan(["build-output"])).find(
+        (entry) => entry.path === join(crate, "target"),
+      );
+      expect(entry).toMatchObject({
+        verdict: "ask",
+        evidence: expect.arrayContaining([
+          "It contains a directory without owner write or search permission.",
+        ]),
+      });
+    } finally {
+      chmodSync(debug, 0o755);
+    }
+  });
+
   it("calls output live when a build wrote to it today or a process works inside it", async () => {
     const p = projects();
     const artifact = join(p.crate, "target/debug/deps/a.rlib");
@@ -283,7 +404,7 @@ describe("build-output", () => {
 
   it("only offers CMake directories with a confirmed source tree outside them", async () => {
     const repo = join(home, "code/cmake");
-    mkdirSync(join(repo, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
     const native = join(repo, "native");
     const nested = join(repo, "contains-source/src");
     const alias = join(base, "native-alias");
@@ -297,10 +418,21 @@ describe("build-output", () => {
     );
     write(join(repo, "build/CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
     write(join(repo, "unverified/CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Debug\n");
+    const fetched = join(repo, "build-fetch");
+    write(join(fetched, "CMakeCache.txt"), `CMAKE_HOME_DIRECTORY:INTERNAL=${native}\n`);
+    execFileSync("git", ["clone", "-q", "--local", repo, join(fetched, "_deps/library-src")], {
+      stdio: "ignore",
+    });
     age(repo);
-    expect(await scan(["build-output"])).toMatchObject([
-      { path: join(repo, "build"), verdict: "safe" },
+
+    const entries = await scan(["build-output"]);
+    expect(summary(entries)).toEqual([
+      ["code/cmake/build", "safe", "rm -rf -- ~/code/cmake/build"],
+      ["code/cmake/build-fetch", "ask", "rm -rf -- ~/code/cmake/build-fetch"],
     ]);
+    expect(entries.find((entry) => entry.path === fetched)?.evidence).toContain(
+      "It contains a Git checkout.",
+    );
   });
 
   it("matches a running process and deduplicates output reached through a symlinked root", async () => {
@@ -334,7 +466,8 @@ describe("build-output", () => {
       put(join(crate, "target/debug/bin"));
       age(crate);
     }
-    mkdirSync(join(t3, ".git"));
+    execFileSync("git", ["init", "-q", t3]);
+    age(t3);
     mkdirSync(join(deleted, ".git"));
     execFileSync("git", ["init", "-q", repo]);
     execFileSync("git", ["-C", repo, "commit", "-q", "--allow-empty", "-m", "init"], {
@@ -444,7 +577,7 @@ describe("build-output", () => {
 
   it("checks Gradle module output directories in parallel", async () => {
     const app = join(home, "AndroidStudioProjects/ParallelGradle");
-    mkdirSync(join(app, ".git"), { recursive: true });
+    execFileSync("git", ["init", "-q", app]);
     write(join(app, "settings.gradle.kts"), 'include(":app", ":lib")\n');
     write(join(app, "app/build.gradle.kts"), "plugins {}\n");
     write(join(app, "lib/build.gradle.kts"), "plugins {}\n");
@@ -479,7 +612,6 @@ describe("build-output", () => {
 });
 
 describe("node_modules and Nuxt output", () => {
-  const tenDays = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
   const discover = () =>
     sources
       .find((source) => source.id === "build-output")!
@@ -677,6 +809,20 @@ describe("node_modules and Nuxt output", () => {
       [".t3/scratch/thread-2/target", "live", "rm -rf -- ~/.t3/scratch/thread-2/target"],
       [".t3/scratch/thread-2/unitcache", "live", "rm -rf -- ~/.t3/scratch/thread-2/unitcache"],
     ]);
+  });
+
+  it("asks before removing scratch output containing a Git checkout", async () => {
+    const thread = join(home, ".t3/scratch/thread");
+    const outputs = [join(thread, "target"), join(thread, ".cache")];
+    write(join(thread, "Cargo.toml"), "[package]\n");
+    write(join(thread, ".cache/CACHEDIR.TAG"), tag);
+    for (const output of outputs) {
+      execFileSync("git", ["init", "-q", join(output, "samples/checkout")]);
+    }
+    age(thread, tenDays);
+
+    const entries = new Map((await scan(["build-output"])).map((entry) => [entry.path, entry]));
+    expect(outputs.map((path) => entries.get(path)?.verdict)).toEqual(["ask", "ask"]);
   });
 });
 
