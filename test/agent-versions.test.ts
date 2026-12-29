@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -108,9 +109,14 @@ describe("agent-versions", () => {
     "keeps the active version, the update's, any newer one, and a version a process runs from",
     async () => {
       installAll();
+      const cursor = join(home, ".local/share/cursor-agent");
+      const disk = join(home, "other-disk");
+      renameSync(cursor, disk);
+      symlinkSync(disk, cursor);
       const old = join(home, ".t3/runtime/versions/0.1.12-nightly.1.1/t3");
       copyFileSync(process.execPath, old);
       const child = spawn(old, ["-e", "setInterval(() => {}, 1000)"], {
+        cwd: join(cursor, "versions/2026.10.01-1111111"),
         stdio: "ignore",
       });
       try {
@@ -119,7 +125,7 @@ describe("agent-versions", () => {
         expect(await scan()).toEqual([
           [".codex/packages/standalone/releases/0.172.0", "safe"],
           [".local/share/claude/versions/2.1.335", "safe"],
-          [".local/share/cursor-agent/versions/2026.10.01-1111111", "safe"],
+          [".local/share/cursor-agent/versions/2026.10.01-1111111", "live"],
           [".t3/runtime/versions/0.1.12-nightly.1.1", "live"],
         ]);
       } finally {

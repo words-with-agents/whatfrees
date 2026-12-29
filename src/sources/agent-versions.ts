@@ -116,7 +116,11 @@ export const agentVersions = defineSource({
         .filter((version) => !keep.has(version) && !(newerThan && compare(version, newerThan) > 0))
         .map((version): Found => {
           const path = join(dir, version);
-          const inUse = busy.has(path) || running.has(path);
+          const physical = physicalPath(path);
+          const inUse =
+            busy.has(path) ||
+            running.has(path) ||
+            (physical !== undefined && (busy.has(physical) || running.has(physical)));
           const unknown = keep.size === 0;
           return {
             what: `${tool} ${version}`,
