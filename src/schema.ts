@@ -168,6 +168,8 @@ export interface Report {
   /** Budget and time spent, in milliseconds. */
   budget: { ms: number | null; spent: number };
   next: Next[];
+  /** Alternate paths mapped to the spelling of a visible folder that contains them. */
+  aliases?: Record<string, string>;
   /** Biggest `frees` first. */
   entries: Entry[];
 }

@@ -81,6 +81,22 @@ it("counts entries with the same path once", () => {
   expect(summary.verdicts.orphan.atLeast).toBe(300 * MB);
 });
 
+it("keeps the strictest verdict through a mount alias and checks the original command", () => {
+  const summary = summarize(
+    report(
+      [
+        entry("/bind/cache", 4096, "safe"),
+        entry("/src/cache", 4096, "orphan"),
+        entry("/src/cache/work", 1024, "live"),
+      ],
+      { aliases: { "/bind/cache": "/src/cache" } },
+    ),
+  );
+  expect(summary.nested).toBe(2);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 4096, atMost: 4096 });
+  expect(summary.verdicts.safe.entries).toBe(0);
+});
+
 it("moves a safe folder to the strictest verdict inside it", () => {
   const summary = summarize(
     report([

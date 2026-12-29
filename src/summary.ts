@@ -74,6 +74,7 @@ function inspectionOnly({ source, command, then }: Entry): boolean {
 
 /** A node of the entries sorted by path: what its command frees, and what sits inside it. */
 interface Root {
+  path: string;
   entry: Entry;
   verdict: Verdict;
   /** A place inside it that is its own root: it keeps its own bytes, so this one's lower bound can't include them. */
@@ -100,8 +101,7 @@ function removesTree({ command, path, then }: Entry): boolean {
 
 /**
  * What a report says can be freed, with no path, entry id, command or text from it, and only bounds it
- * can prove. Paths are compared as written: two spellings of one place (a symlink, a bind mount)
- * are not seen as the same place, which `mount` reports only when the report knows the mount is partial.
+ * can prove. Paths compare as written unless the scan resolved an alias to another reported folder.
  *
  * - An entry whose command removes its whole folder holds the entries inside it: they count once,
  *   and the folder takes the strictest verdict among them. Any other entry leaves what is inside it
@@ -125,12 +125,14 @@ export function summarize(report: Report): Summary {
   if (hidden) reasons.push("hidden");
   if (report.unexplained.some(({ partial }) => partial)) reasons.push("mount");
 
-  const placed: { entry: Entry; inspection: boolean; key: string }[] = [];
+  const placed: { entry: Entry; inspection: boolean; path: string; key: string }[] = [];
   const unplaced: Entry[] = [];
   for (const entry of report.entries) {
     const inspection = inspectionOnly(entry);
-    if (entry.path !== undefined) placed.push({ entry, inspection, key: pathKey(entry.path) });
-    else if (!inspection) unplaced.push(entry);
+    if (entry.path !== undefined) {
+      const path = report.aliases?.[entry.path] ?? entry.path;
+      placed.push({ entry, inspection, path, key: pathKey(path) });
+    } else if (!inspection) unplaced.push(entry);
   }
   placed.sort((left, right) => {
     if (left.key !== right.key) return left.key < right.key ? -1 : 1;
@@ -146,8 +148,8 @@ export function summarize(report: Report): Summary {
   let demoted = 0;
   const roots: Root[] = [];
   const open: Root[] = [];
-  for (const { entry, inspection } of placed) {
-    while (open.length > 0 && !within(entry.path!, open.at(-1)!.entry.path!)) open.pop();
+  for (const { entry, inspection, path } of placed) {
+    while (open.length > 0 && !within(path, open.at(-1)!.path)) open.pop();
     // A removal absorbs every descendant, so it can only be the last open root.
     const parent = open.at(-1);
     const verdict = currentVerdict(entry);
@@ -159,7 +161,7 @@ export function summarize(report: Report): Summary {
     }
     if (inspection) continue;
     if (parent) parent.holds = true;
-    const root = { entry, verdict, holds: false };
+    const root = { entry, path, verdict, holds: false };
     roots.push(root);
     open.push(root);
   }

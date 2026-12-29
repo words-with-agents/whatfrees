@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { openCache } from "../src/cache.ts";
 import { mounts } from "../src/mounts.ts";
+import { summarize } from "../src/summary.ts";
 import { scanWith } from "../src/scan.ts";
 import { MAP_SCHEMA, type Entry, type MapReport } from "../src/schema.ts";
 import { mapExclusions, mapKey, mapStamp, ownedByDisk } from "../src/unexplained.ts";
@@ -73,6 +74,51 @@ it("keeps alternate-path bind mounts out of the parent walk", async () => {
   expect(mapExclusions(bind, "/bind view", [{ path: "/var/source/owned", bytes: 1 }], [])).toEqual([
     "/bind view/owned",
   ]);
+});
+
+it.each([
+  ["cache", 4096, 1],
+  ["other", 8192, 1],
+  ["cache", 64 * 4096, 64],
+] as const)("counts /bind/%s and its source once (%i bytes)", async (folder, expected, count) => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.stubEnv("HOME", "/bind");
+  vi.mocked(readFile).mockResolvedValue(
+    "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n" + "2 1 8:1 /var/source /bind rw - ext4 /dev/sda1 rw\n",
+  );
+  vi.mocked(realpath).mockImplementation(async (path) => String(path));
+  vi.mocked(stat).mockResolvedValue(await actual.stat("/"));
+  vi.mocked(statfs).mockResolvedValue(await actual.statfs("/"));
+  vi.mocked(lstat).mockResolvedValue(await actual.lstat("/"));
+  const source = exampleSource("/", {
+    entries: () =>
+      Array.from({ length: count }, (_, i) => (i ? String(i) : ""))
+        .flatMap((suffix) => [`/var/source/cache${suffix}`, `/bind/${folder}${suffix}`])
+        .map((path) => ({
+          path,
+          what: "cache",
+          command: ["rm", "-rf", "--", path] as const,
+          verdict: "safe" as const,
+          bytes: { apparent: 4096, frees: 4096, shared: 0, precision: "exact" as const },
+        })),
+  });
+  const { report } = await scanWith(
+    { sources: [source], cache: false },
+    undefined,
+    await mounts("linux"),
+  );
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(realpath).toHaveBeenCalledTimes(4);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(statfs).toHaveBeenCalledTimes(2);
+  expect(lstat).toHaveBeenCalledTimes(2 * count);
+  expect(report.disk).toHaveLength(1);
+  expect(report.unexplained[0]?.explained).toBe(expected);
+  expect(summarize(structuredClone(report)).verdicts.safe).toMatchObject({
+    atLeast: expected,
+    atMost: expected,
+    entries: expected / 4096,
+  });
 });
 
 it("does not replay a whole-disk map with an in-place bind excluded", async () => {
@@ -166,7 +212,7 @@ it("keeps nested entries on another device but not on the same device", async ()
     command: "rm",
     lastUsed: null,
   });
-  const owned = await ownedByDisk(
+  const { owned } = await ownedByDisk(
     [entry(tmp), entry(`${tmp}/nested-mount`), entry(`${tmp}/same-device`)],
     Infinity,
     (path, dev) => ({ path, volume: String(dev) }),
