@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, readText } from "./agent-roots.ts";
 import { ownerBytes } from "./containers.ts";
-import { removeTree } from "./places.ts";
+import { envPaths, removeTree } from "./places.ts";
 import { busyDirs } from "./process.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +26,19 @@ export async function tempFolders(ctx: SourceContext): Promise<string[]> {
     named !== undefined ? [named] : ctx.platform === "linux" ? ["/tmp", "/var/tmp"] : [];
   const physical = await Promise.all(folders.map((path) => realpath(path).catch(() => undefined)));
   return [...new Set(physical.filter((path) => path !== undefined))];
+}
+
+export async function customCompileCache(ctx: SourceContext) {
+  const [path] = envPaths(ctx, "NODE_COMPILE_CACHE");
+  if (path === undefined) return undefined;
+  const stat = lstat(path);
+  if (!stat?.isDirectory()) return undefined;
+  try {
+    return { path, stat, physical: await realpath(path) };
+  } catch {
+    // Vanished or unreadable between lstat and realpath.
+    return undefined;
+  }
 }
 
 /** The newest change among a folder and its direct children; stops early once newer than `cutoff`. */
@@ -238,9 +251,10 @@ export const tmp = defineSource({
   detect: () => true,
   async entries(ctx): Promise<Found[]> {
     const stop = () => ctx.signal.aborted;
-    const [folders, busy] = await Promise.all([
+    const [folders, busy, cache] = await Promise.all([
       tempFolders(ctx),
       busyDirs(ctx.platform, ctx.signal),
+      customCompileCache(ctx),
     ]);
     const uid = process.getuid?.();
     const now = Date.now();
@@ -287,6 +301,7 @@ export const tmp = defineSource({
           if (!(own.isDirectory() || own.isFile())) continue;
           if (own.mtimeMs > cutoff) continue;
           if (own.isDirectory()) {
+            if (cache?.physical === path || cache?.physical.startsWith(`${path}/`)) continue;
             if (!busy.has(path)) dirs.push({ path, own });
           } else {
             entries.push(entryOf(path, false, own.mtimeMs));

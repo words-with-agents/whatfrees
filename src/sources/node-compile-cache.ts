@@ -6,7 +6,7 @@ import { defineSource, type Found } from "../source.ts";
 import { lstat } from "./agent-roots.ts";
 import { envPaths, removeTree } from "./places.ts";
 import { busyDirs } from "./process.ts";
-import { tempFolders } from "./tmp.ts";
+import { customCompileCache, tempFolders } from "./tmp.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DIR_NAME = "node-compile-cache";
@@ -23,9 +23,10 @@ export const nodeCompileCache = defineSource({
   },
   async entries(ctx): Promise<Found[]> {
     const stop = () => ctx.signal.aborted;
-    const [folders, busy] = await Promise.all([
+    const [folders, busy, cache] = await Promise.all([
       tempFolders(ctx),
       busyDirs(ctx.platform, ctx.signal),
+      customCompileCache(ctx),
     ]);
     const uid = process.getuid?.();
     const now = Date.now();
@@ -42,32 +43,21 @@ export const nodeCompileCache = defineSource({
     }
 
     const out: Found[] = [];
-    const [override] = envPaths(ctx, "NODE_COMPILE_CACHE");
-    if (override !== undefined) {
-      const stat = lstat(override);
-      if (stat?.isDirectory()) {
-        let physical: string | undefined;
-        try {
-          physical = await realpath(override);
-        } catch {
-          // Vanished or unreadable between lstat and realpath.
-        }
-        if (physical !== undefined && !defaultRoots.has(physical)) {
-          const inUse = busy.has(override) || busy.has(physical);
-          out.push({
-            what: "Node compile cache",
-            path: override,
-            verdict: inUse ? "live" : "ask",
-            evidence: [
-              ...(inUse ? ["A running process works in it."] : []),
-              "Node compiles scripts again on a cache miss.",
-              "NODE_COMPILE_CACHE names this directory; rm -rf removes everything in it.",
-            ],
-            command: removeTree(override),
-            lastUsed: stat.mtime,
-          });
-        }
-      }
+    if (cache && !defaultRoots.has(cache.physical)) {
+      const { path: override, physical, stat } = cache;
+      const inUse = busy.has(override) || busy.has(physical);
+      out.push({
+        what: "Node compile cache",
+        path: override,
+        verdict: inUse ? "live" : "ask",
+        evidence: [
+          ...(inUse ? ["A running process works in it."] : []),
+          "Node compiles scripts again on a cache miss.",
+          "NODE_COMPILE_CACHE names this directory; rm -rf removes everything in it.",
+        ],
+        command: removeTree(override),
+        lastUsed: stat.mtime,
+      });
     }
 
     for (const root of defaultRoots) {
@@ -80,7 +70,10 @@ export const nodeCompileCache = defineSource({
       }
       for (const name of names) {
         if (stop()) return out;
+        // Node keys each runtime by version, architecture, V8 tag and optionally uid.
+        if (!/^v\d+\.\d+\.\d+-[a-z0-9]+-[a-f0-9]{8}(?:-\d+)?$/.test(name)) continue;
         const path = join(root, name);
+        if (cache?.physical === path || cache?.physical.startsWith(`${path}/`)) continue;
         const stat = lstat(path);
         // Skip symlinks, files and other users' caches inside a shared temp directory.
         if (!stat?.isDirectory() || (uid !== undefined && stat.uid !== uid)) continue;

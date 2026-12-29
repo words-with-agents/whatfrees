@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { runSources } from "../src/sources.ts";
 import { nodeCompileCache } from "../src/sources/node-compile-cache.ts";
+import { tmp } from "../src/sources/tmp.ts";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "whatfrees-node-compile-cache-")));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -41,14 +42,16 @@ function cacheChild(root: string, name: string, hours: number): string {
 }
 
 async function scan(env: Record<string, string>) {
-  const report = await runSources([nodeCompileCache], {
+  const report = await runSources([nodeCompileCache, tmp], {
     budgetMs: Infinity,
     platform: process.platform === "darwin" ? "darwin" : "linux",
     home: base,
     env,
     workers: 0,
   });
-  return report.entries.sort((a, b) => (a.path ?? "").localeCompare(b.path ?? ""));
+  return report.entries
+    .filter((entry) => entry.path?.startsWith(temp))
+    .sort((a, b) => (a.path ?? "").localeCompare(b.path ?? ""));
 }
 
 describe("node-compile-cache", () => {
@@ -56,6 +59,7 @@ describe("node-compile-cache", () => {
     const root = join(temp, "node-compile-cache");
     const idle = cacheChild(root, "v22.14.0-x64-11111111-1000", 48);
     const active = cacheChild(root, "v24.21.0-x64-22222222-1000", 1);
+    cacheChild(root, "backup", 48);
     writeFileSync(join(root, "stray-file"), "x");
     symlinkSync(idle, join(root, "alias"));
 
@@ -78,7 +82,7 @@ describe("node-compile-cache", () => {
 
   it("marks a cache folder live while a process works in it", async () => {
     const root = join(temp, "node-compile-cache");
-    const busy = cacheChild(root, "v22.14.0-x64-busy", 48);
+    const busy = cacheChild(root, "v22.14.0-x64-abcdef01", 48);
     const child = spawn("sleep", ["30"], { cwd: busy, stdio: "ignore" });
     try {
       await once(child, "spawn");
@@ -92,17 +96,18 @@ describe("node-compile-cache", () => {
   it("reports NODE_COMPILE_CACHE as ask and avoids duplicating the default folder", async () => {
     const root = join(temp, "node-compile-cache");
     const idle = cacheChild(root, "v22.14.0-x64-11111111-1000", 48);
+    const sameEntries = await scan({ TMPDIR: temp, NODE_COMPILE_CACHE: root });
+    expect(sameEntries.map((entry) => [entry.path, entry.verdict])).toEqual([[idle, "safe"]]);
+
     const custom = join(temp, "custom-ncc");
-    cacheChild(custom, "v24.21.0-x64-33333333-1000", 1);
+    cacheChild(custom, "v24.21.0-x64-33333333-1000", 96);
+    ageHours(96, custom);
 
     const customEntries = await scan({ TMPDIR: temp, NODE_COMPILE_CACHE: custom });
     expect(customEntries.map((entry) => [entry.path, entry.verdict, entry.command])).toEqual([
       [custom, "ask", `rm -rf -- ${custom}`],
       [idle, "safe", `rm -rf -- ${idle}`],
     ]);
-
-    const sameEntries = await scan({ TMPDIR: temp, NODE_COMPILE_CACHE: root });
-    expect(sameEntries.map((entry) => [entry.path, entry.verdict])).toEqual([[idle, "safe"]]);
   });
 
   it("reports nothing when no compile cache exists", async () => {
