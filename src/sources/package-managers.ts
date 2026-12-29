@@ -93,16 +93,25 @@ function bun(ctx: SourceContext): Place[] {
 }
 
 function deno(ctx: SourceContext): Place[] {
-  return [...envPaths(ctx, "DENO_DIR"), userCache(ctx, "deno", "deno")].map((path) => ({
-    path,
-    what: "Deno cache",
-    ...removeCache(
-      ctx,
-      path,
-      "DENO_DIR",
-      "Deno downloads and compiles dependencies again when a command needs them.",
-    ),
-  }));
+  const overrides = envPaths(ctx, "DENO_DIR");
+  const fallback = userCache(ctx, "deno", "deno");
+  // The root also holds persistent application storage in location_data.
+  return [...new Set([...overrides, fallback])].flatMap((root) =>
+    ["deps", "gen", "npm"].map((child) => {
+      const path = join(root, child);
+      return {
+        path,
+        what: "Deno cache",
+        ...removeCache(
+          ctx,
+          path,
+          "DENO_DIR",
+          "Deno downloads and compiles dependencies again when a command needs them.",
+          overrides.includes(root) ? "DENO_DIR" : undefined,
+        ),
+      };
+    }),
+  );
 }
 
 function pip(ctx: SourceContext): Place[] {

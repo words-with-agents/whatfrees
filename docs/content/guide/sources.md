@@ -97,7 +97,7 @@ The folders, databases and runtime versions of apps that start agents, such as T
 | `yarn` | `YARN_CACHE_FOLDER`, `$XDG_CACHE_HOME/yarn`, `~/Library/Caches/Yarn` (classic); `$YARN_GLOBAL_FOLDER/cache`, `~/.yarn/berry/cache` (berry) | `safe` (classic `ask` via env) | — |
 | `corepack` | `$COREPACK_HOME/v1`, else `node/corepack/v1` under `XDG_CACHE_HOME`, `LOCALAPPDATA` or `~/.cache` | `safe` (`ask` with `COREPACK_ENABLE_NETWORK=0`) | — |
 | `bun` | `BUN_INSTALL_CACHE_DIR`, `$BUN_INSTALL/install/cache`, `$XDG_CACHE_HOME/.bun/install/cache`, `~/.bun/install/cache` | `safe` (`ask` via `BUN_INSTALL_CACHE_DIR`) | — |
-| `deno` | `DENO_DIR` or default `deno` cache | `safe` (`ask` via env) | — |
+| `deno` | `deps`, `gen` and `npm` under `DENO_DIR` and the default `deno` cache. Deno keeps app data in `location_data`, which whatfrees skips. | `safe` (`ask` via env) | — |
 | `pip` | `PIP_CACHE_DIR` (`http`, `http-v2`, `wheels`) or default `pip` cache | `safe` default; `ask` via env | — |
 | `uv` | `UV_CACHE_DIR`, default `uv` cache, `~/.cache/uv` | `safe` | `uv cache clean --cache-dir <path>` |
 | `cargo` | `CARGO_HOME`, `~/.cargo` | `safe` (`registry/src`, `git/checkouts`) with `cargo-cache` on `PATH`; else `ask` (`registry`, `git`) | — |
