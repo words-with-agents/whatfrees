@@ -49,7 +49,7 @@ tmp  linux, darwin  Folders and files in the temp folders that are yours and hav
 swap  linux  A swap file 4 GiB or more bigger than twice the swap in use, or half the RAM, on a machine that doesn't resume from swap.
 codex-sessions  linux, darwin  Codex's session transcripts from before last month: compressed in place when zstd is installed and some are still plain, deleted otherwise.
 fleetjobs-mirrors  linux, darwin  The copies of checkouts that fleetjobs keeps in ~/overflow/mirror on a host it runs jobs on.
-agent-versions  linux, darwin  Old installed versions of the apps that start agents, Codex and Claude Code, next to the one in use.
+agent-versions  linux, darwin  Old installed versions of the apps that start agents, Codex, Claude Code and Cursor Agent, next to the one in use.
 ```
 
 Filter to one source with `--only`.
@@ -83,7 +83,7 @@ The folders, databases and runtime versions of apps that start agents, such as T
 | Source | Paths & variables | Verdict & exceptions | Command |
 | --- | --- | --- | --- |
 | `worktrees` | `~/.t3/worktrees`; `$CODEX_HOME/worktrees` (`~/.codex/worktrees`); `~/conductor/workspaces`; `~/.cursor/worktrees`; `<project>/.claude/worktrees` (`$CLAUDE_CONFIG_DIR/.claude.json`, `~/.claude.json`, other agents' repos); `--root` | [Git rules](/guide/verdicts). A leftover folder is `live` if a process works in it or it changed in the last day. Otherwise it is `ask`. A file left in an agent's folder is `orphan` after 30 days. A T3 Code checkout that would be `safe` or `orphan` is `ask` while its thread is open or T3 Code's database cannot be read. | Guarded `git worktree remove` or `rm -rf`, or `whatfrees check <path>` |
-| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active, update and newer in `service-state.json`), `~/.codex/packages/standalone/releases/<v>` (`current`) and `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`) | `safe`. `live` when a process runs from it or works in it. `ask` when the active version is unknown. | — |
+| `agent-versions` | `~/.t3/runtime/versions/<v>` (keeps active, update and newer in `service-state.json`), `~/.codex/packages/standalone/releases/<v>` (`current`), `~/.local/share/claude/versions/<v>` (`~/.local/bin/claude`) and `~/.local/share/cursor-agent/versions/<v>` (`~/.local/bin/cursor-agent`, `~/.local/bin/agent`) | `safe`. `live` when a process runs from it or works in it. `ask` when the active version is unknown. | — |
 | `codex-sessions` | `$CODEX_HOME/sessions/<y>/<m>` (`~/.codex/sessions`), older than last month | `ask`; plain single-link `.jsonl` (no `.zst`) compresses in place (`upper-bound`, read by Codex/`loadsheet`) if `zstd` is on `PATH`; `rm -rf` ends sessions for good | `zstd -q --rm -- <p>`, else — |
 | `fleetjobs-mirrors` | `~/overflow/mirror` (first dir with a file); `.fleetjobs-mirror-used` or mtime; unreadable skipped | `live` if busy or used in 3d; `safe` with marker, `ask` without | — |
 
