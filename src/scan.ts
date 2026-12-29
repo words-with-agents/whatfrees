@@ -118,7 +118,11 @@ export async function scanWith(
   options: ScanOptions,
   opened?: Cache,
   mapLayout?: Awaited<ReturnType<typeof mounts>>,
-): Promise<{ report: Report; owned: Awaited<ReturnType<typeof ownedByDisk>>; scope?: string }> {
+): Promise<{
+  report: Report;
+  owned: Awaited<ReturnType<typeof ownedByDisk>>["owned"];
+  scope?: string;
+}> {
   const start = options.startedAt ?? performance.now();
   const platform = platformOf();
   const home = homedir();
@@ -188,10 +192,12 @@ export async function scanWith(
   const placementDeadline =
     options.exact || mapLayout !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
   const snapshot = await by(layout, placementDeadline, undefined);
-  const owned = await ownedByDisk(
-    run.entries.filter((entry) => !run.inspection.has(entry)),
+  const { owned, aliases } = await ownedByDisk(
+    run.entries,
     placementDeadline,
     (path, dev) => snapshot?.place(path, dev) ?? { path, volume: `dev:${dev}` },
+    shown,
+    run.inspection,
   );
   const now = Date.now();
   const unexplained = disk.disks.map(({ view, used, disk: { path } }): Unexplained => {
@@ -265,6 +271,7 @@ export async function scanWith(
       spent: Math.round(performance.now() - start),
     },
     next,
+    ...(aliases.size ? { aliases: Object.fromEntries(aliases) } : {}),
     entries: shown,
   };
   return { report, owned, scope };

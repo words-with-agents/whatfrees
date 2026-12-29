@@ -31,19 +31,38 @@ export async function ownedByDisk(
   entries: readonly Entry[],
   deadline: number,
   place: Awaited<ReturnType<typeof mounts>>["place"],
-): Promise<Map<string, Owned[]>> {
+  shown: readonly Entry[] = entries,
+  inspection?: ReadonlySet<Entry>,
+): Promise<{ owned: Map<string, Owned[]>; aliases: Map<string, string> }> {
+  const visible = new Set(shown);
+  const parents = new Map<string, Promise<string>>();
   const placed = await Promise.all(
-    entries.flatMap(({ path, bytes }) =>
-      path === undefined
+    entries.flatMap((entry) => {
+      const { path, bytes } = entry;
+      const inspect = inspection?.has(entry);
+      return path === undefined || (inspect && !visible.has(entry))
         ? []
         : [
             by(
               (async () => {
                 try {
-                  const real = join(await realpath(dirname(path)), basename(path));
+                  const parent = dirname(path);
+                  let resolved = parents.get(parent);
+                  if (!resolved) {
+                    resolved = realpath(parent);
+                    parents.set(parent, resolved);
+                  }
+                  const real = join(await resolved, basename(path));
                   const { dev } = await lstat(real);
                   const location = place(real, dev);
-                  return { ...location, key: pathKey(location.path), dev, bytes: bytes.apparent };
+                  return {
+                    original: path,
+                    entry,
+                    ...location,
+                    key: pathKey(location.path),
+                    dev,
+                    bytes: inspect ? undefined : bytes.apparent,
+                  };
                 } catch {
                   // Gone since its source found it: it takes no space.
                   return undefined;
@@ -52,15 +71,26 @@ export async function ownedByDisk(
               deadline,
               undefined,
             ),
-          ],
-    ),
+          ];
+    }),
   );
   const sorted = placed
     .filter((p) => p !== undefined)
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const out = new Map<string, Owned[]>();
   const last = new Map<number, string>();
-  for (const { path, dev, volume, bytes } of sorted) {
+  const roots = new Map<number, { path: string; original: string }>();
+  const aliases = new Map<string, string>();
+  for (const { path, original, dev, volume, bytes, entry } of sorted) {
+    // Match only visible names so a hidden parent never leaks into the report.
+    if (visible.has(entry)) {
+      const root = roots.get(dev);
+      if (root && within(path, root.path)) {
+        const alias = join(root.original, path.slice(root.path.length));
+        if (alias !== original) aliases.set(original, alias);
+      } else roots.set(dev, { path, original });
+    }
+    if (bytes === undefined) continue;
     const ancestor = last.get(dev);
     if (ancestor !== undefined && within(path, ancestor)) continue;
     last.set(dev, path);
@@ -68,7 +98,7 @@ export async function ownedByDisk(
     list.push({ path, bytes });
     out.set(volume, list);
   }
-  return out;
+  return { owned: out, aliases };
 }
 
 export function mapExclusions(

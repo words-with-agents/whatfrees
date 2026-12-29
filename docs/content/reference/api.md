@@ -59,7 +59,7 @@ Reduces a `Report` to a `Summary` of counts and provable bounds without paths, e
 | `sources` | Splits the same counted places by source id, each with the same six verdicts. A place counts under the source of the entry that holds it, so a `build-output` folder inside a removed worktree counts under `worktrees`, and each verdict's sources add up to its figures. A source's `atMost` is `null` when one of its places has no ceiling, and then so is the verdict's. A source with no counted place is absent. |
 | `nested`, `demoted`, `unplaced` | Counts of folded, demoted and pathless entries |
 | `disks`, `complete`, `reasons` | `{ free, total, unexplained, partial? }[]` without paths; `complete` is `false` when `reasons` holds `partial`, `skipped`, `hidden` (`next` has `whatfrees --all`) or `mount` |
-| Folding | Whole-tree removals (`rm -rf`, `git worktree remove`, guarded or bare) absorb inner entries with the strictest inner verdict; narrower commands (`make clean`) keep them separate and drop the outer lower bound. Same-path entries fold, and paths compare as written. |
+| Folding | Whole-tree removals (`rm -rf`, `git worktree remove`, guarded or bare) absorb inner entries with the strictest inner verdict; narrower commands (`make clean`) keep them separate and drop the outer lower bound. Same-path entries fold, including aliases resolved by the scan. |
 | Dated and inspection | A `safe` entry that carries `checkedAt` counts as `ask`. Inspection-only entries (`ls -l`, `whatfrees check`, Ollama) add no bytes unless `then` cleans up, though verdicts still propagate. |
 | Hidden entries | Hidden entries demote placed `safe` to `ask` and drop placed non-`live` lower bounds. |
 

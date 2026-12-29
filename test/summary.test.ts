@@ -81,6 +81,22 @@ it("counts entries with the same path once", () => {
   expect(summary.verdicts.orphan.atLeast).toBe(300 * MB);
 });
 
+it("keeps the strictest verdict through a mount alias and checks the original command", () => {
+  const summary = summarize(
+    report(
+      [
+        entry("/bind/cache", 4096, "safe"),
+        entry("/src/cache", 4096, "orphan"),
+        entry("/src/cache/work", 1024, "live"),
+      ],
+      { aliases: { "/bind/cache": "/src/cache" } },
+    ),
+  );
+  expect(summary.nested).toBe(2);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 4096, atMost: 4096 });
+  expect(summary.verdicts.safe.entries).toBe(0);
+});
+
 it("moves a safe folder to the strictest verdict inside it", () => {
   const summary = summarize(
     report([
@@ -481,4 +497,37 @@ it("splits each verdict across sources so they add up to it, bounds and no-path 
     expect(sum(Object.values(summary.sources).map((groups) => groups[verdict]))).toEqual(
       summary.verdicts[verdict],
     );
+});
+
+it("counts aliased make clean folders once but keeps their children separate", () => {
+  const clean = (path: string, verdict: Verdict) =>
+    entry(path, 4096, verdict, "upper-bound", {
+      command: shellCommand(["make", "-C", path, "clean"]),
+    });
+  const summary = summarize(
+    report([clean("/bind/src", "ask"), clean("/src", "live"), entry("/src/cache", 512, "safe")], {
+      aliases: { "/bind/src": "/src" },
+    }),
+  );
+  expect(summary.nested).toBe(1);
+  expect(summary.verdicts.ask.entries).toBe(0);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atMost: 4096 });
+  expect(summary.verdicts.safe.atLeast).toBe(512);
+});
+
+it("prefers a whole-tree removal when an alias also offers make clean", () => {
+  const summary = summarize(
+    report(
+      [
+        entry("/bind/src", 4096, "ask", "upper-bound", {
+          command: shellCommand(["make", "-C", "/bind/src", "clean"]),
+        }),
+        entry("/src", 4096, "safe"),
+        entry("/src/cache", 512, "live"),
+      ],
+      { aliases: { "/bind/src": "/src" } },
+    ),
+  );
+  expect(summary.nested).toBe(2);
+  expect(summary.verdicts.live).toMatchObject({ entries: 1, atLeast: 4096, atMost: 4096 });
 });
