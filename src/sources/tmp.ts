@@ -17,10 +17,10 @@ const IDLE_DAYS = 3;
 
 /** What other programs keep in the temp folder while they run; their state goes with them. */
 const LIVE_NAMES =
-  /^(tmux-|ssh-|systemd-private-|claude-|whatfrees|snap-private-tmp$|\.X11-unix$|\.ICE-unix$|\.font-unix$|\.XIM-unix$|\.Test-unix$)/;
+  /^(tmux-|ssh-|systemd-private-|claude-|whatfrees|snap-private-tmp$|node-compile-cache$|\.X11-unix$|\.ICE-unix$|\.font-unix$|\.XIM-unix$|\.Test-unix$)/;
 
 /** `TMPDIR` when it names a folder, as programs read it; else where Linux puts temp files. */
-async function tempFolders(ctx: SourceContext): Promise<string[]> {
+export async function tempFolders(ctx: SourceContext): Promise<string[]> {
   const named = ctx.env.TMPDIR?.startsWith("/") ? ctx.env.TMPDIR : undefined;
   const folders =
     named !== undefined ? [named] : ctx.platform === "linux" ? ["/tmp", "/var/tmp"] : [];

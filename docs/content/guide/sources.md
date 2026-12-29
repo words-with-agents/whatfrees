@@ -45,6 +45,7 @@ build-output  linux, darwin  Build output in your projects: AOSP out/, kernel bu
 ccache  linux, darwin  ccache's compiler cache.
 sccache  linux, darwin  sccache's local compiler cache.
 emscripten-cache  linux, darwin  Emscripten's cache of system libraries built for WebAssembly.
+node-compile-cache  linux, darwin  Node's on-disk V8 compile cache, per runtime directory.
 tmp  linux, darwin  Folders and files in the temp folders that are yours and have sat untouched for 3 days, and on Linux, a rule that deletes what other users left in /tmp when none does.
 swap  linux  A swap file 4 GiB or more bigger than twice the swap in use, or half the RAM, on a machine that doesn't resume from swap.
 codex-sessions  linux, darwin  Codex's session transcripts from before last month: compressed in place when zstd is installed and some are still plain, deleted otherwise.
@@ -160,6 +161,7 @@ The `build-output` source never walks `~`. Projects come from T3 Code's projects
 | `ccache` | `CCACHE_DIR`, `cache_dir` (`CCACHE_CONFIGPATH`, `~/.ccache/ccache.conf`, `<config>/ccache/ccache.conf`), `~/.ccache`, default `ccache` | `safe` default (`ask` env/config); `ask` + `upper-bound` if `ccache.conf` inside cache (skip if `$` in path) | —, or `env CCACHE_DIR=<p> ccache -C` |
 | `sccache` | `SCCACHE_DIR` or default `sccache` | `safe` (`ask` via env) | — |
 | `emscripten-cache` | `EM_CACHE`, `CACHE` in `~/.emscripten`, `$EMSDK/upstream/emscripten/cache` (`~/emsdk`), `~/.emscripten_cache` | `safe` default (`ask` via `EM_CACHE`, `CACHE`, or `EM_FROZEN_CACHE`/`FROZEN_CACHE`) | — |
+| `node-compile-cache` | `NODE_COMPILE_CACHE`, or per-runtime folders under `node-compile-cache` in `TMPDIR` (else `/tmp` and `/var/tmp` on Linux) | `safe` after 24 hours idle; `ask` when written in the last 24 hours or via `NODE_COMPILE_CACHE`; `live` when busy | — |
 
 ## System temp and swap
 
