@@ -151,6 +151,27 @@ describe("one source per cache, on a fixture home", () => {
       expected: (h) => [[`${h}/bunc`, "ask", `rm -rf -- ${h}/bunc`]],
     },
     {
+      id: "deno",
+      platform: "linux",
+      files: [".cache/deno/deps/https/a"],
+      expected: (h) => [[`${h}/.cache/deno/deps`, "safe", `rm -rf -- ${h}/.cache/deno/deps`]],
+    },
+    {
+      id: "deno",
+      platform: "darwin",
+      files: ["Library/Caches/deno/gen/https/a"],
+      expected: (h) => [
+        [`${h}/Library/Caches/deno/gen`, "safe", `rm -rf -- ${h}/Library/Caches/deno/gen`],
+      ],
+    },
+    {
+      id: "deno",
+      platform: "linux",
+      files: ["custom/deno/npm/a"],
+      env: (m) => ({ DENO_DIR: `${m.home}/custom/deno` }),
+      expected: (h) => [[`${h}/custom/deno/npm`, "ask", `rm -rf -- ${h}/custom/deno/npm`]],
+    },
+    {
       id: "pip",
       platform: "linux",
       files: [".cache/pip/http/a"],
@@ -558,12 +579,25 @@ describe("one source per cache, on a fixture home", () => {
   }
 });
 
+it("excludes Deno local storage from cleanup commands and reclaimable bytes", async () => {
+  const m = machine();
+  const root = join(m.home, ".cache/deno");
+  const deps = join(root, "deps");
+  put(join(deps, "https/a"));
+  const before = await run("deno", "linux", m);
+  put(join(root, "location_data/origin/local_storage"), 1024 * 1024);
+  const after = await run("deno", "linux", m);
+  expect(summary(after.entries)).toEqual([[deps, "safe", `rm -rf -- ${deps}`]]);
+  expect(after.entries[0]!.bytes.frees).toBe(before.entries[0]!.bytes.frees);
+});
+
 describe("a machine without the tool", () => {
   const mine = [
     "npm",
     "yarn",
     "corepack",
     "bun",
+    "deno",
     "pip",
     "uv",
     "cargo",

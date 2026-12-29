@@ -92,6 +92,28 @@ function bun(ctx: SourceContext): Place[] {
   }));
 }
 
+function deno(ctx: SourceContext): Place[] {
+  const overrides = envPaths(ctx, "DENO_DIR");
+  const fallback = userCache(ctx, "deno", "deno");
+  // The root also holds persistent application storage in location_data.
+  return [...new Set([...overrides, fallback])].flatMap((root) =>
+    ["deps", "gen", "npm"].map((child) => {
+      const path = join(root, child);
+      return {
+        path,
+        what: "Deno cache",
+        ...removeCache(
+          ctx,
+          path,
+          "DENO_DIR",
+          "Deno downloads and compiles dependencies again when a command needs them.",
+          overrides.includes(root) ? "DENO_DIR" : undefined,
+        ),
+      };
+    }),
+  );
+}
+
 function pip(ctx: SourceContext): Place[] {
   const overrides = envPaths(ctx, "PIP_CACHE_DIR");
   const fallback = userCache(ctx, "pip", "pip");
@@ -256,6 +278,11 @@ export function packageManagerSources(): Source[] {
       places: corepack,
     }),
     placeSource({ id: "bun", description: "bun's install cache.", places: bun }),
+    placeSource({
+      id: "deno",
+      description: "Deno's cache of downloaded modules and compiled output.",
+      places: deno,
+    }),
     placeSource({ id: "pip", description: "pip's cache of downloads and wheels.", places: pip }),
     placeSource({ id: "uv", description: "uv's cache of downloads and builds.", places: uv }),
     placeSource({
