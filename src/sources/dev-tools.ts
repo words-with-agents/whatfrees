@@ -2,7 +2,7 @@
 // pieces. The first group downloads again on demand (`safe`); what a person installed on purpose
 // and may still use, such as an emulator image, is `ask`.
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAllowed, type Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
@@ -81,10 +81,10 @@ function wrangler(ctx: SourceContext): Place[] {
   const cacheBase =
     xdgCache ??
     (ctx.platform === "darwin" ? join(ctx.home, "Library", "Caches") : join(ctx.home, ".cache"));
+  const configRoots = [join(ctx.home, ".wrangler"), join(configBase, ".wrangler")];
   const logs = [
     ...envPaths(ctx, "WRANGLER_LOG_PATH"),
-    join(ctx.home, ".wrangler", "logs"),
-    join(configBase, ".wrangler", "logs"),
+    ...configRoots.map((root) => join(root, "logs")),
   ].map<Place>((path) => ({
     path,
     what: "Wrangler logs",
@@ -95,10 +95,23 @@ function wrangler(ctx: SourceContext): Place[] {
       "Wrangler writes debug logs for past runs here and creates a new log file on the next run.",
     ),
   }));
+  // XDG bases can share a directory even through different symlinks.
+  const cache = join(cacheBase, ".wrangler");
+  try {
+    const target = statSync(cache, { throwIfNoEntry: false });
+    if (!target) return logs;
+    for (const root of configRoots) {
+      const config = statSync(root, { throwIfNoEntry: false });
+      if (config?.dev === target.dev && config.ino === target.ino) return logs;
+    }
+  } catch {
+    // Without directory identities we cannot rule out removing configuration.
+    return logs;
+  }
   return [
     ...logs,
     cacheTree(
-      join(cacheBase, ".wrangler"),
+      cache,
       "Wrangler cache",
       "safe",
       "Wrangler downloads cached assets again when a command needs them.",
