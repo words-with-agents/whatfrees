@@ -151,6 +151,25 @@ describe("one source per cache, on a fixture home", () => {
       expected: (h) => [[`${h}/bunc`, "ask", `rm -rf -- ${h}/bunc`]],
     },
     {
+      id: "deno",
+      platform: "linux",
+      files: [".cache/deno/deps/https/a"],
+      expected: (h) => [[`${h}/.cache/deno`, "safe", `rm -rf -- ${h}/.cache/deno`]],
+    },
+    {
+      id: "deno",
+      platform: "darwin",
+      files: ["Library/Caches/deno/deps/https/a"],
+      expected: (h) => [[`${h}/Library/Caches/deno`, "safe", `rm -rf -- ${h}/Library/Caches/deno`]],
+    },
+    {
+      id: "deno",
+      platform: "linux",
+      files: ["custom/deno/deps/a"],
+      env: (m) => ({ DENO_DIR: `${m.home}/custom/deno` }),
+      expected: (h) => [[`${h}/custom/deno`, "ask", `rm -rf -- ${h}/custom/deno`]],
+    },
+    {
       id: "pip",
       platform: "linux",
       files: [".cache/pip/http/a"],
@@ -564,6 +583,7 @@ describe("a machine without the tool", () => {
     "yarn",
     "corepack",
     "bun",
+    "deno",
     "pip",
     "uv",
     "cargo",
