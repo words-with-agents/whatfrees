@@ -347,6 +347,72 @@ describe("one source per cache, on a fixture home", () => {
       expected: (h) => [[`${h}/.cache/gh`, "safe", `rm -rf -- ${h}/.cache/gh`]],
     },
     {
+      id: "wrangler",
+      platform: "linux",
+      files: [".wrangler/config/default.toml", ".wrangler/logs/run.log"],
+      env: (m) => ({ XDG_CACHE_HOME: m.home }),
+      expected: (h) => [[`${h}/.wrangler/logs`, "safe", `rm -rf -- ${h}/.wrangler/logs`]],
+    },
+    {
+      id: "wrangler",
+      platform: "darwin",
+      files: ["shared/.wrangler/config/default.toml", "shared/.wrangler/logs/run.log"],
+      env: (m) => ({ XDG_CACHE_HOME: `${m.home}/shared`, XDG_CONFIG_HOME: `${m.home}/shared` }),
+      expected: (h) => [
+        [`${h}/shared/.wrangler/logs`, "safe", `rm -rf -- ${h}/shared/.wrangler/logs`],
+      ],
+    },
+    {
+      id: "wrangler",
+      platform: "linux",
+      files: [
+        ".wrangler/logs/wrangler-2026-12-26.log",
+        ".config/.wrangler/logs/wrangler-2026-10-13.log",
+        ".cache/.wrangler/chrome/linux/chrome",
+      ],
+      expected: (h) => [
+        [`${h}/.wrangler/logs`, "safe", `rm -rf -- ${h}/.wrangler/logs`],
+        [`${h}/.config/.wrangler/logs`, "safe", `rm -rf -- ${h}/.config/.wrangler/logs`],
+        [`${h}/.cache/.wrangler`, "safe", `rm -rf -- ${h}/.cache/.wrangler`],
+      ],
+    },
+    {
+      id: "wrangler",
+      platform: "darwin",
+      files: [
+        "Library/Preferences/.wrangler/logs/wrangler-2026-12-26.log",
+        "Library/Caches/.wrangler/chrome/mac/chrome",
+      ],
+      expected: (h) => [
+        [
+          `${h}/Library/Preferences/.wrangler/logs`,
+          "safe",
+          `rm -rf -- ${h}/Library/Preferences/.wrangler/logs`,
+        ],
+        [`${h}/Library/Caches/.wrangler`, "safe", `rm -rf -- ${h}/Library/Caches/.wrangler`],
+      ],
+    },
+    {
+      id: "wrangler",
+      platform: "linux",
+      files: ["custom-logs/wrangler.log", "xdg-cache/.wrangler/chrome/a"],
+      env: (m) => ({
+        WRANGLER_LOG_PATH: `${m.home}/custom-logs`,
+        XDG_CACHE_HOME: `${m.home}/xdg-cache`,
+      }),
+      expected: (h) => [
+        [`${h}/custom-logs`, "ask", `rm -rf -- ${h}/custom-logs`],
+        [`${h}/xdg-cache/.wrangler`, "safe", `rm -rf -- ${h}/xdg-cache/.wrangler`],
+      ],
+    },
+    {
+      id: "wrangler",
+      platform: "linux",
+      files: ["wrangler-debug.log"],
+      env: (m) => ({ WRANGLER_LOG_PATH: `${m.home}/wrangler-debug.log` }),
+      expected: () => [],
+    },
+    {
       id: "xcode-derived-data",
       platform: "darwin",
       files: ["Library/Developer/Xcode/DerivedData/App-abc/a"],
@@ -608,6 +674,7 @@ describe("a machine without the tool", () => {
     "playwright",
     "puppeteer",
     "github-cli",
+    "wrangler",
     "xcode-derived-data",
     "xcode-simulators",
     "android-sdk",

@@ -2,7 +2,7 @@
 // pieces. The first group downloads again on demand (`safe`); what a person installed on purpose
 // and may still use, such as an emulator image, is `ask`.
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isAllowed, type Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
@@ -64,6 +64,57 @@ function githubCli(ctx: SourceContext): Place[] {
       "GitHub CLI cache",
       "safe",
       "gh downloads run logs and cached API answers again when a command needs them.",
+    ),
+  ];
+}
+
+function wrangler(ctx: SourceContext): Place[] {
+  // Wrangler's xdg-app-paths reads XDG_CONFIG_HOME and XDG_CACHE_HOME on macOS too, and falls
+  // back to ~/Library/Preferences and ~/Library/Caches there.
+  const [xdgConfig] = envPaths(ctx, "XDG_CONFIG_HOME");
+  const configBase =
+    xdgConfig ??
+    (ctx.platform === "darwin"
+      ? join(ctx.home, "Library", "Preferences")
+      : join(ctx.home, ".config"));
+  const [xdgCache] = envPaths(ctx, "XDG_CACHE_HOME");
+  const cacheBase =
+    xdgCache ??
+    (ctx.platform === "darwin" ? join(ctx.home, "Library", "Caches") : join(ctx.home, ".cache"));
+  const configRoots = [join(ctx.home, ".wrangler"), join(configBase, ".wrangler")];
+  const logs = [
+    ...envPaths(ctx, "WRANGLER_LOG_PATH"),
+    ...configRoots.map((root) => join(root, "logs")),
+  ].map<Place>((path) => ({
+    path,
+    what: "Wrangler logs",
+    ...removeCache(
+      ctx,
+      path,
+      "WRANGLER_LOG_PATH",
+      "Wrangler writes debug logs for past runs here and creates a new log file on the next run.",
+    ),
+  }));
+  // XDG bases can share a directory even through different symlinks.
+  const cache = join(cacheBase, ".wrangler");
+  try {
+    const target = statSync(cache, { throwIfNoEntry: false });
+    if (!target) return logs;
+    for (const root of configRoots) {
+      const config = statSync(root, { throwIfNoEntry: false });
+      if (config?.dev === target.dev && config.ino === target.ino) return logs;
+    }
+  } catch {
+    // Without directory identities we cannot rule out removing configuration.
+    return logs;
+  }
+  return [
+    ...logs,
+    cacheTree(
+      cache,
+      "Wrangler cache",
+      "safe",
+      "Wrangler downloads cached assets again when a command needs them.",
     ),
   ];
 }
@@ -312,6 +363,11 @@ export function devToolSources(): Source[] {
       id: "github-cli",
       description: "Run logs and API answers the GitHub CLI cached.",
       places: githubCli,
+    }),
+    placeSource({
+      id: "wrangler",
+      description: "Debug logs and cached downloads Wrangler keeps.",
+      places: wrangler,
     }),
     placeSource({
       id: "xcode-derived-data",
