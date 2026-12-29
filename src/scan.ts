@@ -193,10 +193,11 @@ export async function scanWith(
     options.exact || mapLayout !== undefined ? Infinity : performance.now() + DISK_GRACE_MS;
   const snapshot = await by(layout, placementDeadline, undefined);
   const { owned, aliases } = await ownedByDisk(
-    run.entries.filter((entry) => !run.inspection.has(entry)),
+    run.entries,
     placementDeadline,
     (path, dev) => snapshot?.place(path, dev) ?? { path, volume: `dev:${dev}` },
     shown,
+    run.inspection,
   );
   const now = Date.now();
   const unexplained = disk.disks.map(({ view, used, disk: { path } }): Unexplained => {

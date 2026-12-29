@@ -138,6 +138,7 @@ export function summarize(report: Report): Summary {
     if (left.key !== right.key) return left.key < right.key ? -1 : 1;
     return (
       Number(left.inspection) - Number(right.inspection) ||
+      Number(removesTree(right.entry)) - Number(removesTree(left.entry)) ||
       right.entry.bytes.frees - left.entry.bytes.frees
     );
   });
@@ -154,7 +155,7 @@ export function summarize(report: Report): Summary {
     const parent = open.at(-1);
     const verdict = currentVerdict(entry);
     if (parent && parent.removes === undefined) parent.removes = removesTree(parent.entry);
-    if (parent?.removes) {
+    if (parent && (parent.path === path || parent.removes)) {
       if (!inspection) nested++;
       if (order.indexOf(verdict) > order.indexOf(parent.verdict)) parent.verdict = verdict;
       continue;

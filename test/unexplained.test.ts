@@ -193,6 +193,32 @@ it("reports a Btrfs pool once without suggesting a whole-filesystem map", async 
   expect(report.next.some(({ command }) => command.startsWith("whatfrees map"))).toBe(false);
 });
 
+it("resolves inspection aliases without claiming their disk space", async () => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(lstat).mockResolvedValue(await actual.lstat("/"));
+  const entry = (path: string): Entry => ({
+    path,
+    id: path,
+    source: "ollama",
+    what: "model",
+    bytes: { frees: 1, apparent: 1, shared: 0, precision: "exact" },
+    verdict: "ask",
+    evidence: [],
+    command: "ollama rm model",
+    lastUsed: null,
+  });
+  const entries = [entry("/model"), entry("/alias")];
+  const { owned, aliases } = await ownedByDisk(
+    entries,
+    Infinity,
+    () => ({ path: "/model", volume: "disk" }),
+    entries,
+    new Set(entries),
+  );
+  expect(aliases.get("/alias")).toBe("/model");
+  expect(owned.size).toBe(0);
+});
+
 it("keeps nested entries on another device but not on the same device", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
   vi.mocked(lstat).mockImplementation(async (path) =>
