@@ -33,6 +33,7 @@ homebrew  linux, darwin  Homebrew's downloaded bottles and casks.
 playwright  linux, darwin  Browsers Playwright downloaded.
 puppeteer  linux, darwin  Browsers Puppeteer downloaded.
 github-cli  linux, darwin  Run logs and API answers the GitHub CLI cached.
+wrangler  linux, darwin  Debug logs and cached downloads Wrangler keeps.
 xcode-derived-data  darwin  Xcode's build products and indexes.
 xcode-simulators  darwin  iOS simulators whose runtime is gone.
 android-sdk  linux, darwin  Android SDK packages: platforms, build tools, NDKs and emulator images.
@@ -140,6 +141,7 @@ next: whatfrees map / --only docker   (no entry explains 793 GB used on /; map l
 | `playwright` | `PLAYWRIGHT_BROWSERS_PATH` or default `ms-playwright` | `safe` (`ask` via env) | — |
 | `puppeteer` | `PUPPETEER_CACHE_DIR` or `~/.cache/puppeteer` | `safe` (`ask` via env) | — |
 | `github-cli` | `$XDG_CACHE_HOME/gh` or `~/.cache/gh` | `safe` | — |
+| `wrangler` | `WRANGLER_LOG_PATH`, `~/.wrangler/logs`, `$XDG_CONFIG_HOME/.wrangler/logs` (`~/.config`, `~/Library/Preferences`), `$XDG_CACHE_HOME/.wrangler` (`~/.cache`, `~/Library/Caches`) | `safe` (`ask` via `WRANGLER_LOG_PATH`) | — |
 | `xcode-derived-data` | `~/Library/Developer/Xcode/DerivedData` (macOS) | `safe` | — |
 | `xcode-simulators` | `xcrun simctl list devices unavailable -j` (macOS) | `ask`; never cached | `xcrun simctl delete <udid>` |
 | `android-sdk` | `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk`, `~/Android/Sdk` | `ask` | `sdkmanager --uninstall <id> --sdk_root=<root>` |

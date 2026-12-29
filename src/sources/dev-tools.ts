@@ -68,6 +68,44 @@ function githubCli(ctx: SourceContext): Place[] {
   ];
 }
 
+function wrangler(ctx: SourceContext): Place[] {
+  // Wrangler's xdg-app-paths reads XDG_CONFIG_HOME and XDG_CACHE_HOME on macOS too, and falls
+  // back to ~/Library/Preferences and ~/Library/Caches there.
+  const [xdgConfig] = envPaths(ctx, "XDG_CONFIG_HOME");
+  const configBase =
+    xdgConfig ??
+    (ctx.platform === "darwin"
+      ? join(ctx.home, "Library", "Preferences")
+      : join(ctx.home, ".config"));
+  const [xdgCache] = envPaths(ctx, "XDG_CACHE_HOME");
+  const cacheBase =
+    xdgCache ??
+    (ctx.platform === "darwin" ? join(ctx.home, "Library", "Caches") : join(ctx.home, ".cache"));
+  const logs = [
+    ...envPaths(ctx, "WRANGLER_LOG_PATH"),
+    join(ctx.home, ".wrangler", "logs"),
+    join(configBase, ".wrangler", "logs"),
+  ].map<Place>((path) => ({
+    path,
+    what: "Wrangler logs",
+    ...removeCache(
+      ctx,
+      path,
+      "WRANGLER_LOG_PATH",
+      "Wrangler writes debug logs for past runs here and creates a new log file on the next run.",
+    ),
+  }));
+  return [
+    ...logs,
+    cacheTree(
+      join(cacheBase, ".wrangler"),
+      "Wrangler cache",
+      "safe",
+      "Wrangler downloads cached assets again when a command needs them.",
+    ),
+  ];
+}
+
 function derivedData(ctx: SourceContext): Place[] {
   return [
     cacheTree(
@@ -312,6 +350,11 @@ export function devToolSources(): Source[] {
       id: "github-cli",
       description: "Run logs and API answers the GitHub CLI cached.",
       places: githubCli,
+    }),
+    placeSource({
+      id: "wrangler",
+      description: "Debug logs and cached downloads Wrangler keeps.",
+      places: wrangler,
     }),
     placeSource({
       id: "xcode-derived-data",
