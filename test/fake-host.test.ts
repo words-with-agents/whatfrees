@@ -31,6 +31,13 @@ vi.mock("whohosts/adapters", () => ({
   ],
 }));
 
+// The fake host has one running version, independent of the machine running the test.
+vi.mock("../src/sources/process.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/sources/process.ts")>()),
+  busyDirs: async () => new Set(),
+  runningFrom: async () => new Set([join(home, ".fake/versions/1")]),
+}));
+
 let home: string;
 beforeEach(() => {
   home = realpathSync(mkdtempSync(join(tmpdir(), "whatfrees-fake-host-")));
@@ -56,10 +63,14 @@ describe("a host that is not T3 Code", () => {
     expect(agentRoots({ home, env: {} }, []).map(({ agent }) => agent)).toEqual(["Fake Host"]);
   });
 
-  it("keeps the versions its state names and every newer one", async () => {
-    for (const version of ["1", "2", "3"]) write(join(home, ".fake/versions", version, "bin"));
+  it("keeps the running version, the one its state names and every newer one", async () => {
+    for (const version of ["0", "1", "2", "3"]) write(join(home, ".fake/versions", version, "bin"));
     const report = await runSources([agentVersions], options());
-    expect(report.entries.map((e) => [e.what, e.verdict])).toEqual([["Fake Host 1", "safe"]]);
+    const versions = report.entries.map((e) => [e.what, e.verdict] as const);
+    expect(versions.sort(([a], [b]) => a.localeCompare(b))).toEqual([
+      ["Fake Host 0", "safe"],
+      ["Fake Host 1", "live"],
+    ]);
   });
 
   it("reports its database and the older one beside it", async () => {
