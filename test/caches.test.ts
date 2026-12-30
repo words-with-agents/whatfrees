@@ -746,6 +746,46 @@ it("reads Go settings and overrides without launching Go", async () => {
   expect(existsSync(launched)).toBe(false);
 });
 
+it("rechecks the cache owner and permissions even when it reuses the size", async () => {
+  const { home } = machine();
+  const root = join(home, ".cache/sccache");
+  put(join(root, "entry"));
+  const cache = await openCache(join(home, "whatfrees-cache"));
+  const source = sources.filter(({ id }) => id === "sccache");
+  const read = async (refresh = false) => {
+    const report = await runSources(source, {
+      budgetMs: Infinity,
+      platform: "linux",
+      home,
+      env: {},
+      workers: 0,
+      cache,
+      refresh,
+    });
+    return report.entries[0]!;
+  };
+  const before = await read();
+  expect(before.verdict).toBe("safe");
+  chmodSync(root, 0o555);
+  try {
+    expect(await read()).toMatchObject({
+      cached: true,
+      verdict: "ask",
+      bytes: { frees: before.bytes.frees },
+    });
+    expect((await read(true)).verdict).toBe("ask");
+  } finally {
+    chmodSync(root, 0o755);
+  }
+  const uid = vi.spyOn(process, "geteuid").mockReturnValue(statSync(root).uid + 1);
+  try {
+    expect(await read()).toMatchObject({ cached: true, verdict: "ask" });
+  } finally {
+    uid.mockRestore();
+  }
+  expect((await read()).verdict).toBe("safe");
+});
+
 it("remeasures nested changes even when a cache tree's root mtime is unchanged", async () => {
   const m = machine();
   const root = join(m.home, ".npm/_cacache");
