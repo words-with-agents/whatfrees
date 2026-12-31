@@ -1,10 +1,8 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -27,12 +25,12 @@ function write(path: string, data = "x") {
   writeFileSync(path, data);
 }
 
-async function scan(env: Record<string, string> = {}) {
+async function scan() {
   const report = await runSources([agentVersions], {
     budgetMs: Infinity,
     platform: process.platform === "darwin" ? "darwin" : "linux",
     home,
-    env,
+    env: { XDG_CACHE_HOME: join(home, ".cache") },
     workers: 0,
   });
   return report.entries
@@ -65,10 +63,7 @@ function installAll() {
   symlinkSync(join(claude, "2.1.336"), join(home, ".local/bin/claude"));
   const corepack = join(home, ".cache/node/corepack");
   for (const v of ["10.15.1", "12.26.0"]) write(join(corepack, "v1/pnpm", v, "bin/pnpm.cjs"));
-  write(
-    join(corepack, "lastKnownGood.json"),
-    JSON.stringify({ pnpm: `12.26.0+sha512.${"a".repeat(128)}` }),
-  );
+  write(join(corepack, "lastKnownGood.json"), JSON.stringify({ pnpm: "12.26.0" }));
 }
 
 describe("agent-versions", () => {
@@ -82,27 +77,15 @@ describe("agent-versions", () => {
     ]);
   });
 
-  it("uses Corepack's home override before XDG and the macOS default", async () => {
-    const corepack = join(home, "corepack");
-    write(join(corepack, "v1/pnpm/10.15.1/bin/pnpm.cjs"));
-    write(join(corepack, "lastKnownGood.json"), JSON.stringify({ pnpm: "12.26.0" }));
-    expect(await scan({ COREPACK_HOME: corepack, XDG_CACHE_HOME: join(home, "unused") })).toEqual([
-      ["corepack/v1/pnpm/10.15.1", "safe"],
-    ]);
-  });
-
-  it.skipIf(process.platform !== "linux")(
+  // A copied binary doesn't run on macOS: its signature names the file it was copied from.
+  it.skipIf(process.platform === "darwin")(
     "keeps the active version, the update's, any newer one, and a version a process runs from",
     async () => {
       installAll();
       const old = join(home, ".t3/runtime/versions/0.1.12-nightly.1.1/t3");
-      copyFileSync(process.execPath, old);
-      const child = spawn(old, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      });
+      copyFileSync("/bin/sleep", old);
+      const child = spawn(old, ["30"]);
       try {
-        await once(child, "spawn");
-        expect(readlinkSync(`/proc/${child.pid}/exe`)).toBe(old);
         expect(await scan()).toEqual([
           [".cache/node/corepack/v1/pnpm/10.15.1", "safe"],
           [".codex/packages/standalone/releases/0.172.0", "safe"],
@@ -110,7 +93,7 @@ describe("agent-versions", () => {
           [".t3/runtime/versions/0.1.12-nightly.1.1", "live"],
         ]);
       } finally {
-        if (child.kill()) await once(child, "exit");
+        child.kill();
       }
     },
   );

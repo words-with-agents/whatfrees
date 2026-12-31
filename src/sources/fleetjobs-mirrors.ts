@@ -1,10 +1,7 @@
 // The copies of checkouts that fleetjobs leaves on a host it ran jobs on: a checkout at <root> is
-// mirrored at ~/overflow/mirror<root>. A mirror is the first folder on a path under
-// ~/overflow/mirror that holds a file, as fleetjobs itself finds them, and fleetjobs touches
-// `.fleetjobs-mirror-used` in it each time a job runs there. Mirrors older than that marker have
-// none.
-import { lstatSync } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+// mirrored at ~/overflow/mirror<root>, and fleetjobs touches `.fleetjobs-mirror-used` in the copy
+// each time a job runs there.
+import { lstatSync, readdirSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { defineSource, type Found } from "../source.ts";
 import { removeTree } from "./places.ts";
@@ -13,36 +10,13 @@ import { busyDirs } from "./process.ts";
 const MARKER = ".fleetjobs-mirror-used";
 const IDLE_MS = 3 * 24 * 60 * 60 * 1000;
 
-interface Mirror {
-  path: string;
-  /** The marker's mtime, or the folder's own for a mirror without one. */
-  lastUsed: Date;
-  marked: boolean;
-}
+const readDir = (dir: string): Dirent[] => readdirSync(dir, { withFileTypes: true });
 
-async function mirrorsUnder(root: string, signal: AbortSignal): Promise<Mirror[]> {
-  const found: Mirror[] = [];
-  const pending = [root];
-  while (pending.length > 0) {
-    signal.throwIfAborted();
-    const dir = pending.pop()!;
-    try {
-      const children = await readdir(dir, { withFileTypes: true });
-      if (dir === root || children.every((child) => child.isDirectory())) {
-        for (const child of children) if (child.isDirectory()) pending.push(join(dir, child.name));
-        continue;
-      }
-      const marker = children.some((child) => child.name === MARKER && child.isFile());
-      const used = await lstat(marker ? join(dir, MARKER) : dir);
-      found.push({ path: dir, lastUsed: used.mtime, marked: marker });
-    } catch (error) {
-      // A folder that vanished or that this user can't read holds no mirror it could judge; the
-      // others are still worth reporting.
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (!["ENOENT", "EACCES", "EPERM"].includes(String(code))) throw error;
-    }
-  }
-  return found;
+/** The first folder on each path down from `dir` that holds a file: the mirror of one checkout. */
+function mirrorsUnder(dir: string): string[] {
+  const children = readDir(dir);
+  if (children.some((child) => !child.isDirectory())) return [dir];
+  return children.flatMap((child) => mirrorsUnder(join(dir, child.name)));
 }
 
 export const fleetjobsMirrors = defineSource({
@@ -62,28 +36,20 @@ export const fleetjobsMirrors = defineSource({
     const root = join(ctx.home, "overflow", "mirror");
     const busy = await busyDirs(ctx.platform, ctx.signal);
     const now = Date.now();
-    return (await mirrorsUnder(root, ctx.signal)).map(({ path, lastUsed, marked }): Found => {
-      const activity = busy.has(path)
+    return mirrorsUnder(root).map((path): Found => {
+      const used = lstatSync(join(path, MARKER), { throwIfNoEntry: false });
+      const lastUsed = (used ?? lstatSync(path)).mtime;
+      const idle = busy.has(path)
         ? "A running process works inside it."
         : now - lastUsed.getTime() < IDLE_MS
-          ? marked
-            ? "A job used it in the last 3 days."
-            : "It changed in the last 3 days."
+          ? "A job used it in the last 3 days."
           : undefined;
       return {
         what: `fleetjobs mirror of ${path.slice(root.length)}`,
         path,
-        verdict: activity !== undefined ? "live" : marked ? "safe" : "ask",
+        verdict: idle === undefined ? "safe" : "live",
         evidence: [
-          activity ??
-            (marked
-              ? "No process works inside it, and no job used it for 3 days."
-              : "No process works inside it, and it hasn't changed for 3 days."),
-          ...(marked
-            ? []
-            : [
-                `It has no fleetjobs marker (${MARKER}): it is the first folder here that holds a file, the shape of a mirror, but a stray file can give a parent folder that shape too.`,
-              ]),
+          idle ?? "No process works inside it, and no job used it for 3 days.",
           "fleetjobs copies the checkout again on the next job that runs here.",
         ],
         command: removeTree(path),

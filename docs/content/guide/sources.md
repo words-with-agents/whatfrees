@@ -38,13 +38,13 @@ Each store gets `pnpm store prune --store-dir <store>`, pinned to that store. Wi
 
 The `docker` source asks the Docker daemon what its images, containers, volumes and build cache take, over its socket, or through the `docker` CLI for a named context. Every command targets the host or context that supplied the sizes, so scan again after you change a context's endpoint. OrbStack and Docker Desktop are read through their Docker sockets. Podman isn't read yet: querying its disk usage can initialize or update its store.
 
-Image sizes are Docker's unique-byte estimates. Each `image rm` entry shows an upper bound on unique bytes freed: Docker may refuse removal or keep a parent image as a dangling image. The estimate omits shared layers, including ones a prune may free if it removes every image that shares them. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
+Image sizes are Docker's unique-byte estimates, not upper bounds: removing images can also free a layer shared only by the images it removes. On macOS pruning frees space inside Docker's VM disk first, and the host may get back less space or none until the disk is trimmed.
 
 | Entry | Verdict | Command |
 | --- | --- | --- |
 | Idle build cache | `safe`, or `ask` with an upper-bound size when Buildx may prune another builder | `docker builder prune -a -f`, without `-f` when it asks |
 | Dangling images | `safe` | `docker image prune -f` |
-| Each image with a full ID and no reported containers based on it; the tag is a label | `ask`: check for container image mounts and confirm you can pull or rebuild it. Docker may refuse to remove an image with several tags | `docker image rm <id>` |
+| Each unused image, named by its tag, else its digest or id | `safe` when it has a registry digest, so the registry holds a copy; `ask` when built here, when the CLI is the only source (it shows no digests), or when it has several tags | `docker image rm <name>` |
 | Stopped containers | `ask`: their writable layers may hold data | `docker container prune` |
 | Unused volumes | `ask` | `docker volume rm <name>` |
 
@@ -84,7 +84,7 @@ These are `live` when the project changed in the last 7 days, or when a process 
 
 ### Cargo and tool caches in scratch folders
 
-In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. They are `live` before the thread has been idle for 7 days by the rule above. After that, Cargo output and folders with a valid `CACHEDIR.TAG` are `safe`, but a cache name alone is `ask`. The command is `rm -rf -- <path>`.
+In each folder under `~/.t3/scratch`, up to three levels down, the same source also reports a Cargo `target/` next to a `Cargo.toml`, and `.cache` and `unitcache` folders. Each is `safe` with `rm -rf -- <path>` once the thread has been idle for 7 days by the rule above, and `live` before.
 
 ### Compiler caches
 
@@ -92,9 +92,9 @@ The `ccache`, `sccache` and `emscripten-cache` sources find the compiler caches:
 
 ## fleetjobs mirrors
 
-The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on a path there that holds a file, the rule fleetjobs itself uses. fleetjobs touches a `.fleetjobs-mirror-used` file in it on each job, and that file's modification time is the last use; a mirror without one dates from its folder's modification time. A folder it can't read is skipped.
+The `fleetjobs-mirrors` source looks in `~/overflow/mirror`, where fleetjobs copies a checkout at `<path>` to `~/overflow/mirror<path>` before a job runs on this host. A mirror is the first folder on each path under `~/overflow/mirror` that holds a file. Its last use is the modification time of its `.fleetjobs-mirror-used` file, else of the folder.
 
-A mirror is `live` while a process works inside it or for 3 days after its last use. After that, a marked mirror is `safe` and one without a marker is `ask`, since a stray file can give a parent folder the same shape. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
+A mirror is `safe` after 3 days with no use and no process working inside it, and `live` before. The command is `rm -rf -- <path>`: fleetjobs copies the checkout again on the next job. The size counts what deleting frees, so bytes hard-linked from elsewhere show as `shared`.
 
 ## Old agent versions
 
@@ -105,9 +105,7 @@ The `agent-versions` source reports the versions that agents' updaters leave nex
 | T3 Code | `~/.t3/runtime/versions/<version>` | `activeVersion` and the update's `fromVersion` and `targetVersion` in `~/.t3/runtime/service-state.json`, and any version newer than the active one |
 | Codex | `~/.codex/packages/standalone/releases/<version>` | the release `current` links to |
 | Claude Code | `~/.local/share/claude/versions/<version>` | the version `~/.local/bin/claude` links to |
-| Corepack | `<corepack-home>/v1/<manager>/<version>` | the versions in `lastKnownGood.json`, excluding their hash suffixes |
-
-Corepack uses `COREPACK_HOME` when set. Otherwise it looks under `node/corepack` in `XDG_CACHE_HOME`, `LOCALAPPDATA`, or `~/.cache`, in that order.
+| Corepack | `<cache>/node/corepack/v1/<manager>/<version>` | the versions in `lastKnownGood.json` |
 
 An old version is `safe`, because its tool downloads it again when it needs it. A version a running process executes from, or works inside, is `live`. When a tool names no version in use, such as a Claude Code link that is gone, its versions are `ask`.
 
