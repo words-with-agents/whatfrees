@@ -11,6 +11,7 @@ import { devToolSources } from "./sources/dev-tools.ts";
 import { docker } from "./sources/docker.ts";
 import { fleetjobsMirrors } from "./sources/fleetjobs-mirrors.ts";
 import { modelSources } from "./sources/models.ts";
+import { nodeCompileCache } from "./sources/node-compile-cache.ts";
 import { packageManagerSources } from "./sources/package-managers.ts";
 import { pnpmStore } from "./sources/pnpm-store.ts";
 import { swap } from "./sources/swap.ts";
@@ -39,6 +40,7 @@ export const sources: readonly Source[] = [
   ...devToolSources(),
   ...modelSources(),
   ...buildOutputSources(),
+  nodeCompileCache,
   tmp,
   swap,
   codexSessions,

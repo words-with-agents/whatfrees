@@ -115,7 +115,14 @@ describe("tmp", () => {
   });
 
   it("skips what programs keep running there, sockets and links", async () => {
-    for (const name of ["tmux-1000", "ssh-abc", "systemd-private-1-x", "claude-1000", ".X11-unix"])
+    for (const name of [
+      "tmux-1000",
+      "ssh-abc",
+      "systemd-private-1-x",
+      "claude-1000",
+      "node-compile-cache",
+      ".X11-unix",
+    ])
       folder(name, 30);
     const socket = join(temp, "agent.sock");
     const server = createServer();
