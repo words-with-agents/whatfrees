@@ -62,11 +62,6 @@
       "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
       "file": "src/measure/walk.ts",
       "fingerprint": "4677acd6a37001347d9e400b497431c51fdc80d591403b570832ad9c0a8ca396"
-    },
-    {
-      "ruleId": "typescript/strict/require-safety-comment-for-type-assertion",
-      "file": "src/sources/worktrees.ts",
-      "fingerprint": "120da022be5787a61c9d0833d97e5872558775c0262f9493cc6da09679642b90"
     }
   ]
 }
