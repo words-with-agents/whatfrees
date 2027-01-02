@@ -10,6 +10,8 @@ import type { Bytes, Entry, MapReport, Report, Verdict } from "./schema.ts";
 import { ago } from "./source.ts";
 import { sources } from "./sources.ts";
 
+const SOURCES_SCHEMA = "whatfrees/sources@1";
+
 const usage = `whatfrees: show reclaimable disk space, risks and commands. Nothing is deleted.
 
 Usage:
@@ -31,11 +33,10 @@ Options:
   --offline        don't ask a checkout's remotes whether its unpushed HEAD is a pull
                    request's head; such a checkout stays unsaved
   --require=<verdict>  with check, succeed only for the given verdict (safe or orphan)
-  --json           print whatfrees/report@1, sources@1, check@1 or map@1
+  --json           print ${REPORT_SCHEMA}, ${SOURCES_SCHEMA},
+                   ${CHECK_SCHEMA} or ${MAP_SCHEMA}
   --version        print the version
 `;
-
-const SOURCES_SCHEMA = "whatfrees/sources@1";
 
 const options = {
   only: { type: "string", multiple: true },
