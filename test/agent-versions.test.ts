@@ -80,10 +80,9 @@ describe("agent-versions", () => {
     async () => {
       installAll();
       const old = join(home, ".t3/runtime/versions/0.1.12-nightly.1.1/t3");
-      copyFileSync(process.execPath, old);
-      const child = spawn(old, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      });
+      // The shell waits on the open stdin pipe without copying a whole Node runtime.
+      copyFileSync("/bin/sh", old);
+      const child = spawn(old, ["-s"], { argv0: "sh" });
       try {
         await once(child, "spawn");
         expect(readlinkSync(`/proc/${child.pid}/exe`)).toBe(old);
