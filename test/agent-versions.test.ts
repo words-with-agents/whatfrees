@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -63,6 +64,13 @@ function installAll() {
   for (const v of ["2.1.335", "2.1.336"]) write(join(claude, v));
   mkdirSync(join(home, ".local/bin"), { recursive: true });
   symlinkSync(join(claude, "2.1.336"), join(home, ".local/bin/claude"));
+  const cursorAgent = join(home, ".local/share/cursor-agent/versions");
+  for (const v of ["2026.10.01-1111111", "2026.11.22-e9042b2"])
+    write(join(cursorAgent, v, "cursor-agent"));
+  symlinkSync(
+    join(cursorAgent, "2026.11.22-e9042b2/cursor-agent"),
+    join(home, ".local/bin/cursor-agent"),
+  );
 }
 
 describe("agent-versions", () => {
@@ -71,7 +79,29 @@ describe("agent-versions", () => {
     expect(await scan()).toEqual([
       [".codex/packages/standalone/releases/0.172.0", "safe"],
       [".local/share/claude/versions/2.1.335", "safe"],
+      [".local/share/cursor-agent/versions/2026.10.01-1111111", "safe"],
       [".t3/runtime/versions/0.1.12-nightly.1.1", "safe"],
+    ]);
+  });
+
+  it("keeps Cursor Agent via the agent alias and asks when neither symlink points inside", async () => {
+    const cursorAgent = join(home, ".local/share/cursor-agent/versions");
+    for (const v of ["2026.10.01-1111111", "2026.11.22-e9042b2"])
+      write(join(cursorAgent, v, "cursor-agent"));
+    mkdirSync(join(home, ".local/bin"), { recursive: true });
+    write(join(home, "other-agent"));
+    symlinkSync(join(home, "other-agent"), join(home, ".local/bin/agent"));
+    expect(await scan()).toEqual([
+      [".local/share/cursor-agent/versions/2026.10.01-1111111", "ask"],
+      [".local/share/cursor-agent/versions/2026.11.22-e9042b2", "ask"],
+    ]);
+    rmSync(join(home, ".local/bin/agent"));
+    symlinkSync(
+      join(cursorAgent, "2026.11.22-e9042b2/cursor-agent"),
+      join(home, ".local/bin/agent"),
+    );
+    expect(await scan()).toEqual([
+      [".local/share/cursor-agent/versions/2026.10.01-1111111", "safe"],
     ]);
   });
 
@@ -79,9 +109,14 @@ describe("agent-versions", () => {
     "keeps the active version, the update's, any newer one, and a version a process runs from",
     async () => {
       installAll();
+      const cursor = join(home, ".local/share/cursor-agent");
+      const disk = join(home, "other-disk");
+      renameSync(cursor, disk);
+      symlinkSync(disk, cursor);
       const old = join(home, ".t3/runtime/versions/0.1.12-nightly.1.1/t3");
       copyFileSync(process.execPath, old);
       const child = spawn(old, ["-e", "setInterval(() => {}, 1000)"], {
+        cwd: join(cursor, "versions/2026.10.01-1111111"),
         stdio: "ignore",
       });
       try {
@@ -90,6 +125,7 @@ describe("agent-versions", () => {
         expect(await scan()).toEqual([
           [".codex/packages/standalone/releases/0.172.0", "safe"],
           [".local/share/claude/versions/2.1.335", "safe"],
+          [".local/share/cursor-agent/versions/2026.10.01-1111111", "live"],
           [".t3/runtime/versions/0.1.12-nightly.1.1", "live"],
         ]);
       } finally {

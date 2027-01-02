@@ -37,6 +37,22 @@ function target(link: string): string[] {
   return path === undefined ? [] : [basename(path)];
 }
 
+/** The version folder under `dir` that any of `links` resolves into. */
+function versionTarget(dir: string, ...links: string[]): string[] {
+  const root = physicalPath(dir);
+  if (root === undefined) return [];
+  const prefix = `${root}/`;
+  const versions: string[] = [];
+  for (const link of links) {
+    const path = physicalPath(link);
+    if (path?.startsWith(prefix)) {
+      const version = path.slice(prefix.length).split("/")[0];
+      if (version) versions.push(version);
+    }
+  }
+  return versions;
+}
+
 function installs(ctx: SourceContext): Installed[] {
   const hosts = adapters.flatMap((adapter): Installed[] => {
     const { host, state } = adapter;
@@ -54,6 +70,7 @@ function installs(ctx: SourceContext): Installed[] {
     ];
   });
   const codex = join(ctx.home, ".codex/packages/standalone");
+  const cursorAgent = join(ctx.home, ".local/share/cursor-agent/versions");
   return [
     ...hosts,
     {
@@ -68,13 +85,25 @@ function installs(ctx: SourceContext): Installed[] {
       keep: new Set(target(join(ctx.home, ".local/bin/claude"))),
       again: "Claude Code downloads a version again when it updates.",
     },
+    {
+      dir: cursorAgent,
+      tool: "Cursor Agent",
+      keep: new Set(
+        versionTarget(
+          cursorAgent,
+          join(ctx.home, ".local/bin/cursor-agent"),
+          join(ctx.home, ".local/bin/agent"),
+        ),
+      ),
+      again: "Cursor Agent downloads a version again when it updates.",
+    },
   ];
 }
 
 export const agentVersions = defineSource({
   id: "agent-versions",
   description:
-    "Old installed versions of the apps that start agents, Codex and Claude Code, next to the one in use.",
+    "Old installed versions of the apps that start agents, Codex, Claude Code and Cursor Agent, next to the one in use.",
   platforms: ["linux", "darwin"],
   detect: (ctx) => installs(ctx).some(({ dir }) => lstat(dir)?.isDirectory()),
   async entries(ctx) {
@@ -87,7 +116,11 @@ export const agentVersions = defineSource({
         .filter((version) => !keep.has(version) && !(newerThan && compare(version, newerThan) > 0))
         .map((version): Found => {
           const path = join(dir, version);
-          const inUse = busy.has(path) || running.has(path);
+          const physical = physicalPath(path);
+          const inUse =
+            busy.has(path) ||
+            running.has(path) ||
+            (physical !== undefined && (busy.has(physical) || running.has(physical)));
           const unknown = keep.size === 0;
           return {
             what: `${tool} ${version}`,
