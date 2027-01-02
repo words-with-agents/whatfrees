@@ -100,14 +100,21 @@ export function childDirs(dir: string, pick: (name: string) => boolean = () => t
 function found(places: readonly Place[]): Found[] {
   const seen = new Set<string>();
   const out: Found[] = [];
+  const uid = process.geteuid?.();
   for (const place of places) {
     if (seen.has(place.path) || !isAllowed(place.command)) continue;
     seen.add(place.path);
     let mtime: Date;
+    let issue: string | undefined;
     try {
       const stat = lstatSync(place.path);
       if (!stat.isDirectory()) continue;
       mtime = stat.mtime;
+      if (place.verdict === "safe") {
+        if (uid !== undefined && stat.uid !== uid) issue = "Another user owns this cache folder.";
+        else if ((stat.mode & 0o700) !== 0o700)
+          issue = "The owner lacks read, write or search permission on this cache folder.";
+      }
     } catch {
       // Absent or unreadable: nothing to report.
       continue;
@@ -118,8 +125,8 @@ function found(places: readonly Place[]): Found[] {
       ...(place.bytes === undefined ? {} : { bytes: place.bytes }),
       what: place.what,
       path: place.path,
-      verdict: place.verdict,
-      evidence: place.evidence ?? [],
+      verdict: issue ? "ask" : place.verdict,
+      evidence: issue ? [...(place.evidence ?? []), issue] : (place.evidence ?? []),
       command: place.command,
       lastUsed: mtime,
     });
