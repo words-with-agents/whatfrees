@@ -1,7 +1,7 @@
 // Old installed versions of the tools coding agents run on. Each updater keeps the versions it
 // replaced in a folder of its own. Each folder names what is active, and whatfrees keeps
 // that and anything newer.
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { adapters } from "./host-adapters.ts";
 import { defineSource, type Found, type SourceContext } from "../source.ts";
 import { lstat, list, physicalPath, readText } from "./agent-roots.ts";
@@ -12,29 +12,31 @@ interface Installed {
   /** Where the versions are, one child each. */
   dir: string;
   tool: string;
-  /** Versions to keep, from the tool's own files; empty when nothing says which is active. */
+  /** Versions to keep, from the tool's own files. */
   keep: ReadonlySet<string>;
   /** Versions newer than this are kept: an update that hasn't switched yet. */
-  newerThan?: string;
+  active: string | undefined;
   /** What the tool does for a version that is gone. */
   again: string;
 }
 
-/** Compares `0.1.15-nightly.20261206.5825` and `2.1.337` field by field, numbers as numbers. */
-function compare(a: string, b: string): number {
-  const [left, right] = [a, b].map((version) => version.split(/[.-]/));
-  for (let i = 0; i < Math.max(left!.length, right!.length); i++) {
-    const [x, y] = [left![i] ?? "", right![i] ?? ""];
-    const order = /^\d+$/.test(x) && /^\d+$/.test(y) ? Number(x) - Number(y) : x.localeCompare(y);
-    if (order !== 0) return order;
-  }
-  return 0;
+/** A stable release follows its nightlies. Only compare builds for the same platform. */
+function compare(a: string, b: string): number | undefined {
+  const pattern = /^(\d+(?:\.\d+)*)(?:-nightly\.(\d+\.\d+)|(-[a-z0-9_]+(?:-[a-z0-9_]+)+))?$/;
+  const left = pattern.exec(a);
+  const right = pattern.exec(b);
+  if (!left || !right || left[3] !== right[3]) return undefined;
+  const order = left[1]!.localeCompare(right[1]!, "en", { numeric: true });
+  if (order !== 0) return order;
+  if (!left[2]) return right[2] ? 1 : 0;
+  if (!right[2]) return -1;
+  return left[2].localeCompare(right[2], "en", { numeric: true });
 }
 
-/** The name of what a link points at, such as the version `current` names. */
-function target(link: string): string[] {
+function linked(dir: string, link: string) {
   const path = physicalPath(link);
-  return path === undefined ? [] : [basename(path)];
+  const active = path && dirname(path) === physicalPath(dir) ? basename(path) : undefined;
+  return { dir, active, keep: new Set(active ? [active] : []) };
 }
 
 function installs(ctx: SourceContext): Installed[] {
@@ -48,7 +50,7 @@ function installs(ctx: SourceContext): Installed[] {
         dir: runtimeVersions,
         tool: host.name,
         keep: new Set(keep),
-        ...(active === undefined ? {} : { newerThan: active }),
+        active,
         again: `${host.name} downloads a version again when an update needs it.`,
       },
     ];
@@ -57,15 +59,16 @@ function installs(ctx: SourceContext): Installed[] {
   return [
     ...hosts,
     {
-      dir: join(codex, "releases"),
+      ...linked(join(codex, "releases"), join(codex, "current")),
       tool: "Codex",
-      keep: new Set(target(join(codex, "current"))),
       again: "Codex downloads a release again when it updates.",
     },
     {
-      dir: join(ctx.home, ".local/share/claude/versions"),
+      ...linked(
+        join(ctx.home, ".local/share/claude/versions"),
+        join(ctx.home, ".local/bin/claude"),
+      ),
       tool: "Claude Code",
-      keep: new Set(target(join(ctx.home, ".local/bin/claude"))),
       again: "Claude Code downloads a version again when it updates.",
     },
   ];
@@ -82,29 +85,30 @@ export const agentVersions = defineSource({
       busyDirs(ctx.platform, ctx.signal),
       runningFrom(ctx.platform, ctx.signal),
     ]);
-    return installs(ctx).flatMap(({ dir, tool, keep, newerThan, again }) =>
-      list(dir)
-        .filter((version) => !keep.has(version) && !(newerThan && compare(version, newerThan) > 0))
-        .map((version): Found => {
-          const path = join(dir, version);
-          const inUse = busy.has(path) || running.has(path);
-          const unknown = keep.size === 0;
-          return {
-            what: `${tool} ${version}`,
-            path,
-            verdict: inUse ? "live" : unknown ? "ask" : "safe",
-            evidence: [
-              inUse
-                ? "A running process works from it."
-                : unknown
-                  ? `${tool} names no version in use, so whatfrees can't tell this one is old.`
-                  : `No process runs from it; ${[...keep].join(", ")} stays.`,
-              again,
-            ],
-            command: removeTree(path),
-            lastUsed: lstat(path)?.mtime ?? null,
-          };
-        }),
+    return installs(ctx).flatMap(({ dir, tool, keep, active, again }) =>
+      list(dir).flatMap((version): Found | [] => {
+        if (keep.has(version)) return [];
+        const order = active === undefined ? undefined : compare(version, active);
+        if (order !== undefined && order >= 0) return [];
+        const path = join(dir, version);
+        const inUse = busy.has(path) || running.has(path);
+        const unknown = order === undefined;
+        return {
+          what: `${tool} ${version}`,
+          path,
+          verdict: inUse ? "live" : unknown ? "ask" : "safe",
+          evidence: [
+            inUse
+              ? "A running process works from it."
+              : unknown
+                ? `whatfrees can't tell whether this ${tool} version is older than the active one.`
+                : `No process runs from it; ${[...keep].join(", ")} stays.`,
+            again,
+          ],
+          command: removeTree(path),
+          lastUsed: lstat(path)?.mtime ?? null,
+        };
+      }),
     );
   },
 });

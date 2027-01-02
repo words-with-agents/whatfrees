@@ -47,6 +47,7 @@ function installAll() {
     "0.1.14-nightly.2.5",
     "0.1.14-nightly.3.9",
     "0.1.15-nightly.4.1",
+    "0.1.14",
   ])
     write(join(home, t3, v, "t3"));
   write(
@@ -57,10 +58,10 @@ function installAll() {
     }),
   );
   const codex = join(home, ".codex/packages/standalone");
-  for (const v of ["0.172.0", "0.173.0"]) write(join(codex, "releases", v, "codex"));
+  for (const v of ["0.172.0", "0.173.0", "0.174.0"]) write(join(codex, "releases", v, "codex"));
   symlinkSync(join(codex, "releases/0.173.0"), join(codex, "current"));
   const claude = join(home, ".local/share/claude/versions");
-  for (const v of ["2.1.335", "2.1.336"]) write(join(claude, v));
+  for (const v of ["2.1.335", "2.1.336", "2.1.337"]) write(join(claude, v));
   mkdirSync(join(home, ".local/bin"), { recursive: true });
   symlinkSync(join(claude, "2.1.336"), join(home, ".local/bin/claude"));
 }
@@ -73,6 +74,21 @@ describe("agent-versions", () => {
       [".local/share/claude/versions/2.1.335", "safe"],
       [".t3/runtime/versions/0.1.12-nightly.1.1", "safe"],
     ]);
+  });
+
+  it("compares Codex releases for the same platform numerically", async () => {
+    const codex = join(home, ".codex/packages/standalone");
+    const release = (minor: number) => `0.${minor}.0-x86_64-unknown-linux-musl`;
+    for (const minor of [9, 10, 11]) write(join(codex, "releases", release(minor), "codex"));
+    symlinkSync(join(codex, "releases", release(10)), join(codex, "current"));
+    expect(await scan()).toEqual([[`.codex/packages/standalone/releases/${release(9)}`, "safe"]]);
+  });
+
+  it("asks when Claude Code points at a wrapper outside its versions", async () => {
+    write(join(home, ".local/share/claude/versions/2.1.335"));
+    write(join(home, ".local/bin/wrapper"));
+    symlinkSync("wrapper", join(home, ".local/bin/claude"));
+    expect(await scan()).toEqual([[".local/share/claude/versions/2.1.335", "ask"]]);
   });
 
   it.skipIf(process.platform !== "linux")(
