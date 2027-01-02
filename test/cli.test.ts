@@ -198,5 +198,8 @@ echo '{"BuildCache":[{"Size":"100MB","InUse":"false","Shared":"false"}]}'
     const { status, stdout } = run("--help");
     expect(status).toBe(0);
     expect(stdout).toMatch(/^whatfrees: /);
+    for (const name of ["report", "sources", "check", "map"]) {
+      expect(stdout).toContain(`whatfrees/${name}@1`);
+    }
   });
 });
