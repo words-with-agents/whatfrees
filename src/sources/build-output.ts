@@ -7,6 +7,7 @@ import type { Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Argv } from "../command.ts";
 import { defineSource, type Found, type Source, type SourceContext } from "../source.ts";
+import { createSweeper, directoryProblem } from "./newest-write.ts";
 import {
   agentRoots,
   claudeProjects,
@@ -426,7 +427,15 @@ async function outputsOf(root: string): Promise<Output[]> {
   return out;
 }
 
+type Sweeper = ReturnType<typeof createSweeper>;
+
 const ACTIVITY_CONCURRENCY = 16;
+/**
+ * A folder goes to the worker once the calling thread has read this many entries and this many more
+ * are known to wait: the worker costs 35-40 ms to start, and a folder that is nearly done or turns
+ * up a recent write early must not pay for it.
+ */
+const HANDOFF = 1000;
 
 /** The newest change to a folder and to what sits directly in it. */
 async function folderChange(dir: string, stop: () => boolean) {
@@ -457,13 +466,14 @@ async function folderChange(dir: string, stop: () => boolean) {
 }
 
 /** Look for a recent write without following symlinks or assuming an incomplete walk means idle. */
-async function activity(path: string, stop: () => boolean, recent: number) {
+async function activity(path: string, stop: () => boolean, recent: number, sweeper: Sweeper) {
   let latest = -Infinity;
   let complete = true;
   let hasCheckout = false;
   let directoryIssue: string | undefined;
   const uid = process.geteuid?.();
   let done = false;
+  let visited = 0;
   const pending = [path];
   let active = 0;
   await new Promise<void>((resolve) => {
@@ -475,9 +485,15 @@ async function activity(path: string, stop: () => boolean, recent: number) {
       return done;
     };
     const pump = () => {
-      while (active < ACTIVITY_CONCURRENCY && pending.length > 0 && !stopped()) {
+      while (
+        active < ACTIVITY_CONCURRENCY &&
+        pending.length > 0 &&
+        (visited < HANDOFF || pending.length < HANDOFF) &&
+        !stopped()
+      ) {
         const next = pending.pop()!;
         active++;
+        visited++;
         void visit(next);
       }
       if (active === 0) resolve();
@@ -489,12 +505,7 @@ async function activity(path: string, stop: () => boolean, recent: number) {
         if (latest > recent) {
           done = true;
         } else if (st.isDirectory() && !stopped()) {
-          if (directoryIssue === undefined) {
-            if (uid !== undefined && st.uid !== uid)
-              directoryIssue = "It contains a directory owned by another user.";
-            else if ((st.mode & 0o300) !== 0o300)
-              directoryIssue = "It contains a directory without owner write or search permission.";
-          }
+          directoryIssue ??= directoryProblem(st, uid);
           const names = await readdir(next);
           if (!done) {
             if (names.includes(".git")) hasCheckout = true;
@@ -511,6 +522,17 @@ async function activity(path: string, stop: () => boolean, recent: number) {
     };
     pump();
   });
+  if (!done && pending.length > 0) {
+    const rest = await sweeper.sweep(pending, latest, recent);
+    latest = rest.latest;
+    hasCheckout ||= rest.hasCheckout;
+    directoryIssue ??= rest.directoryIssue;
+    if (!rest.complete) {
+      complete = false;
+      // The worker ran out of time on its own clock: this one records the cut for the report.
+      stop();
+    }
+  }
   return {
     lastUsed: Number.isFinite(latest) ? new Date(latest) : null,
     complete,
@@ -681,6 +703,7 @@ const projectBuilds = defineSource({
       return { lastUsed: Number.isFinite(latest) ? new Date(latest) : null, complete };
     };
     const now = Date.now();
+    const sweeper = createSweeper(activityCutoff, ctx.signal);
     const entries = await Promise.all(
       unique.map(async (output) => {
         const recent = now - (output.watch === undefined ? DAY_MS : IDLE_MS);
@@ -688,7 +711,7 @@ const projectBuilds = defineSource({
         const changed = inUse
           ? { lastUsed: null, complete: false, hasCheckout: false, directoryIssue: undefined }
           : output.watch === undefined
-            ? await activity(output.path, stopActivity, recent)
+            ? await activity(output.path, stopActivity, recent, sweeper)
             : {
                 ...(await lastChange(output.watch)),
                 hasCheckout: false,
@@ -701,14 +724,14 @@ const projectBuilds = defineSource({
           (changed.lastUsed?.getTime() ?? -Infinity) <= recent
         ) {
           // A scratch project's timestamp doesn't tell us what its output contains.
-          const checked = await activity(output.path, stopActivity, Infinity);
+          const checked = await activity(output.path, stopActivity, Infinity, sweeper);
           changed.complete = checked.complete;
           changed.hasCheckout = checked.hasCheckout;
           changed.directoryIssue = checked.directoryIssue;
         }
         return judge(output, changed, inUse, recent);
       }),
-    );
+    ).finally(sweeper.close);
 
     const byCheckout = new Map<string, { path: string; entry: (typeof entries)[number] }[]>();
     for (const [i, { checkout, path }] of unique.entries()) {
