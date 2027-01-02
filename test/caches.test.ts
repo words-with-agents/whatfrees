@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vite-plus/test";
@@ -17,7 +18,10 @@ import { openCache } from "../src/cache.ts";
 import { scan } from "../src/scan.ts";
 import type { Entry } from "../src/schema.ts";
 import { runSources, sources, type Platform } from "../src/sources.ts";
+import { ollama } from "../src/sources/models.ts";
 import { WHOLE_TREE } from "./fixture.ts";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const base = mkdtempSync(join(tmpdir(), "whatfrees-caches-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -787,6 +791,32 @@ describe("ollama", () => {
       }),
     );
   }
+
+  it("stops queued manifest reads when the scan budget expires", async () => {
+    const m = machine();
+    for (let i = 0; i < 64; i++)
+      manifest(m, `registry.ollama.ai/library/model/${i}`, [["sha256:shared", 1000]]);
+    const controller = new AbortController();
+    vi.mocked(readFile).mockImplementationOnce(async () => {
+      // Let the first batch start, then count only new calls after the cutoff.
+      await Promise.resolve();
+      controller.abort();
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      return "{}";
+    });
+    const entries = await ollama.entries({
+      platform: "darwin",
+      home: m.home,
+      env: {},
+      roots: [],
+      signal: controller.signal,
+    });
+    expect(controller.signal.aborted).toBe(true);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(entries).toEqual([]);
+  });
 
   it("keeps built-in inspection rows out of reclaimable totals", async () => {
     const m = machine();

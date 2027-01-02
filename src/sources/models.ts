@@ -61,7 +61,7 @@ async function hasPath(path: string): Promise<boolean> {
 }
 
 /** The models under `root/manifests`, each with the blobs its manifest names. */
-async function readModels(root: string): Promise<Model[]> {
+async function readModels(root: string, signal: AbortSignal): Promise<Model[]> {
   const dir = join(root, "manifests");
   let manifests: { manifest: string; parts: string[] }[];
   try {
@@ -81,8 +81,10 @@ async function readModels(root: string): Promise<Model[]> {
   const models = await Promise.all(
     manifests.map(({ manifest, parts }) =>
       gate(async (): Promise<Model | undefined> => {
+        if (signal.aborted) return undefined;
         try {
           const [raw, info] = await Promise.all([readFile(manifest, "utf8"), stat(manifest)]);
+          if (signal.aborted) return undefined;
           const body = row(JSON.parse(raw));
           const layers = [body.config, ...(Array.isArray(body.layers) ? body.layers : [])].filter(
             isLayer,
@@ -105,7 +107,9 @@ async function readModels(root: string): Promise<Model[]> {
 
 /** What `ollama rm` frees per model: blobs no other model's manifest names, read from the manifests, so no blob is walked. */
 async function ollamaModels(ctx: SourceContext): Promise<Found[]> {
-  const roots = await Promise.all(ollamaRoots(ctx).map(readModels));
+  const roots = await Promise.all(ollamaRoots(ctx).map((root) => readModels(root, ctx.signal)));
+  // Without every manifest, a shared layer can look exclusive to one model.
+  if (ctx.signal.aborted) return [];
   const out: Found[] = [];
   for (const models of roots) {
     const users = new Map<string, number>();
